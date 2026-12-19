@@ -1,0 +1,189 @@
+.mv-viewer {
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: #101114;
+  color: #f3f5f8;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.mv-viewer[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+.mv-viewer::backdrop {
+  background: #101114;
+}
+.mv-viewer .mv-bar,
+.mv-viewer .mv-strip,
+.mv-viewer .mv-controls,
+.mv-viewer .mv-zoom {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.mv-viewer .mv-bar {
+  padding: max(10px, env(safe-area-inset-top)) 16px 10px;
+  background: var(--side);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.mv-viewer .mv-bar strong {
+  flex: 1;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.mv-viewer .mv-bar span,
+.mv-viewer .mv-details,
+.mv-viewer .mv-controls {
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.mv-viewer .mv-stage,
+.mv-viewer .mv-photo,
+.mv-viewer .mv-canvas,
+.mv-viewer .mv-player {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  position: relative;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.mv-viewer .mv-canvas {
+  touch-action: none;
+  user-select: none;
+}
+.mv-viewer .mv-zoomed {
+  cursor: grab;
+}
+.mv-viewer .mv-zoomed:active {
+  cursor: grabbing;
+}
+.mv-viewer .mv-canvas img {
+  max-height: 100%;
+  max-width: 100%;
+  margin: 0;
+  pointer-events: none;
+}
+.mv-viewer .mv-zoom {
+  position: absolute;
+  bottom: 14px;
+  background: #1c1d21ed;
+  border: 1px solid #ffffff24;
+  box-shadow: 0 4px 20px #0006;
+  border-radius: 14px;
+  padding: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.mv-viewer .mv-details {
+  padding: 9px 12px;
+  overflow-wrap: anywhere;
+}
+.mv-viewer .mv-player {
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+.mv-viewer video,
+.mv-viewer iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #08090b;
+}
+.mv-viewer .mv-record {
+  display: grid;
+  place-items: center;
+  gap: 32px;
+  width: min(90%, 480px);
+}
+.mv-viewer .mv-record svg {
+  width: min(44vw, 34dvh);
+  height: min(44vw, 34dvh);
+  padding: min(13vw, 10dvh);
+  border-radius: 50%;
+  color: var(--accent);
+  background: repeating-radial-gradient(#272935 0 2px, #20222c 2px 4px);
+  border: 1px solid #ffffff24;
+  box-shadow: 0 12px 64px #0008;
+}
+.mv-viewer audio {
+  width: 100%;
+}
+.mv-viewer .mv-controls {
+  flex-wrap: wrap;
+  padding: 8px;
+}
+.mv-viewer .mv-controls:empty {
+  display: none;
+}
+.mv-viewer .mv-controls select {
+  max-width: min(62vw, 300px);
+  margin-left: 8px;
+  background: var(--bg);
+  border: 1px solid #ffffff30;
+  padding: 7px;
+  border-radius: 8px;
+  color: #fff;
+}
+.mv-viewer .mv-strip {
+  padding: 4px 10px max(16px, env(safe-area-inset-bottom));
+  gap: 5px;
+}
+.mv-viewer .mv-strip button {
+  width: min(72px, calc((100vw - 64px) / 9));
+  height: 52px;
+  background: #25272e;
+  color: var(--muted);
+  justify-content: center;
+  padding: 0;
+  border: 2px solid transparent;
+  overflow: hidden;
+  opacity: 0.74;
+}
+.mv-viewer .mv-strip button:hover,
+.mv-viewer .mv-strip button[aria-current='true'] {
+  opacity: 1;
+  border-color: var(--accent);
+}
+.mv-viewer .mv-strip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+@media (max-width: 640px) {
+  .mv-viewer .mv-bar {
+    gap: 2px;
+    padding-inline: 8px;
+  }
+  .mv-viewer .mv-bar strong {
+    flex-basis: 100%;
+    text-align: center;
+    padding-bottom: 4px;
+  }
+  .mv-viewer .mv-strip button {
+    height: 40px;
+  }
+}
+@media (max-height: 440px) {
+  .mv-viewer .mv-strip {
+    display: none;
+  }
+  .mv-viewer .mv-bar strong {
+    flex-basis: 0;
+  }
+  .mv-viewer .mv-bar,
+  .mv-viewer .mv-details {
+    padding-block: 2px;
+  }
+}
