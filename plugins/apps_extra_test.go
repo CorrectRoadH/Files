@@ -188,4 +188,124 @@ func TestFileNotesPlugin(t *testing.T) {
 	if err != nil || len(r.Rows) != 1 || r.Rows[0][0] != "archive/invoice.pdf" {
 		t.Fatalf("page: %+v %v", r, err)
 	}
+
+	// Folder move cascades to descendant notes; trash + restore toggles prefix.
+	_, err = prog.Call(ctx, sdk.Request{
+		Hook:  "onEvent",
+		Event: json.RawMessage(`{"type":"moved","path":["archive"],"destination":["done","2026"]}`),
+	}, data.Call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = prog.Call(ctx, sdk.Request{
+		Hook:  "onEvent",
+		Event: json.RawMessage(`{"type":"trashed","path":["done"]}`),
+	}, data.Call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = prog.Call(ctx, sdk.Request{Hook: "page"}, data.Call)
+	if err != nil || len(r.Rows) != 1 || r.Rows[0][0] != "done/2026/invoice.pdf" || !strings.HasPrefix(r.Rows[0][2], "[已移入回收站] ") {
+		t.Fatalf("folder trash cascade: %+v %v", r, err)
+	}
+	_, err = prog.Call(ctx, sdk.Request{
+		Hook:  "onEvent",
+		Event: json.RawMessage(`{"type":"restored","path":["done"]}`),
+	}, data.Call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = prog.Call(ctx, sdk.Request{Hook: "page"}, data.Call)
+	if err != nil || len(r.Rows) != 1 || strings.HasPrefix(r.Rows[0][2], "[已移入回收站] ") {
+		t.Fatalf("folder restore cascade: %+v %v", r, err)
+	}
+}
+
+func TestEbookProgressQuotaAndMigration(t *testing.T) {
+	m := fixture(t)
+	ctx := t.Context()
+	prog, pkg := loadCatalogPackage(t, "ebook")
+	if _, err := m.db.Exec(`INSERT INTO files_extensions VALUES('a','ebook','t','d','s',1,'r1')`); err != nil {
+		t.Fatal(err)
+	}
+	data := m.Data("a", pkg.ID, "r1")
+
+	// Seed a legacy per-version progress key and confirm migration works.
+	if _, err := data.Call(ctx, "store.set", []json.RawMessage{json.RawMessage(`"ver-legacy"`), json.RawMessage(`4`)}); err != nil {
+		t.Fatal(err)
+	}
+	var gotChapter int
+	bridge := func(ctx context.Context, method string, args []json.RawMessage) (any, error) {
+		if method == "files.ebook" {
+			_ = json.Unmarshal(args[1], &gotChapter)
+			return sdk.Result{Title: "ch", Text: "chapter"}, nil
+		}
+		return data.Call(ctx, method, args)
+	}
+	_, err := prog.Call(ctx, sdk.Request{
+		Hook:  "onOpen",
+		Items: []sdk.Item{{Entry: Entry{Name: "legacy.epub", Size: 1000, Version: "ver-legacy"}}},
+	}, bridge)
+	if err != nil || gotChapter != 4 {
+		t.Fatalf("legacy migration: chapter=%d err=%v", gotChapter, err)
+	}
+
+	// Opening >70 distinct books must never hit the 64-key store quota.
+	for i := range 75 {
+		_, err := prog.Call(ctx, sdk.Request{
+			Hook:  "onOpen",
+			Input: "2",
+			Items: []sdk.Item{{Entry: Entry{Name: "book-" + string(rune('a'+(i%26))) + "-" + string(rune('0'+(i/26))) + ".epub", Size: int64(2000 + i)}}},
+		}, bridge)
+		if err != nil {
+			t.Fatalf("book %d failed: %v", i, err)
+		}
+	}
+}
+
+func TestTextToolsGuardsAndCSVQuotes(t *testing.T) {
+	prog, _ := loadCatalogPackage(t, "text-tools")
+	ctx := t.Context()
+
+	// Binary/media and >1 MiB files must not match stats/diff.
+	for _, tc := range []sdk.Item{
+		{Entry: Entry{Name: "photo.png", Size: 100}},
+		{Entry: Entry{Name: "video.mp4", Size: 100}},
+		{Entry: Entry{Name: "huge.txt", Size: 2 << 20}},
+	} {
+		r, err := prog.Call(ctx, sdk.Request{Hook: "matches", Action: "stats", Items: []sdk.Item{tc}}, nil)
+		if err != nil || r.Matched {
+			t.Fatalf("unexpected match for %s: %+v %v", tc.Name, r, err)
+		}
+	}
+
+	// Mid-cell quotes in CSV must not corrupt parsing.
+	r, err := prog.Call(ctx, sdk.Request{
+		Hook:   "run",
+		Action: "structure",
+		Items:  []sdk.Item{{Entry: Entry{Name: "items.csv", Size: 64}}},
+	}, func(_ context.Context, method string, _ []json.RawMessage) (any, error) {
+		if method == "files.text" {
+			return "Item,Price\n15\" Monitor,299\nMouse,29\n", nil
+		}
+		return nil, nil
+	})
+	if err != nil || len(r.Rows) != 2 || r.Rows[0][0] != `15" Monitor` || r.Rows[0][1] != "299" {
+		t.Fatalf("mid-cell CSV quote: %+v %v", r, err)
+	}
+
+	// Empty file reports 0 minutes.
+	r, err = prog.Call(ctx, sdk.Request{
+		Hook:   "run",
+		Action: "stats",
+		Items:  []sdk.Item{{Entry: Entry{Name: "empty.txt", Size: 0}}},
+	}, func(_ context.Context, method string, _ []json.RawMessage) (any, error) {
+		if method == "files.text" {
+			return "", nil
+		}
+		return nil, nil
+	})
+	if err != nil || len(r.Rows) != 1 || r.Rows[0][5] != "0 分钟" {
+		t.Fatalf("empty stats: %+v %v", r, err)
+	}
 }

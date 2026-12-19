@@ -170,9 +170,9 @@
       "id": "selection-size",
       "name": "所选项目大小",
       "description": "递归统计所选文件和文件夹的字节总数。",
-      "version": "1.0.0",
-      "file": "apps/selection-size/1.0.0.ts",
-      "sha256": "9f9cef548a153eaa8b0af9f11787cbf185989d449ad89957328f958abaafb342",
+      "version": "1.0.1",
+      "file": "apps/selection-size/1.0.1.ts",
+      "sha256": "e16dce5761dd5f5eefb8800f24b44784b69504f37dbf438ed1af938d8f033c2d",
       "permissions": [
         "files.metadata"
       ],
@@ -184,7 +184,6 @@
           "slots": [
             "menu",
             "selection",
-            "toolbar",
             "inspector"
           ],
           "multiple": true
@@ -196,9 +195,9 @@
       "id": "clipboard",
       "name": "复制名称与路径",
       "description": "将名称或逻辑路径复制到剪贴板。",
-      "version": "1.0.0",
-      "file": "apps/clipboard/1.0.0.ts",
-      "sha256": "a8c97e10b689d19cbb16d330a4ca6149463371e7266173e3396cb4fa986b4aaa",
+      "version": "1.0.1",
+      "file": "apps/clipboard/1.0.1.ts",
+      "sha256": "89e78355ac41b09343ac263544b257fc086fb9e4c8bd39bd1bd0ae482f31800f",
       "permissions": [],
       "actions": [
         {
@@ -301,9 +300,9 @@
       "id": "ebook",
       "name": "EPUB 阅读器",
       "description": "按顺序阅读 EPUB 章节，记住每本书的阅读进度。",
-      "version": "1.0.0",
-      "file": "apps/ebook/1.0.0.ts",
-      "sha256": "5e9be5580485c786a2f6ea6c7b1bb3ae3f368d1c2787fcf9c3ad653b88fb4e11",
+      "version": "1.0.1",
+      "file": "apps/ebook/1.0.1.ts",
+      "sha256": "5be4b29238e70134e6cda8ae0e83d915db83a70c163e611d538f25e9ea5cbfcc",
       "permissions": [
         "files.read",
         "store"
@@ -344,9 +343,9 @@
       "id": "duplicates",
       "name": "重复文件查找",
       "description": "对选中的多个文件先按大小快筛，再以 SHA-256 精确分组，列出重复项与可释放空间。",
-      "version": "1.0.0",
-      "file": "apps/duplicates/1.0.0.ts",
-      "sha256": "228c1195a9fc10fc641010e14ad6038b07de1669cc1fa0d2caea88a42ee8fb50",
+      "version": "1.0.1",
+      "file": "apps/duplicates/1.0.1.ts",
+      "sha256": "98ef5963136373e5adfa3092d237a574c53b7a0eab66e5447e14a3fe4479c927",
       "permissions": [
         "files.read"
       ],
@@ -356,9 +355,7 @@
           "label": "查找重复文件",
           "kind": "file",
           "slots": [
-            "menu",
-            "selection",
-            "toolbar"
+            "selection"
           ],
           "multiple": true
         }
@@ -369,9 +366,9 @@
       "id": "disk-usage",
       "name": "空间占用分析",
       "description": "可视化分析所选目录/文件的空间占比排行、目录文件类型分布以及压缩包内部构成。",
-      "version": "1.0.0",
-      "file": "apps/disk-usage/1.0.0.ts",
-      "sha256": "841a90892c76acf811755b05cfbbfffc3da0522b5c0a540bd1f3ff52ff24282a",
+      "version": "1.0.1",
+      "file": "apps/disk-usage/1.0.1.ts",
+      "sha256": "721f3966a4b4527ccf9bb51af18edb1cef4dab23c7400acffdb8d1745db7b9c4",
       "permissions": [
         "files.read",
         "files.metadata"
@@ -394,7 +391,6 @@
           "slots": [
             "menu",
             "selection",
-            "toolbar",
             "inspector"
           ],
           "multiple": true
@@ -421,8 +417,10 @@
           "extensions": [
             "zip",
             "tar",
-            "gz",
-            "tgz"
+            "tar.gz",
+            "tgz",
+            "7z",
+            "rar"
           ]
         }
       ]
@@ -432,9 +430,9 @@
       "id": "text-tools",
       "name": "文本分析与对比",
       "description": "统计字数/行数与阅读耗时；支持 JSON 校验美化、CSV/TSV 表格预览、Markdown 大纲与双文件逐行对比。",
-      "version": "1.0.0",
-      "file": "apps/text-tools/1.0.0.ts",
-      "sha256": "dac6b9eca6c7b339f650f32ceb4e666f885528ae0295661d087640366b65d209",
+      "version": "1.0.1",
+      "file": "apps/text-tools/1.0.1.ts",
+      "sha256": "25ff4ee0cf06219f22b39b0ba0117e3f382468f07281631547daca3c55574a5c",
       "permissions": [
         "files.read"
       ],
@@ -474,7 +472,6 @@
           "label": "对比两个文本文件",
           "kind": "file",
           "slots": [
-            "menu",
             "selection"
           ],
           "multiple": true
@@ -486,9 +483,9 @@
       "id": "file-notes",
       "name": "文件备注与标签",
       "description": "不改动原文件即可为任意文件或目录添加备注与 #标签，支持全局检索并在移动/删除时自动同步。",
-      "version": "1.0.0",
-      "file": "apps/file-notes/1.0.0.ts",
-      "sha256": "1feed1f21b5d8196c0b313144ed575248773624aa027fd635ced7b946d1bb669",
+      "version": "1.0.1",
+      "file": "apps/file-notes/1.0.1.ts",
+      "sha256": "ba69a1002b931d34f74205be693f756c7bc060bd03d6815e85eb02a8526c8071",
       "permissions": [
         "collections",
         "events"
@@ -538,7 +535,8 @@
       ],
       "events": [
         "moved",
-        "trashed"
+        "trashed",
+        "restored"
       ]
     }
   ]
