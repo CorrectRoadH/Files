@@ -8,7 +8,7 @@ export type Provider = {
   enabled: boolean;
   importable: boolean;
 };
-export type Session = { user: string; providers: Provider[] };
+export type Session = { user: string; admin: boolean; providers: Provider[] };
 export async function request(path: string, body: unknown = {}, signal?: AbortSignal) {
   const response = await fetch('/api/' + path, {
     method: 'POST',
