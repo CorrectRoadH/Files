@@ -1,0 +1,252 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func newTestDB(t *testing.T) (*sql.DB, string) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "files.db")
+	db, err := openDB(t.Context(), "sqlite", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err = db.Exec("INSERT INTO files_accounts VALUES ('a','hash1'),('b','hash2')"); err != nil {
+		t.Fatal(err)
+	}
+	return db, file
+}
+
+func checkStore(t *testing.T, db *sql.DB) {
+	t.Helper()
+	ctx := t.Context()
+	a := scopedStore{db, "a", "smb"}
+	if err := a.Set(ctx, "profile", Profile{Share: "中文"}); err != nil {
+		t.Fatal(err)
+	}
+	var p Profile
+	for _, s := range []scopedStore{{db, "a", "other"}, {db, "b", "smb"}} {
+		if ok, err := s.Get(ctx, "profile", &p); err != nil || ok {
+			t.Fatal("scope leak", err)
+		}
+	}
+	if err := a.Set(ctx, "bad/key", 1); err == nil {
+		t.Fatal("accepted invalid key")
+	}
+	if err := a.Set(ctx, "big", strings.Repeat("a", 16385)); err == nil {
+		t.Fatal("accepted oversize record")
+	}
+	if ok, err := a.Get(ctx, "profile", &p); !ok || err != nil || p.Share != "中文" {
+		t.Fatal("record mismatch", err)
+	}
+	if err := a.Delete(ctx, "profile"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := a.Get(ctx, "profile", &p); err != nil || ok {
+		t.Fatal("delete failed", err)
+	}
+}
+
+func TestSQLiteStore(t *testing.T) { db, _ := newTestDB(t); checkStore(t, db) }
+
+func TestPostgresMigration(t *testing.T) {
+	dsn := os.Getenv("FILES_TEST_PG")
+	if dsn == "" {
+		t.Skip("set FILES_TEST_PG to an empty isolated database")
+	}
+	ctx := t.Context()
+	db, src := newTestDB(t)
+	if _, err := db.Exec("INSERT INTO files_sessions VALUES ('key','a',111); INSERT INTO files_plugin_data VALUES ('a','smb','profile','{}')"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	source, err := openSource(ctx, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	// Give every test run a new schema, including on a shared development server.
+	admin, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	namespace := "files_test_" + randomID()[:16]
+	if _, err = admin.ExecContext(ctx, "CREATE SCHEMA "+namespace); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := admin.Exec("DROP SCHEMA " + namespace + " CASCADE"); err != nil {
+			t.Error(err)
+		}
+	}()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("invalid test connection")
+	}
+	q := u.Query()
+	q.Set("search_path", namespace)
+	u.RawQuery = q.Encode()
+	target, err := openDB(ctx, "postgresql", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	backup := src + ".bak"
+	if err = migrate(ctx, source, target, backup); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := openSource(ctx, backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored.Close()
+	if err = migrate(ctx, source, target, src+".second"); err == nil {
+		t.Fatal("overwrote existing database")
+	}
+	var n int
+	if err = target.QueryRow("SELECT count(*) FROM files_sessions").Scan(&n); err != nil || n != 0 {
+		t.Fatal("migrated sessions", err)
+	}
+	checkStore(t, target)
+}
+
+func TestLocal(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	l := Local{root}
+	if err = root.Symlink("/etc", "outside"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range [][]string{{"outside"}, {".."}, {"a/b"}, {""}} {
+		if _, err = l.List(ctx, Input{Path: p}); err == nil {
+			t.Fatal("escaped", p)
+		}
+	}
+	if err = l.Import(ctx, nil, "中文", []byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	if err = l.Import(ctx, nil, "中文", []byte("x")); !errors.Is(err, fs.ErrExist) {
+		t.Fatal("overwrote existing", err)
+	}
+	b, err := l.Read(ctx, Input{Path: []string{"中文"}, Size: 3})
+	if err != nil || string(b) != "abc" {
+		t.Fatal(err)
+	}
+	if _, err = l.Read(ctx, Input{Path: []string{"中文"}, Size: 2}); err == nil {
+		t.Fatal("ignored size change")
+	}
+}
+
+func TestSessionAndPlugin(t *testing.T) {
+	db, _ := newTestDB(t)
+	h := newServer(db, Local{}, SMB{}).handler()
+	if _, err := db.Exec("INSERT INTO files_sessions VALUES ($1,'a',9999999999)", tokenHash("test")); err != nil {
+		t.Fatal(err)
+	}
+	post := func(route, body string, cookie bool, status int) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/"+route, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Requested-With", "XMLHttpRequest")
+		if cookie {
+			req.AddCookie(&http.Cookie{Name: "files_session", Value: "test"})
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != status {
+			t.Fatalf("%s status %d %s", route, rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	post("session", "{}", false, 401)
+	resp := post("providers/smb/save", `{"profile":{"host":"nas","user":"u","share":"Books","port":445},"password":"do-not-save"}`, true, 200)
+	if !strings.Contains(resp, "Books") || strings.Contains(resp, "do-not-save") {
+		t.Fatal(resp)
+	}
+	post("providers/smb/enable", `{"enabled":false}`, true, 200)
+	post("providers/smb/list", "{}", true, 403)
+	post("providers/local/read", `{"path":[".."]}`, true, 400)
+	post("logout", "{}", true, 200)
+	post("session", "{}", true, 401)
+}
+
+func TestSMB(t *testing.T) {
+	if os.Getenv("FILES_TEST_SMB") != "1" {
+		t.Skip("requires isolated fixture")
+	}
+	s := SMB{os.Getenv("RCLONE_BIN")}
+	i := Input{Profile: Profile{Host: "127.0.0.1", Port: 21445, Share: "Books", User: os.Getenv("FILES_TEST_SMB_USER")}, Password: os.Getenv("FILES_TEST_SMB_PASSWORD"), Path: []string{"中文"}}
+	entries, err := s.List(t.Context(), i)
+	if err != nil || len(entries) != 1 {
+		t.Fatal(entries, err)
+	}
+	i.Path = append(i.Path, entries[0].Name)
+	i.Size = entries[0].Size
+	data, err := s.Read(t.Context(), i)
+	if err != nil || string(data) != "Hello from Samba\n" {
+		t.Fatal(string(data), err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err = s.Read(ctx, i); err == nil {
+		t.Fatal("ignored cancellation")
+	}
+}
+
+func TestSafeDefaults(t *testing.T) {
+	if _, err := openDB(t.Context(), "sqlite", "relative.db"); err == nil {
+		t.Fatal("relative path accepted")
+	}
+	h := newServer(nil, Local{}, SMB{}).handler()
+	for _, origin := range []string{"", "https://untrusted.example"} {
+		r := httptest.NewRequest("POST", "http://localhost/api/login", strings.NewReader("{}"))
+		r.Header.Set("Content-Type", "application/json")
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+			r.Header.Set("X-Requested-With", "XMLHttpRequest")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Fatal(w.Code)
+		}
+	}
+}
+
+func TestStoreQuotaAndCascade(t *testing.T) {
+	db, _ := newTestDB(t)
+	s := scopedStore{db, "a", "smb"}
+	ctx := t.Context()
+	for i := 0; i < 64; i++ {
+		if err := s.Set(ctx, randomID(), i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Set(ctx, "extra", true); err == nil {
+		t.Fatal("quota bypassed")
+	}
+	if _, err := db.Exec("DELETE FROM files_accounts WHERE username='a'"); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM files_plugin_data").Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+}

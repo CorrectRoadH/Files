@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "plugins": [
+    {
+      "id": "smb",
+      "name": "SMB 共享",
+      "description": "通过 rclone 只读浏览网络共享，预览、下载或复制文件到本地。",
+      "version": "1.0.0"
+    }
+  ]
+}

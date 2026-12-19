@@ -1,0 +1,10 @@
+/bin/
+/web/dist/
+node_modules/
+.env
+.env.*
+*.db
+*.sqlite*
+*.db-*
+*.log
+.DS_Store
