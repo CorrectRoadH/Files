@@ -1,0 +1,90 @@
+package uploads
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestResumableAndFolderUpload(t *testing.T) {
+	ctx := t.Context()
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	mgr, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	// Create folder-tree resumable upload: uploads/album/day1/photo.txt
+	s, err := mgr.Create("alice", nil, []string{"uploads"}, []string{"album", "day1", "photo.txt"}, 11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Wrong user cannot access session.
+	if _, err := mgr.Status("bob", nil, s.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-user leak: %v", err)
+	}
+	// Wrong offset is rejected.
+	if _, err := mgr.Append(ctx, "alice", nil, s.ID, 5, strings.NewReader("world")); !errors.Is(err, ErrOffsetMismatch) {
+		t.Fatalf("expected ErrOffsetMismatch, got %v", err)
+	}
+	// First chunk.
+	s, err = mgr.Append(ctx, "alice", nil, s.ID, 0, strings.NewReader("hello "))
+	if err != nil || s.Offset != 6 {
+		t.Fatalf("chunk 1: %+v %v", s, err)
+	}
+	// Premature complete fails.
+	if _, err := mgr.Complete(ctx, "alice", nil, root, s.ID, nil); !errors.Is(err, ErrIncomplete) {
+		t.Fatalf("expected ErrIncomplete, got %v", err)
+	}
+	// Second chunk resumes at offset 6.
+	s, err = mgr.Append(ctx, "alice", nil, s.ID, 6, strings.NewReader("world"))
+	if err != nil || s.Offset != 11 {
+		t.Fatalf("chunk 2: %+v %v", s, err)
+	}
+	published, err := mgr.Complete(ctx, "alice", nil, root, s.ID, func([]string, string) bool { return true })
+	if err != nil || strings.Join(published, "/") != "uploads/album/day1/photo.txt" {
+		t.Fatalf("Complete: %v %v", published, err)
+	}
+	data, err := root.ReadFile("uploads/album/day1/photo.txt")
+	if err != nil || string(data) != "hello world" {
+		t.Fatalf("file content mismatch: %q %v", data, err)
+	}
+
+	// Uploading same target again must refuse overwrite.
+	s2, err := mgr.Create("alice", nil, []string{"uploads"}, []string{"album", "day1", "photo.txt"}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Append(ctx, "alice", nil, s2.ID, 0, strings.NewReader("new")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Complete(ctx, "alice", nil, root, s2.ID, nil); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("expected ErrExist, got %v", err)
+	}
+	if err := mgr.Cancel("alice", nil, s2.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUploadGuards(t *testing.T) {
+	mgr, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	for _, bad := range [][]string{{".."}, {".files-trash", "a"}, {"a/b"}, {""}} {
+		if _, err := mgr.Create("alice", nil, nil, bad, 1); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("accepted invalid path %v: %v", bad, err)
+		}
+	}
+	if _, err := mgr.Create("alice", nil, nil, []string{"huge"}, MaxFileSize+1); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("accepted oversize file: %v", err)
+	}
+}
