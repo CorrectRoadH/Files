@@ -31,6 +31,12 @@ func rawThumbnail(ctx context.Context, file *os.File) ([]byte, error) {
 	if file == nil {
 		return nil, errMedia
 	}
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	st, err := file.Stat()
 	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
 		return nil, errMedia
@@ -54,7 +60,7 @@ func rawThumbnail(ctx context.Context, file *os.File) ([]byte, error) {
 			continue
 		}
 		cfg, err := jpeg.DecodeConfig(bytes.NewReader(buf[i:]))
-		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 16384 || cfg.Height > 16384 {
+		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageDim || cfg.Height > maxImageDim || int64(cfg.Width)*int64(cfg.Height) > maxImagePixel {
 			continue
 		}
 		area := cfg.Width * cfg.Height

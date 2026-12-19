@@ -211,7 +211,11 @@ func (m *Manager) download(ctx context.Context, source, file, token string, limi
 	if e != nil {
 		return nil, invalid
 	}
-	req.Header.Set("Accept", "application/vnd.github.raw+json")
+	if strings.HasPrefix(target, "https://api.github.com/") || strings.HasPrefix(target, "https://raw.githubusercontent.com/") {
+		req.Header.Set("Accept", "application/vnd.github.raw+json")
+	} else {
+		req.Header.Set("Accept", "application/json, text/plain, */*")
+	}
 	req.Header.Set("Cache-Control", "no-cache")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)

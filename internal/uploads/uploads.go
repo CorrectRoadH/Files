@@ -20,10 +20,11 @@ import (
 )
 
 const (
-	MaxFileSize  = 16 << 30 // 16 GiB
-	MaxSessions  = 128
-	SessionTTL   = 6 * time.Hour
-	MaxPathDepth = 64
+	MaxFileSize     = 16 << 30 // 16 GiB
+	MaxSessions     = 128
+	MaxUserSessions = 32
+	SessionTTL      = 6 * time.Hour
+	MaxPathDepth    = 64
 )
 
 var (
@@ -125,6 +126,15 @@ func (m *Manager) Create(user string, rootScope, dir, relPath []string, size int
 	now := time.Now()
 	m.pruneLocked(now)
 	if len(m.sessions) >= MaxSessions {
+		return Session{}, ErrQuota
+	}
+	userCount := 0
+	for _, existing := range m.sessions {
+		if existing.User == user {
+			userCount++
+		}
+	}
+	if userCount >= MaxUserSessions {
 		return Session{}, ErrQuota
 	}
 	id := rand.Text()

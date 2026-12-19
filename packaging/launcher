@@ -14,14 +14,19 @@ fi
 
 export FILES_HOST="${FILES_HOST:-127.0.0.1}"
 export FILES_PORT="${FILES_PORT:-8317}"
+explicit_root="${FILES_ROOT:-}"
 export FILES_ROOT="${FILES_ROOT:-$HOME/Files}"
 export DATABASE_DRIVER="${DATABASE_DRIVER:-sqlite}"
 
-if [ "$DATABASE_DRIVER" = "sqlite" ] && [ -z "${DATABASE_URL:-}" ]; then
-  STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/files"
-  mkdir -p "$STATE_DIR"
-  export DATABASE_URL="$STATE_DIR/files.sqlite"
+if [ "${1:-}" != "migrate" ]; then
+  if [ "$DATABASE_DRIVER" = "sqlite" ] && [ -z "${DATABASE_URL:-}" ]; then
+    STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/files"
+    mkdir -p "$STATE_DIR"
+    export DATABASE_URL="$STATE_DIR/files.sqlite"
+  fi
+  if [ -z "$explicit_root" ]; then
+    mkdir -p "$FILES_ROOT"
+  fi
 fi
 
-mkdir -p "$FILES_ROOT"
 exec "$BIN" "$@"

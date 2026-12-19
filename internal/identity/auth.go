@@ -179,7 +179,17 @@ func (s *Service) limit(user string) bool {
 				}
 			}
 			if len(s.failures) >= 4096 {
-				return false
+				var oldestKey string
+				var oldest time.Time
+				for k, v := range s.failures {
+					if oldestKey == "" || v.until.Before(oldest) {
+						oldestKey = k
+						oldest = v.until
+					}
+				}
+				if oldestKey != "" {
+					delete(s.failures, oldestKey)
+				}
 			}
 		}
 		a = attempt{until: now.Add(time.Minute)}
@@ -208,6 +218,7 @@ func (s *Service) Login(w http.ResponseWriter, r *http.Request) (string, bool) {
 	ctx := r.Context()
 	var hash string
 	err := s.db.QueryRowContext(ctx, "SELECT password_hash FROM files_accounts WHERE username=$1", in.User).Scan(&hash)
+	userExists := err == nil
 	if err != nil {
 		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(in.Password))
 	} else if bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) == nil {
@@ -236,7 +247,7 @@ func (s *Service) Login(w http.ResponseWriter, r *http.Request) (string, bool) {
 			return "", false
 		}
 	}
-	if len(in.User) <= 128 && !strings.ContainsRune(in.User, 0) {
+	if userExists && len(in.User) <= 128 && !strings.ContainsRune(in.User, 0) {
 		s.db.ExecContext(ctx, "INSERT INTO files_activity VALUES($1,$2,$3,$4)", random(), in.User, "密码登录失败", time.Now().Unix())
 	}
 	fail(w, 401, denied)

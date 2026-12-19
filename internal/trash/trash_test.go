@@ -134,3 +134,34 @@ func TestInspectRestoreToPurgeAndEmpty(t *testing.T) {
 		t.Fatalf("expected empty trash, got %+v %v", after, err)
 	}
 }
+
+func TestEmptyMoreThan256Items(t *testing.T) {
+	ctx := t.Context()
+	r, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	const total = 310
+	for i := range total {
+		name := string(rune('a'+(i%26))) + "-" + string(rune('0'+(i/26)%10)) + "-" + string(rune('0'+(i/260)%10))
+		seedTrashFile(t, r, fakeID("batch-"+name), []string{"batch", name}, "data")
+	}
+	// Non-ID entry must be counted as skipped without blocking valid deletions.
+	if err := r.WriteFile(DirName+"/stray.tmp", []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Empty(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Deleted != total || res.Skipped != 1 {
+		t.Fatalf("Empty(>256): got deleted=%d skipped=%d, want %d/1", res.Deleted, res.Skipped, total)
+	}
+	remaining, err := List(ctx, r)
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("remaining after Empty: %d err=%v", len(remaining), err)
+	}
+}

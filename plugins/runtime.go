@@ -143,8 +143,11 @@ func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out
 	if err != nil {
 		return out, ErrMissing
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+	}
 	rt, stop := runtimeFor(ctx)
 	defer stop()
 	defer func() {
@@ -205,12 +208,16 @@ func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out
 					return moejs.Undefined(), ErrDenied
 				}
 				values := make([]json.RawMessage, len(args))
+				decodeOpts := moejs.DecodeOptions{MaxBytes: 64 << 10, MaxNodes: 4096}
+				if group == "ui" {
+					decodeOpts = moejs.DecodeOptions{MaxBytes: 1 << 20, MaxNodes: 65536}
+				}
 				for i, a := range args {
 					if a.IsUndefined() {
 						values[i] = json.RawMessage("null")
 						continue
 					}
-					if e := rt.UnmarshalWith(a, &values[i], moejs.DecodeOptions{MaxBytes: 64 << 10, MaxNodes: 4096}); e != nil {
+					if e := rt.UnmarshalWith(a, &values[i], decodeOpts); e != nil {
 						return moejs.Undefined(), ErrInvalid
 					}
 					budget -= len(values[i])

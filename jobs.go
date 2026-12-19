@@ -257,10 +257,14 @@ func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
 			if input.Operation == "move" {
 				dest = appendCopy(dest, item.Name)
 			}
+			var ev pendingEvent
 			if e == nil {
-				e = s.mutate(ctx, a, input.Operation, path, dest)
+				ev, e = s.mutate(ctx, a, input.Operation, path, dest)
 			}
 			s.mutations.Unlock()
+			if e == nil && ev.kind != "" {
+				s.fileEvent(a, ev.kind, ev.path, ev.to)
+			}
 			a.local.root.Close()
 			if e != nil {
 				return e

@@ -21,10 +21,12 @@ import (
 )
 
 const (
-	maxEPUBSize  = 256 << 20
-	maxCoverSize = 16 << 20
-	maxXMLSize   = 2 << 20
-	thumbMaxDim  = 384
+	maxEPUBSize   = 256 << 20
+	maxCoverSize  = 16 << 20
+	maxXMLSize    = 2 << 20
+	thumbMaxDim   = 384
+	maxImageDim   = 16384
+	maxImagePixel = 64_000_000
 )
 
 func pdfThumbnail(ctx context.Context, file *os.File) ([]byte, error) {
@@ -83,6 +85,12 @@ func epubThumbnail(ctx context.Context, file *os.File) ([]byte, error) {
 	if file == nil {
 		return nil, errMedia
 	}
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	st, err := file.Stat()
 	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > maxEPUBSize {
 		return nil, errMedia
@@ -123,6 +131,10 @@ func epubThumbnail(ctx context.Context, file *os.File) ([]byte, error) {
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(coverRaw))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageDim || cfg.Height > maxImageDim || int64(cfg.Width)*int64(cfg.Height) > maxImagePixel {
+		return nil, errMedia
 	}
 	img, _, err := image.Decode(bytes.NewReader(coverRaw))
 	if err != nil {

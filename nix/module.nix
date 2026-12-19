@@ -72,6 +72,27 @@ in
       description = "对外访问地址（FILES_PUBLIC_URL），用于通行密钥、OIDC 与分享链接。";
     };
 
+    cacheDir = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      example = "/var/cache/files";
+      description = "缩略图磁盘缓存目录（FILES_CACHE_DIR），必须位于 dataDir 之外；留空则仅使用内存。";
+    };
+
+    pluginOrigins = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "https://plugins.example.com" ];
+      description = "允许管理员添加为自定义插件源的额外 HTTPS origin（FILES_PLUGIN_ORIGINS）。";
+    };
+
+    pluginServices = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      example = "/etc/files/services.json";
+      description = "运维托管的内部插件服务绑定文件绝对路径（FILES_PLUGIN_SERVICES），必须位于 dataDir 之外。";
+    };
+
     environmentFile = lib.mkOption {
       type = lib.types.nullOr lib.types.path;
       default = null;
@@ -99,6 +120,14 @@ in
         assertion = !(lib.hasPrefix "${toString cfg.dataDir}/" "${toString cfg.stateDir}/");
         message = "services.files.stateDir 不能位于 services.files.dataDir 之内。";
       }
+      {
+        assertion = cfg.cacheDir == null || !(lib.hasPrefix "${toString cfg.dataDir}/" "${toString cfg.cacheDir}/");
+        message = "services.files.cacheDir 不能位于 services.files.dataDir 之内。";
+      }
+      {
+        assertion = cfg.pluginServices == null || !(lib.hasPrefix "${toString cfg.dataDir}/" "${toString cfg.pluginServices}/");
+        message = "services.files.pluginServices 不能位于 services.files.dataDir 之内。";
+      }
     ];
 
     users.users = lib.mkIf (cfg.user == "files") {
@@ -117,7 +146,8 @@ in
     systemd.tmpfiles.rules = [
       "d ${toString cfg.dataDir} 0700 ${cfg.user} ${cfg.group} -"
       "d ${toString cfg.stateDir} 0700 ${cfg.user} ${cfg.group} -"
-    ];
+    ] ++ lib.optional (cfg.cacheDir != null)
+      "d ${toString cfg.cacheDir} 0700 ${cfg.user} ${cfg.group} -";
 
     networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [ cfg.port ];
 
@@ -137,6 +167,12 @@ in
         DATABASE_URL = cfg.databaseUrl;
       } // lib.optionalAttrs (cfg.publicUrl != null) {
         FILES_PUBLIC_URL = cfg.publicUrl;
+      } // lib.optionalAttrs (cfg.cacheDir != null) {
+        FILES_CACHE_DIR = toString cfg.cacheDir;
+      } // lib.optionalAttrs (cfg.pluginOrigins != [ ]) {
+        FILES_PLUGIN_ORIGINS = lib.concatStringsSep "," cfg.pluginOrigins;
+      } // lib.optionalAttrs (cfg.pluginServices != null) {
+        FILES_PLUGIN_SERVICES = toString cfg.pluginServices;
       };
 
       serviceConfig = {
@@ -156,7 +192,10 @@ in
         ProtectKernelTunables = true;
         ProtectKernelModules = true;
         ProtectControlGroups = true;
-        ReadWritePaths = [ (toString cfg.dataDir) (toString cfg.stateDir) ];
+        ReadWritePaths = [
+          (toString cfg.dataDir)
+          (toString cfg.stateDir)
+        ] ++ lib.optional (cfg.cacheDir != null) (toString cfg.cacheDir);
       };
     };
   };

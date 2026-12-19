@@ -170,6 +170,9 @@ func (s *Service) account(w http.ResponseWriter, r *http.Request, tx *sql.Tx, us
 		if !s.limit(user) || tx.QueryRowContext(ctx, "SELECT password_hash FROM files_accounts WHERE username=$1", user).Scan(&hash) != nil || len(in.Current) > 72 || bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Current)) != nil {
 			return nil, denied
 		}
+		s.mu.Lock()
+		delete(s.failures, user)
+		s.mu.Unlock()
 	}
 	switch op {
 	case "password":

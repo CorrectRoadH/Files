@@ -38,7 +38,22 @@ func (s *Service) begin(w http.ResponseWriter, r *http.Request, f flow) error {
 		}
 	}
 	if len(s.flows) >= 2048 {
-		return denied
+		var oldestID string
+		var oldest time.Time
+		for id, v := range s.flows {
+			// Prefer evicting unauthenticated flows so unauthenticated traffic cannot lock out authenticated users.
+			if v.binding != "" && f.binding == "" {
+				continue
+			}
+			if oldestID == "" || v.expires.Before(oldest) {
+				oldestID = id
+				oldest = v.expires
+			}
+		}
+		if oldestID == "" {
+			return denied
+		}
+		delete(s.flows, oldestID)
 	}
 	if f.kind == "register" || f.kind == "totp" {
 		cookie, err := r.Cookie("files_session")
@@ -163,9 +178,22 @@ func (s *Service) provider(ctx context.Context) (*oidc.Provider, oauth2.Config, 
 	if !oidcEnabled() || err != nil || u.Scheme != "https" || u.Host == "" {
 		return nil, oauth2.Config{}, denied
 	}
-	p, err := oidc.NewProvider(ctx, issuer)
-	if err != nil {
-		return nil, oauth2.Config{}, denied
+	s.mu.Lock()
+	var p *oidc.Provider
+	if s.oidcIssuer == issuer && time.Now().Before(s.oidcExpires) {
+		p, _ = s.oidcProvider.(*oidc.Provider)
+	}
+	s.mu.Unlock()
+	if p == nil {
+		p, err = oidc.NewProvider(ctx, issuer)
+		if err != nil {
+			return nil, oauth2.Config{}, denied
+		}
+		s.mu.Lock()
+		s.oidcIssuer = issuer
+		s.oidcProvider = p
+		s.oidcExpires = time.Now().Add(5 * time.Minute)
+		s.mu.Unlock()
 	}
 	cfg := oauth2.Config{ClientID: os.Getenv("FILES_OIDC_CLIENT_ID"), ClientSecret: os.Getenv("FILES_OIDC_CLIENT_SECRET"), Endpoint: p.Endpoint(), RedirectURL: s.origin + "/api/account/oidc/callback", Scopes: []string{oidc.ScopeOpenID}}
 	for _, ep := range []string{cfg.Endpoint.AuthURL, cfg.Endpoint.TokenURL} {

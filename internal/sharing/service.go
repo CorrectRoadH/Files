@@ -17,6 +17,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CorrectRoadH/Files/internal/identity"
@@ -39,12 +40,19 @@ func MigrationTables() map[string][]string {
 	return map[string][]string{"files_shares": {"id", "digest", "owner_name", "recipient", "password_hash", "expires", "details"}}
 }
 
+type shareAttempt struct {
+	until time.Time
+	count int
+}
+
 type Service struct {
-	db     *sql.DB
-	auth   *identity.Service
-	root   *os.Root
-	origin string
-	slots  chan struct{}
+	db       *sql.DB
+	auth     *identity.Service
+	root     *os.Root
+	origin   string
+	slots    chan struct{}
+	mu       sync.Mutex
+	failures map[string]shareAttempt
 }
 
 func New(db *sql.DB, auth *identity.Service, root *os.Root) (*Service, error) {
@@ -52,7 +60,49 @@ func New(db *sql.DB, auth *identity.Service, root *os.Root) (*Service, error) {
 	if db == nil || auth == nil || root == nil || origin != "" && !validOrigin(origin) {
 		return nil, errors.New("分享服务配置无效")
 	}
-	return &Service{db, auth, root, origin, make(chan struct{}, 4)}, nil
+	return &Service{db: db, auth: auth, root: root, origin: origin, slots: make(chan struct{}, 4), failures: make(map[string]shareAttempt)}, nil
+}
+
+func (s *Service) allowPasswordTry(shareID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	a := s.failures[shareID]
+	if !now.Before(a.until) {
+		if len(s.failures) >= 4096 {
+			for k, v := range s.failures {
+				if !now.Before(v.until) {
+					delete(s.failures, k)
+				}
+			}
+			if len(s.failures) >= 4096 {
+				var oldestKey string
+				var oldest time.Time
+				for k, v := range s.failures {
+					if oldestKey == "" || v.until.Before(oldest) {
+						oldestKey = k
+						oldest = v.until
+					}
+				}
+				if oldestKey != "" {
+					delete(s.failures, oldestKey)
+				}
+			}
+		}
+		a = shareAttempt{until: now.Add(time.Minute)}
+	}
+	if a.count >= 10 {
+		return false
+	}
+	a.count++
+	s.failures[shareID] = a
+	return true
+}
+
+func (s *Service) clearPasswordTry(shareID string) {
+	s.mu.Lock()
+	delete(s.failures, shareID)
+	s.mu.Unlock()
 }
 
 func validOrigin(origin string) bool {
@@ -260,7 +310,7 @@ func (s *Service) manage(w http.ResponseWriter, r *http.Request) {
 				fail(w, 429, "请稍后再试")
 				return
 			}
-			hash, err = bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
+			hash, err = bcrypt.GenerateFromPassword([]byte(in.Password), 12)
 			if err != nil {
 				denied(w)
 				return

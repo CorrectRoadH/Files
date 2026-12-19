@@ -96,35 +96,40 @@ func (s *server) localAPI(w http.ResponseWriter, r *http.Request, a account, in 
 	case "trash-list", "trash-entries", "trash-text", "trash-restore-to", "trash-purge", "trash-empty":
 		s.trashAPI(w, r, a, in)
 	case "restore":
-		if a.Conservative() || !a.allow(nil, "write") || !a.allow(nil, "delete") || !trashID.MatchString(in.ID) {
+		if a.Conservative() || a.Token || !a.allow(nil, "write") || !a.allow(nil, "delete") || !trashID.MatchString(in.ID) {
 			deny(w)
 			return
 		}
 		s.mutations.Lock()
-		defer s.mutations.Unlock()
 		slot, e := descend(l.root, []string{trashName, in.ID})
 		if e != nil {
+			s.mutations.Unlock()
 			result(w, nil, e)
 			return
 		}
 		meta, e := trashRecord(slot, in.ID)
 		slot.Close()
 		if e != nil || !a.allow(meta.Path, "write") {
+			s.mutations.Unlock()
 			deny(w)
 			return
 		}
 		e = l.Restore(in.ID)
+		s.mutations.Unlock()
 		if e == nil {
 			s.fileEvent(a, "restored", meta.Path, nil)
 		}
 		result(w, true, e)
 	case "mkdir", "move", "trash", "import":
 		s.mutations.Lock()
-		defer s.mutations.Unlock()
-		e := s.mutate(ctx, a, action, in.Path, in.Destination)
+		ev, e := s.mutate(ctx, a, action, in.Path, in.Destination)
+		s.mutations.Unlock()
 		if errors.Is(e, plugins.ErrDenied) {
 			deny(w)
 			return
+		}
+		if e == nil && ev.kind != "" {
+			s.fileEvent(a, ev.kind, ev.path, ev.to)
 		}
 		result(w, true, e)
 	default:
@@ -150,45 +155,49 @@ func (a account) canMutate(op string, item plugins.Entry, path, to []string) boo
 	}
 }
 
-func (s *server) mutate(ctx context.Context, a account, op string, path, to []string) error {
+type pendingEvent struct {
+	kind     string
+	path, to []string
+}
+
+func (s *server) mutate(ctx context.Context, a account, op string, path, to []string) (pendingEvent, error) {
 	if len(path) == 0 || !a.allow(path, "read") || !localPath(to) {
-		return plugins.ErrDenied
+		return pendingEvent{}, plugins.ErrDenied
 	}
 	if op == "mkdir" {
 		if !a.allow(path, "write") {
-			return plugins.ErrDenied
+			return pendingEvent{}, plugins.ErrDenied
 		}
 		if e := a.local.Mkdir(path); e != nil {
-			return e
+			return pendingEvent{}, e
 		}
-		s.fileEvent(a, "created", path, nil)
-		return nil
+		return pendingEvent{kind: "created", path: path}, nil
 	}
 	item, e := a.local.stat(path)
 	if e != nil {
-		return e
+		return pendingEvent{}, e
 	}
 	if !a.canMutate(op, item, path, to) {
-		return plugins.ErrDenied
+		return pendingEvent{}, plugins.ErrDenied
 	}
 	switch op {
 	case "trash":
 		if e = a.local.Trash(path); e == nil {
-			s.fileEvent(a, "trashed", path, nil)
+			return pendingEvent{kind: "trashed", path: path}, nil
 		}
 	case "move":
 		if e = a.local.Move(path, to); e == nil {
-			s.fileEvent(a, "moved", path, to)
+			return pendingEvent{kind: "moved", path: path, to: to}, nil
 		}
 	case "import":
 		dest := appendCopy(to, item.Name)
 		if e = a.local.copy(ctx, path, to); e == nil {
-			s.fileEvent(a, "created", dest, nil)
+			return pendingEvent{kind: "created", path: dest}, nil
 		}
 	default:
-		return plugins.ErrInvalid
+		return pendingEvent{}, plugins.ErrInvalid
 	}
-	return e
+	return pendingEvent{}, e
 }
 
 func (l Local) copy(ctx context.Context, path, dest []string) error {
@@ -318,8 +327,6 @@ func (s *server) library(w http.ResponseWriter, r *http.Request, a account) {
 			deny(w)
 			return
 		}
-		s.mutations.Lock()
-		defer s.mutations.Unlock()
 		e := library.ExtractWithPassword(ctx, root, in.Path, in.Destination, in.Password)
 		if errors.Is(e, library.ErrPasswordRequired) {
 			fail(w, 422, e.Error())

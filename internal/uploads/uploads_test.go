@@ -132,3 +132,23 @@ func TestUploadGuards(t *testing.T) {
 		t.Fatalf("accepted oversize file: %v", err)
 	}
 }
+
+func TestPerUserSessionQuota(t *testing.T) {
+	mgr, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	for i := range MaxUserSessions {
+		if _, err := mgr.Create("alice", nil, nil, []string{"f-" + string(rune('a'+(i%26))) + "-" + string(rune('0'+(i/26)))}, 1); err != nil {
+			t.Fatalf("alice session %d failed: %v", i, err)
+		}
+	}
+	if _, err := mgr.Create("alice", nil, nil, []string{"overflow"}, 1); !errors.Is(err, ErrQuota) {
+		t.Fatalf("expected ErrQuota for alice, got %v", err)
+	}
+	// Another user must still be able to upload.
+	if _, err := mgr.Create("bob", nil, nil, []string{"ok.txt"}, 1); err != nil {
+		t.Fatalf("bob blocked by alice quota: %v", err)
+	}
+}

@@ -203,37 +203,74 @@ func Empty(ctx context.Context, root *os.Root) (EmptyResult, error) {
 		return res, err
 	}
 	defer base.Close()
-	f, err := base.Open(".")
-	if err != nil {
-		return res, err
-	}
-	defer f.Close()
+	// Re-open the directory handle across deletion passes so removing entries
+	// never causes filesystems to skip remaining entries past a ReadDir batch.
+	seenSkipped := make(map[string]struct{})
 	for {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-		batch, err := f.ReadDir(256)
-		if err != nil && !errors.Is(err, io.EOF) {
+		f, err := base.Open(".")
+		if err != nil {
 			return res, err
+		}
+		batch, readErr := f.ReadDir(256)
+		f.Close()
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return res, readErr
 		}
 		if len(batch) == 0 {
 			return res, nil
 		}
+		progressed := false
 		for _, item := range batch {
 			if err := ctx.Err(); err != nil {
 				return res, err
 			}
-			if !idPattern.MatchString(item.Name()) {
+			name := item.Name()
+			if _, already := seenSkipped[name]; already {
+				continue
+			}
+			if !idPattern.MatchString(name) {
+				seenSkipped[name] = struct{}{}
 				res.Skipped++
 				continue
 			}
-			if err := base.RemoveAll(item.Name()); err != nil {
+			if err := base.RemoveAll(name); err != nil {
+				seenSkipped[name] = struct{}{}
 				res.Skipped++
 			} else {
 				res.Deleted++
+				progressed = true
 			}
 		}
-		if errors.Is(err, io.EOF) {
+		if !progressed {
+			// If more than 256 unremovable entries exist, finish counting them once.
+			if !errors.Is(readErr, io.EOF) {
+				f, err := base.Open(".")
+				if err != nil {
+					return res, err
+				}
+				rest, _ := f.ReadDir(MaxList + 1)
+				f.Close()
+				for _, item := range rest {
+					name := item.Name()
+					if _, already := seenSkipped[name]; already {
+						continue
+					}
+					if !idPattern.MatchString(name) {
+						seenSkipped[name] = struct{}{}
+						res.Skipped++
+						continue
+					}
+					if err := base.RemoveAll(name); err != nil {
+						seenSkipped[name] = struct{}{}
+						res.Skipped++
+					} else {
+						res.Deleted++
+					}
+				}
+			}
 			return res, nil
 		}
 	}

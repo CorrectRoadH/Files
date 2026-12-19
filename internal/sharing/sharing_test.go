@@ -248,3 +248,13 @@ func TestRestrictedSubtree(t *testing.T) {
 	f.call(403, "alice", "shares/create", input{Path: []string{"sub"}})
 	f.call(403, "alice", "shares/create", input{Path: []string{"file"}, Download: true})
 }
+
+func TestSharePasswordRateLimit(t *testing.T) {
+	f := setup(t)
+	_, token := f.create(input{Path: []string{"folder", "file"}, Password: "correct-password"})
+	for range 10 {
+		f.call(403, "", "shared/open", input{Token: token, Password: "wrong"})
+	}
+	// 11th attempt within 1 minute must be rate-limited.
+	f.call(429, "", "shared/open", input{Token: token, Password: "wrong"})
+}

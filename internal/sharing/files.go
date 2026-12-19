@@ -161,6 +161,10 @@ func (s *Service) access(w http.ResponseWriter, r *http.Request) {
 			fail(w, 403, "请输入分享密码")
 			return
 		}
+		if !s.allowPasswordTry(h.ID) {
+			fail(w, 429, "密码尝试过于频繁，请稍后再试")
+			return
+		}
 		select {
 		case s.slots <- struct{}{}:
 		default:
@@ -173,6 +177,7 @@ func (s *Service) access(w http.ResponseWriter, r *http.Request) {
 			fail(w, 403, "分享密码错误")
 			return
 		}
+		s.clearPasswordTry(h.ID)
 		h, p, ok = s.authorize(r, in)
 		if !ok {
 			denied(w)

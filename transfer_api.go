@@ -47,9 +47,7 @@ func (s *server) chunks(w http.ResponseWriter, r *http.Request, a account) {
 		out = true
 	case "complete":
 		var path []string
-		s.mutations.Lock()
 		path, err = s.uploads.Complete(ctx, a.Username, a.Root, a.local.root, in.ID, a.allow)
-		s.mutations.Unlock()
 		if err == nil {
 			s.fileEvent(a, "created", path, nil)
 		}
@@ -75,8 +73,6 @@ func (s *server) trashAPI(w http.ResponseWriter, r *http.Request, a account, in 
 		return
 	}
 	root, ctx := a.local.root, r.Context()
-	s.mutations.Lock()
-	defer s.mutations.Unlock()
 	switch r.PathValue("action") {
 	case "trash-list":
 		list, e := trash.List(ctx, root)
@@ -96,16 +92,23 @@ func (s *server) trashAPI(w http.ResponseWriter, r *http.Request, a account, in 
 		text, e := trash.ReadText(ctx, root, in.ID, in.Path)
 		result(w, map[string]string{"text": text}, e)
 	case "trash-purge":
-		result(w, true, trash.Purge(ctx, root, in.ID))
+		s.mutations.Lock()
+		e := trash.Purge(ctx, root, in.ID)
+		s.mutations.Unlock()
+		result(w, true, e)
 	case "trash-empty":
+		s.mutations.Lock()
 		outcome, e := trash.Empty(ctx, root)
+		s.mutations.Unlock()
 		result(w, outcome, e)
 	case "trash-restore-to":
 		if !a.allow(in.Destination, "write") || !a.allow(nil, "download") {
 			deny(w)
 			return
 		}
+		s.mutations.Lock()
 		path, e := trash.RestoreTo(ctx, root, in.ID, in.Destination, in.Name)
+		s.mutations.Unlock()
 		if e == nil {
 			s.fileEvent(a, "restored", path, nil)
 		}

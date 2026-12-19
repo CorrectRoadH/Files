@@ -48,6 +48,9 @@ type Service struct {
 	mu                     sync.Mutex
 	flows                  map[string]flow
 	failures               map[string]attempt
+	oidcIssuer             string
+	oidcProvider           any
+	oidcExpires            time.Time
 }
 
 type Rule struct {

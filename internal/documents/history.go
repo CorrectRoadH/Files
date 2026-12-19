@@ -167,27 +167,36 @@ func preserve(old *source, f *os.File) error {
 	if st.Mode&07000 != 0 {
 		return invalid
 	}
-	if err := f.Chown(int(st.Uid), int(st.Gid)); err != nil {
-		return err
+	if int(st.Uid) != os.Geteuid() || int(st.Gid) != os.Getegid() {
+		if err := f.Chown(int(st.Uid), int(st.Gid)); err != nil {
+			if !errors.Is(err, unix.EPERM) {
+				return err
+			}
+			// Non-root users editing a group-writable file owned by another UID
+			// cannot chown to that UID; preserve the group when possible.
+			if int(st.Gid) != os.Getegid() {
+				_ = f.Chown(-1, int(st.Gid))
+			}
+		}
 	}
 	if err := f.Chmod(os.FileMode(st.Mode & 0777)); err != nil {
 		return err
 	}
 	names := make([]byte, 65536)
 	n, err := unix.Flistxattr(fd(old.file), names)
-	if errors.Is(err, unix.ENOTSUP) {
+	if errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EOPNOTSUPP) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	// A default directory ACL may have been inherited by the new file.
-	if err := unix.Fremovexattr(fd(f), "system.posix_acl_access"); err != nil && !errors.Is(err, unix.ENODATA) {
+	if err := unix.Fremovexattr(fd(f), "system.posix_acl_access"); err != nil && !errors.Is(err, unix.ENODATA) && !errors.Is(err, unix.ENOTSUP) && !errors.Is(err, unix.EOPNOTSUPP) {
 		return err
 	}
 	buf := make([]byte, 65536)
 	for _, key := range strings.Split(string(names[:n]), "\x00") {
-		if key == "" {
+		if key == "" || key == "security.selinux" || key == "security.ima" {
 			continue
 		}
 		if key != "system.posix_acl_access" && !strings.HasPrefix(key, "user.") {

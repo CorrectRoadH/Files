@@ -186,3 +186,53 @@ func TestRAWThumbnailAndCache(t *testing.T) {
 		t.Fatalf("expected cached thumbnail hit, err=%v", err)
 	}
 }
+
+func TestEPUBOversizedCoverRejected(t *testing.T) {
+	// Craft a minimal valid PNG IHDR claiming 20000x20000 pixels (exceeds maxImageDim/maxImagePixel)
+	// with tiny compressed size so decoding without DecodeConfig would OOM.
+	var tinyPNG bytes.Buffer
+	tinyPNG.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	ihdr := []byte{
+		0x00, 0x00, 0x4e, 0x20, // width = 20000
+		0x00, 0x00, 0x4e, 0x20, // height = 20000
+		8, 6, 0, 0, 0,          // 8-bit RGBA
+	}
+	writeChunk := func(typ string, payload []byte) {
+		var hdr [4]byte
+		hdr[0] = byte(len(payload) >> 24)
+		hdr[1] = byte(len(payload) >> 16)
+		hdr[2] = byte(len(payload) >> 8)
+		hdr[3] = byte(len(payload))
+		tinyPNG.Write(hdr[:])
+		tinyPNG.WriteString(typ)
+		tinyPNG.Write(payload)
+		tinyPNG.Write([]byte{0, 0, 0, 0})
+	}
+	writeChunk("IHDR", ihdr)
+	writeChunk("IEND", nil)
+
+	var epub bytes.Buffer
+	zw := zip.NewWriter(&epub)
+	add := func(name string, data []byte) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("META-INF/container.xml", []byte(`<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`))
+	add("OEBPS/content.opf", []byte(`<?xml version="1.0"?><package xmlns="http://www.idpf.org/opf" version="3.0"><manifest><item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/></manifest></package>`))
+	add("OEBPS/cover.png", tinyPNG.Bytes())
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f := fixture(t, "")
+	if _, err := f.Write(epub.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Thumbnail(t.Context(), f, "bomb.epub"); err == nil {
+		t.Fatal("expected oversized EPUB cover to be rejected")
+	}
+}

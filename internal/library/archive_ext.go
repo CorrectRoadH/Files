@@ -103,10 +103,18 @@ func listWithSevenZip(ctx context.Context, root *os.Root, parts []string, passwo
 	if info.Size() > maxArchive {
 		return nil, errLimit
 	}
-	return runSevenZipList(ctx, tool, f, password)
+	rawEntries, err := runSevenZipList(ctx, tool, f, password)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ArchiveEntry, len(rawEntries))
+	for i, e := range rawEntries {
+		out[i] = e.ArchiveEntry
+	}
+	return out, nil
 }
 
-func runSevenZipList(ctx context.Context, tool string, f *os.File, password string) ([]ArchiveEntry, error) {
+func runSevenZipList(ctx context.Context, tool string, f *os.File, password string) ([]sevenZipEntry, error) {
 	subCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(subCtx, tool, "l", "-slt", "-ba", "-y", "-sccUTF-8", "--", "/proc/self/fd/3")
@@ -124,7 +132,7 @@ func runSevenZipList(ctx context.Context, tool string, f *os.File, password stri
 		}
 		return nil, errUnsafe
 	}
-	entries, encrypted, err := parseSevenZipListing(stdout.Bytes())
+	entries, encrypted, err := parseSevenZipListingRaw(stdout.Bytes())
 	if err != nil {
 		return nil, err
 	}
@@ -141,10 +149,27 @@ func looksLikePasswordError(text string) bool {
 		strings.Contains(lower, "enter password")
 }
 
+type sevenZipEntry struct {
+	ArchiveEntry
+	rawPath string
+}
+
 // parseSevenZipListing parses `7z l -slt -ba` output and validates all safety and size invariants.
 func parseSevenZipListing(raw []byte) ([]ArchiveEntry, bool, error) {
+	parsed, encrypted, err := parseSevenZipListingRaw(raw)
+	if err != nil {
+		return nil, false, err
+	}
+	entries := make([]ArchiveEntry, len(parsed))
+	for i, e := range parsed {
+		entries[i] = e.ArchiveEntry
+	}
+	return entries, encrypted, nil
+}
+
+func parseSevenZipListingRaw(raw []byte) ([]sevenZipEntry, bool, error) {
 	limits := archiveLimits{seen: make(map[string]entryKind)}
-	entries := []ArchiveEntry{}
+	entries := []sevenZipEntry{}
 	encrypted := false
 
 	type block struct {
@@ -187,7 +212,7 @@ func parseSevenZipListing(raw []byte) ([]ArchiveEntry, bool, error) {
 		if err := limits.add(e); err != nil {
 			return err
 		}
-		entries = append(entries, e)
+		entries = append(entries, sevenZipEntry{ArchiveEntry: e, rawPath: b.path})
 		return nil
 	}
 
@@ -284,15 +309,15 @@ func extractWithSevenZip(ctx context.Context, root *os.Root, parts, destination 
 				return err
 			}
 			if entry.Directory {
-				if err := consume(entry, nil); err != nil {
+				if err := consume(entry.ArchiveEntry, nil); err != nil {
 					return err
 				}
 				continue
 			}
-			if strings.HasPrefix(entry.Name, "@") {
+			if strings.HasPrefix(entry.rawPath, "@") || strings.HasPrefix(entry.Name, "@") {
 				return errUnsafe
 			}
-			cmd := exec.CommandContext(subCtx, tool, "x", "-so", "-spd", "-y", "-bsp0", "-sccUTF-8", "--", "/proc/self/fd/3", entry.Name)
+			cmd := exec.CommandContext(subCtx, tool, "x", "-so", "-spd", "-y", "-bsp0", "-sccUTF-8", "--", "/proc/self/fd/3", entry.rawPath)
 			archiveCommand(cmd, srcFile, password)
 			var stderr bytes.Buffer
 			cmd.Stderr = &limitedWriter{w: &stderr, limit: 64 << 10}
@@ -303,7 +328,7 @@ func extractWithSevenZip(ctx context.Context, root *os.Root, parts, destination 
 			if err = cmd.Start(); err != nil {
 				return err
 			}
-			readErr := consume(entry, stream)
+			readErr := consume(entry.ArchiveEntry, stream)
 			stream.Close()
 			if readErr != nil {
 				cancel()

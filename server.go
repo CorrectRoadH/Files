@@ -231,11 +231,15 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Pattern {
 	case "POST /api/documents/{action}":
+		var path []string
 		if action == "create" || action == "save" || action == "restore" {
 			s.mutations.Lock()
-			defer s.mutations.Unlock()
+			path = s.docs.Handle(w, r, a.local.root, a.allow)
+			s.mutations.Unlock()
+		} else {
+			path = s.docs.Handle(w, r, a.local.root, a.allow)
 		}
-		if path := s.docs.Handle(w, r, a.local.root, a.allow); len(path) > 0 {
+		if len(path) > 0 {
 			event := "updated"
 			if action == "create" {
 				event = "created"
