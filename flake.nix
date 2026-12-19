@@ -18,7 +18,7 @@
             pname = "files-web";
             version = self.shortRev or "dev";
             src = ./web;
-            npmDepsHash = "sha256-Suo1oK8JBv+OYt7fC/hTxbJDX5kAuv7p1DuOGpGwC6o=";
+            npmDepsHash = "sha256-eC2JN03WxjjDBmiftflOebNAIYrROTyQXAalGwNYnms=";
             installPhase = ''
               runHook preInstall
               cp -r dist "$out"

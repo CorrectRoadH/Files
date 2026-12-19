@@ -1,0 +1,369 @@
+// Run with npm --prefix web run test:browser after make build.
+// All files, accounts, keys, HTTPS traffic and app downloads are disposable.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:https';
+import { createServer as portProbe } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright-core';
+
+const project = resolve(import.meta.dirname, '../..');
+const bin = resolve(process.env.FILES_BIN || join(project, 'bin/files'));
+const host = '127.0.0.1';
+const read = (file) => readFileSync(join(project, 'plugins', file), 'utf8');
+const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+const digest = (s) => createHash('sha256').update(s).digest('hex');
+
+async function listen(server) {
+  server.listen(0, host);
+  await once(server, 'listening');
+  return server.address().port;
+}
+
+function sourceServer(t, dir) {
+  const cert = join(dir, 'cert.pem'),
+    key = join(dir, 'key.pem');
+  execFileSync(
+    'openssl',
+    [
+      'req',
+      '-new',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-x509',
+      '-days',
+      '1',
+      '-subj',
+      '/CN=' + host,
+      '-addext',
+      'subjectAltName=IP:' + host,
+      '-out',
+      cert,
+      '-keyout',
+      key,
+    ],
+    { stdio: 'ignore' },
+  );
+  const smb = JSON.parse(read('catalog.json')).plugins.find((p) => p.id === 'smb');
+  const files = new Map([[smb.file, read(smb.file)]]);
+  const requests = [];
+  const fixture = { smb, version: '1.0.0', requests, cert, offline: false, corrupt: false };
+  fixture.server = createServer(
+    { cert: readFileSync(cert), key: readFileSync(key) },
+    (req, res) => {
+      const file = req.url.slice('/source/'.length);
+      if (fixture.offline) {
+        res.writeHead(503);
+        res.end();
+        return;
+      }
+      if (file === 'catalog.json') {
+        const version = fixture.version;
+        const path = 'counter/' + version + '.ts';
+        const code =
+          "export function run(ctx: Files.Context) { const n=(ctx.store.get<number>('count') || 0)+1; ctx.store.set('count',n); return ctx.ui.message('v" +
+          version +
+          " / '+n); }";
+        files.set(path, code);
+        const counter = {
+          id: 'counter',
+          name: '本机计数器',
+          description: '浏览器验收',
+          api: 1,
+          permissions: ['store'],
+          version,
+          file: path,
+          sha256: digest(code),
+          actions: [{ id: 'count', label: '累计次数', slots: ['toolbar'], kind: 'background' }],
+        };
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ schema: 2, plugins: [smb, counter] }));
+        return;
+      }
+      requests.push(file);
+      if (!files.has(file)) res.writeHead(404);
+      res.end(fixture.corrupt ? 'invalid' : files.get(file));
+    },
+  );
+  t.after(() => fixture.server.close());
+  return fixture;
+}
+
+async function start(t, dir, fixture) {
+  const origin = 'https://' + host + ':' + (await listen(fixture.server));
+  const spare = portProbe(),
+    port = await listen(spare);
+  await new Promise((resolve) => spare.close(resolve));
+  const url = 'http://' + host + ':' + port;
+  const root = join(dir, 'data');
+  mkdirSync(join(root, 'Team'), { recursive: true });
+  writeFileSync(join(root, 'Team', 'note.txt'), 'guest');
+  // The transport stub checks the UI and credential lifecycle independently
+  // of Samba. TestProviderLifecycle covers real servers with FILES_TEST_REMOTE.
+  const transport = join(dir, 'transport');
+  writeFileSync(
+    transport,
+    `#!/bin/sh
+set -eu
+case "$1" in
+  obscure) cat >/dev/null; echo opaque ;;
+  lsjson) test "$RCLONE_CONFIG_FILES_PASS" = opaque; echo '[{"Name":"远程文件夹","IsDir":true,"Size":0}]' ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  const child = spawn(bin, [], {
+    cwd: dir,
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: {
+      PATH: process.env.PATH,
+      HOME: dir,
+      TMPDIR: dir,
+      FILES_PORT: String(port),
+      FILES_ROOT: root,
+      FILES_HOST: host,
+      FILES_PLUGIN_ORIGINS: origin,
+      FILES_MASTER_KEY: randomBytes(32).toString('base64'),
+      SSL_CERT_FILE: fixture.cert,
+      RCLONE_BIN: transport,
+      HTTPS_PROXY: 'http://127.0.0.1:1',
+      NO_PROXY: host,
+    },
+  });
+  let logs = '';
+  child.stderr.on('data', (data) => {
+    logs += data;
+  });
+  const exit = once(child, 'exit');
+  t.after(async () => {
+    if (child.exitCode === null) {
+      child.kill('SIGTERM');
+      await exit;
+    }
+  });
+  for (let i = 0; i < 120; i++) {
+    if (child.exitCode !== null) break;
+    try {
+      if ((await fetch(url + '/readyz')).ok) return { url, origin, root };
+    } catch {}
+    await delay(50);
+  }
+  throw Error('Files did not become ready. ' + logs);
+}
+
+test(
+  'install, update, settings, selection and account isolation',
+  { timeout: 90000 },
+  async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'files-browser-'));
+    const cleanup = [];
+    // Run cleanup in reverse order so the server cannot outlive its root.
+    t.after(async () => {
+      try {
+        for (const f of cleanup.reverse()) await f();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+    const resources = { after: (fn) => cleanup.push(fn) };
+    const fixture = sourceServer(resources, dir);
+    const { url, origin, root } = await start(resources, dir, fixture);
+    const executablePath =
+      process.env.CHROMIUM_PATH || execFileSync('which', ['chromium'], { encoding: 'utf8' }).trim();
+    const browser = await chromium.launch({ executablePath, headless: true });
+    resources.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1366, height: 860 }, locale: 'zh-CN' });
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.setDefaultTimeout(8000);
+    const click = (name, scope = page) => button(scope, name).click();
+    const tab = (name) => page.getByRole('tab', { name }).click();
+    const api = (path, data = {}) =>
+      page.evaluate(
+        async ([path, data]) => {
+          const r = await fetch('/api/' + path, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+            body: JSON.stringify(data),
+          });
+          return { status: r.status, data: await r.json() };
+        },
+        [path, data],
+      );
+    const password = randomBytes(18).toString('hex');
+    await page.goto(url);
+    await button(page, '创建管理员并进入').waitFor();
+    await page.locator('[name=user]').fill('owner');
+    for (const name of ['password', 'confirm'])
+      await page.locator('[name=' + name + ']').fill(password);
+    await click('创建管理员并进入');
+    await button(page, 'Team').waitFor();
+    assert.deepEqual((await api('session')).data.apps, []);
+    await click('插件');
+    await tab('来源');
+    await page.locator('input[placeholder*="owner"]').fill(origin + '/source/catalog.json');
+    await click('添加来源');
+    await page.getByText('2 个插件', { exact: false }).waitFor();
+    await tab('插件市场');
+    const card = (title) => page.locator('.market-card').filter({ hasText: title });
+    const installed = (title) => page.locator('.installed-card').filter({ hasText: title });
+    await click('安装', card('SMB 共享'));
+    await click('取消', page.locator('dialog'));
+    assert.deepEqual(fixture.requests, []);
+    for (const name of ['SMB 共享', '本机计数器']) {
+      await click('安装', card(name));
+      await click('下载并安装');
+      await page.locator('dialog').waitFor({ state: 'hidden' });
+    }
+    assert.deepEqual(fixture.requests, [fixture.smb.file, 'counter/1.0.0.ts']);
+
+    await click('SMB 共享 设置');
+    await page.getByLabel('显示名称').fill('测试 NAS');
+    for (const [key, value] of Object.entries({
+      host: '127.0.0.1',
+      share: 'Books',
+      user: 'test',
+      password,
+    })) {
+      await page.locator('[name=' + key + ']').fill(value);
+    }
+    await page.getByLabel('加密保存登录凭据').check();
+    await click('连接并浏览');
+    await button(page, '远程文件夹').waitFor();
+    assert.ok(!JSON.stringify((await api('session')).data).includes(password));
+    await page.reload();
+    await click('测试 NAS');
+    await button(page, '远程文件夹').waitFor();
+    await click('本地文件', page.locator('aside'));
+    await click('累计次数');
+    await page.getByText('v1.0.0 / 1', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+
+    await click('插件');
+    await tab(/已安装/);
+    await click('停用', installed('SMB 共享'));
+    await button(installed('SMB 共享'), '启用').waitFor();
+    assert.equal(await button(page, '测试 NAS').count(), 0);
+    assert.equal(await button(page, 'SMB 共享 设置').count(), 0);
+    await click('启用', installed('SMB 共享'));
+    await button(page, '测试 NAS').waitFor();
+
+    const counter = installed('本机计数器');
+    await click('停用', counter);
+    await button(counter, '启用').waitFor();
+    fixture.version = '1.0.1';
+    await click('检查更新');
+    await click('更新至 1.0.1', counter);
+    assert.equal(fixture.requests.length, 2);
+    fixture.corrupt = true;
+    await click('确认更新');
+    await page.locator('dialog [role=alert]').waitFor();
+    const current = async () => (await api('session')).data.apps.find((a) => a.id === 'counter');
+    assert.equal((await current()).version, '1.0.0');
+    fixture.corrupt = false;
+    await click('确认更新');
+    await page.locator('dialog').waitFor({ state: 'hidden' });
+    assert.equal((await current()).version, '1.0.1');
+    assert.equal((await current()).enabled, false);
+    assert.equal(fixture.requests.length, 4);
+    await click('启用', counter);
+    await button(counter, '停用').waitFor();
+    fixture.offline = true;
+    await click('检查更新');
+    await page
+      .getByText(/显示上次同步的目录/)
+      .first()
+      .waitFor();
+    await click('本地文件', page.locator('aside'));
+    await click('累计次数');
+    await page.getByText('v1.0.1 / 2', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+
+    // Fill the queue above the host's simultaneous request budget. A paused
+    // transfer must resume on the server-confirmed offset.
+    const folder = join(dir, 'uploads');
+    mkdirSync(join(folder, 'nested'), { recursive: true });
+    for (let i = 0; i < 12; i++) writeFileSync(join(folder, 'nested', i + '.txt'), 'content ' + i);
+    await click('上传');
+    await page.locator('input[webkitdirectory]').setInputFiles(folder);
+    await page.getByText(/12 \/ 12 已完成/).waitFor();
+    for (let i = 0; i < 12; i++)
+      assert.equal(
+        readFileSync(join(root, 'uploads', 'nested', i + '.txt'), 'utf8'),
+        'content ' + i,
+      );
+    await click('关闭', page.locator('dialog'));
+    await click('上传');
+    const offsets = [];
+    let release;
+    const blocked = new Promise((resolve) => {
+      release = resolve;
+    });
+    const second = new Promise((resolve) =>
+      page.route('**/api/uploads/chunk?**', async (route) => {
+        offsets.push(Number(new URL(route.request().url()).searchParams.get('offset')));
+        if (offsets.length === 2) {
+          resolve();
+          await blocked;
+          // Force this in-flight chunk to be lost, even if Chromium races the pause.
+          await route.abort('aborted').catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      }),
+    );
+    const bytes = Buffer.alloc(9 * 1024 * 1024, 19);
+    await page
+      .locator('input[type=file]:not([webkitdirectory])')
+      .first()
+      .setInputFiles({ name: 'resume.bin', mimeType: 'application/octet-stream', buffer: bytes });
+    await second;
+    await click('暂停');
+    await button(page, '继续上传').waitFor();
+    release();
+    await click('继续上传');
+    await page.getByText(/1 \/ 1 已完成/).waitFor();
+    assert.deepEqual(offsets, [0, 4194304, 4194304, 8388608]);
+    assert.ok(readFileSync(join(root, 'resume.bin')).equals(bytes));
+    await click('关闭', page.locator('dialog'));
+
+    assert.equal(
+      (
+        await api('admin/create', {
+          account: { user: 'member', root: ['Team'], grants: ['read', 'download'] },
+          password,
+        })
+      ).status,
+      200,
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await click('打开侧栏');
+    await click('插件');
+    await card('本机计数器').waitFor();
+    assert.ok(
+      await page.evaluate(() => document.querySelector('main').scrollWidth <= window.innerWidth),
+    );
+    await click('打开侧栏');
+    await click('退出登录');
+    await page.locator('input[name=user]').fill('member');
+    await page.locator('input[name=password]').fill(password);
+    await click('登录');
+    await button(page, 'note.txt').waitFor();
+    assert.equal(await button(page, '测试 NAS').count(), 0);
+    assert.equal(await button(page, '插件').count(), 0);
+    assert.equal((await api('plugins/sources')).status, 403);
+    assert.equal(
+      (await api('jobs/submit', { operation: 'trash', paths: [['note.txt']] })).status,
+      403,
+    );
+    assert.deepEqual(errors, []);
+  },
+);

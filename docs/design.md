@@ -36,6 +36,9 @@ SQLite 和 PostgreSQL 共用一套服务端语义。数据库保存账号和权�
 make build check-plugins
 go vet ./...
 go test -race -count=1 ./...
+npm --prefix web run test:browser
 ```
+
+浏览器验收需 Linux、Node.js 22 以上、Chromium 和 OpenSSL。若 Chromium 没有位于 PATH，可通过 `CHROMIUM_PATH` 指定。测试会建立临时账号、文件目录、数据库和 HTTPS 源，模拟传输层，验证浏览目录、安装确认、更新校验、停用与重启用、设置和账号隔离、批量上传与断点续传。不会接触现有的 Files 实例或正式账号。
 
 `FILES_TEST_PG` 指向允许创建临时 schema 的隔离 PostgreSQL 实例。远程协议测试仅对测试夹具开启，见 [integration_test.go](../integration_test.go)。生产环境无需 Node。健康探针使用 `GET /healthz`，就绪探针使用 `GET /readyz`。
