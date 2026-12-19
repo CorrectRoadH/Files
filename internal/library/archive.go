@@ -141,7 +141,10 @@ func scan(ctx context.Context, root *os.Root, parts []string, needContent bool, 
 				return err
 			}
 			mode := item.Mode()
-			if (!mode.IsRegular() && mode.Type() != os.ModeDir) || item.Flags&1 != 0 || (item.Method != zip.Store && item.Method != zip.Deflate) {
+			if item.Flags&1 != 0 {
+				return ErrPasswordRequired
+			}
+			if (!mode.IsRegular() && mode.Type() != os.ModeDir) || (item.Method != zip.Store && item.Method != zip.Deflate) {
 				return errUnsafe
 			}
 			if item.UncompressedSize64 > maxExpanded {
@@ -226,15 +229,7 @@ func scan(ctx context.Context, root *os.Root, parts []string, needContent bool, 
 }
 
 func Archive(ctx context.Context, root *os.Root, parts []string) ([]ArchiveEntry, error) {
-	entries := []ArchiveEntry{}
-	err := scan(ctx, root, parts, false, func(e ArchiveEntry, _ io.Reader) error {
-		entries = append(entries, e)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return entries, nil
+	return ArchiveWithPassword(ctx, root, parts, "")
 }
 
 func copyExact(ctx context.Context, out io.Writer, in io.Reader, size int64) error {
@@ -249,6 +244,10 @@ func copyExact(ctx context.Context, out io.Writer, in io.Reader, size int64) err
 }
 
 func Extract(ctx context.Context, root *os.Root, parts, destination []string) error {
+	return ExtractWithPassword(ctx, root, parts, destination, "")
+}
+
+func extractNative(ctx context.Context, root *os.Root, parts, destination []string) error {
 	if len(destination) == 0 || !valid(destination) {
 		return errUnsafe
 	}

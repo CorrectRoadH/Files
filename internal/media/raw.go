@@ -1,0 +1,84 @@
+package media
+
+import (
+	"bytes"
+	"context"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const maxRAWScan = 64 << 20
+
+var rawExts = map[string]bool{
+	".dng": true, ".cr2": true, ".cr3": true, ".nef": true, ".arw": true,
+	".orf": true, ".rw2": true, ".raf": true, ".pef": true, ".srw": true,
+}
+
+func isRAW(name string) bool {
+	return rawExts[strings.ToLower(filepath.Ext(name))]
+}
+
+// rawThumbnail extracts the largest valid embedded JPEG preview from a camera RAW container.
+func rawThumbnail(ctx context.Context, file *os.File) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if file == nil {
+		return nil, errMedia
+	}
+	st, err := file.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+		return nil, errMedia
+	}
+	scanSize := min(st.Size(), int64(maxRAWScan))
+	buf := make([]byte, scanSize)
+	n, err := file.ReadAt(buf, 0)
+	if err != nil && err != io.EOF {
+		return nil, errMedia
+	}
+	buf = buf[:n]
+
+	var best image.Image
+	var bestArea int
+	// Scan for JPEG SOI markers (0xFF 0xD8 0xFF) and decode embedded previews safely.
+	for i := 0; i+3 < len(buf); i++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if buf[i] != 0xFF || buf[i+1] != 0xD8 || buf[i+2] != 0xFF {
+			continue
+		}
+		cfg, err := jpeg.DecodeConfig(bytes.NewReader(buf[i:]))
+		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 16384 || cfg.Height > 16384 {
+			continue
+		}
+		area := cfg.Width * cfg.Height
+		if area <= bestArea {
+			continue
+		}
+		img, err := jpeg.Decode(bytes.NewReader(buf[i:]))
+		if err != nil {
+			continue
+		}
+		best = img
+		bestArea = area
+		// A preview >= 1024px wide is already plenty for a 384px thumbnail.
+		if cfg.Width >= 1024 || cfg.Height >= 1024 {
+			break
+		}
+	}
+	if best == nil {
+		return nil, errMedia
+	}
+	scaled := scaleImage(best, thumbMaxDim)
+	var out bytes.Buffer
+	if err := png.Encode(&out, scaled); err != nil || out.Len() > 1<<20 {
+		return nil, errMedia
+	}
+	return out.Bytes(), nil
+}

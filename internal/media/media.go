@@ -146,14 +146,32 @@ func Inspect(ctx context.Context, file *os.File, name string) (Info, error) {
 }
 
 func Thumbnail(ctx context.Context, file *os.File, name string) ([]byte, error) {
-	switch strings.ToLower(filepath.Ext(name)) {
-	case ".pdf":
-		return pdfThumbnail(ctx, file)
-	case ".epub":
-		return epubThumbnail(ctx, file)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return run(ctx, file, format(name), "ffmpeg", 1<<20, "-map", "0:v:0", "-frames:v", "1",
-		"-vf", "scale=384:384:force_original_aspect_ratio=decrease", "-threads", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1")
+	key, cacheable := cacheKey(file, name)
+	if cacheable {
+		if cached, ok := readThumbCache(key); ok {
+			return cached, nil
+		}
+	}
+	var data []byte
+	var err error
+	switch {
+	case strings.EqualFold(filepath.Ext(name), ".pdf"):
+		data, err = pdfThumbnail(ctx, file)
+	case strings.EqualFold(filepath.Ext(name), ".epub"):
+		data, err = epubThumbnail(ctx, file)
+	case isRAW(name):
+		data, err = rawThumbnail(ctx, file)
+	default:
+		data, err = run(ctx, file, format(name), "ffmpeg", 1<<20, "-map", "0:v:0", "-frames:v", "1",
+			"-vf", "scale=384:384:force_original_aspect_ratio=decrease", "-threads", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1")
+	}
+	if err == nil && cacheable {
+		writeThumbCache(key, data)
+	}
+	return data, err
 }
 
 // Subtitle selects a global stream index. Only -1 accepts a standalone subtitle.

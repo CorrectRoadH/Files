@@ -7,6 +7,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"os"
@@ -152,5 +153,36 @@ func TestEPUBCoverThumbnail(t *testing.T) {
 	cfg, err := png.DecodeConfig(bytes.NewReader(thumb))
 	if err != nil || cfg.Width != 256 || cfg.Height != 384 {
 		t.Fatalf("unexpected epub thumbnail size %+v err=%v", cfg, err)
+	}
+}
+
+func TestRAWThumbnailAndCache(t *testing.T) {
+	t.Setenv("FILES_CACHE_DIR", t.TempDir())
+	var rawBuf bytes.Buffer
+	rawBuf.WriteString("II*\x00RAWHEADERPADDING0123456789")
+	srcImg := image.NewRGBA(image.Rect(0, 0, 800, 400))
+	for y := range 400 {
+		for x := range 800 {
+			srcImg.Set(x, y, color.RGBA{R: 180, G: 90, B: 40, A: 255})
+		}
+	}
+	if err := jpeg.Encode(&rawBuf, srcImg, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatal(err)
+	}
+	f := fixture(t, "")
+	if _, err := f.Write(rawBuf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	first, err := Thumbnail(t.Context(), f, "photo.dng")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(first))
+	if err != nil || cfg.Width != 384 || cfg.Height != 192 {
+		t.Fatalf("unexpected raw thumbnail size %+v err=%v", cfg, err)
+	}
+	second, err := Thumbnail(t.Context(), f, "photo.dng")
+	if err != nil || !bytes.Equal(first, second) {
+		t.Fatalf("expected cached thumbnail hit, err=%v", err)
 	}
 }

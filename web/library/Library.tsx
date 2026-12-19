@@ -162,6 +162,8 @@ export function InfoPanel(props: Props) {
 export function ArchivePanel(props: Props) {
   const [entries, setEntries] = createSignal<Entry[]>();
   const [name, setName] = createSignal('');
+  const [password, setPassword] = createSignal('');
+  const [needsPassword, setNeedsPassword] = createSignal(false);
   const [limit, setLimit] = createSignal(200);
   const validName = () => {
     const value = name();
@@ -169,26 +171,60 @@ export function ArchivePanel(props: Props) {
       !/[\\/\x00-\x1f\x7f]/.test(value) && new TextEncoder().encode(value).length <= 255;
   };
   const op = operation();
+  function inspect(path: string[], pw = '') {
+    setEntries(undefined);
+    void op.run(
+      signal => json<Entry[]>('library/archive', pw ? { path, password: pw } : { path }, signal),
+      rows => {
+        setNeedsPassword(false);
+        setEntries(rows);
+      },
+    );
+  }
   createEffect(() => {
     const path = props.path;
-    setName(path.at(-1)?.replace(/\.(tar\.gz|zip|tgz|tar)$/i, '') || '已解压');
+    setName(path.at(-1)?.replace(/\.(tar\.gz|zip|tgz|tar|7z|rar)$/i, '') || '已解压');
+    setPassword('');
+    setNeedsPassword(false);
     setLimit(200);
-    setEntries(undefined);
-    void op.run(signal => json<Entry[]>('library/archive', { path }, signal), rows => setEntries(rows));
+    inspect(path);
   });
+  createEffect(() => {
+    if (op.error().includes('加密') || op.error().includes('密码')) {
+      setNeedsPassword(true);
+    }
+  });
+  function unlock(event: SubmitEvent) {
+    event.preventDefault();
+    if (op.busy() || !password()) return;
+    inspect(props.path, password());
+  }
   function extract(event: SubmitEvent) {
     event.preventDefault();
     if (!props.writable || op.busy() || !entries() || !validName()) return;
     const path = props.path;
     const destination = [...path.slice(0, -1), name()];
-    void op.run(signal => request('library/extract', { path, destination }, signal), () => {
-      props.onRefresh();
-      props.onClose();
-    });
+    const pw = password();
+    void op.run(
+      signal => request('library/extract', pw ? { path, destination, password: pw } : { path, destination }, signal),
+      () => {
+        setPassword('');
+        props.onRefresh();
+        props.onClose();
+      },
+    );
   }
   return <section class="panel library" role="dialog" aria-modal="true" aria-label="压缩包预览"
     onKeyDown={e => handleEscape(e, props.onClose)}>
     <Title title="压缩包预览" panel={props}/>
+    <Show when={needsPassword() && !entries()}>
+      <form onSubmit={unlock}>
+        <input required type="password" autocomplete="off" aria-label="压缩包密码"
+          placeholder="输入压缩包密码" value={password()}
+          onInput={e => setPassword(e.currentTarget.value)} disabled={op.busy()}/>
+        <button class="primary" disabled={op.busy() || !password()}>解锁预览</button>
+      </form>
+    </Show>
     <Show when={entries()}>{rows => <>
       <p>{rows().length} 项 · 展开后 {size(rows().reduce((n, entry) => n + entry.size, 0))}</p>
       <div class="library-list">

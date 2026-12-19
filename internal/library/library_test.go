@@ -318,3 +318,45 @@ func TestPDFWhenAvailable(t *testing.T) {
 		t.Fatal(hits)
 	}
 }
+
+func TestSevenZipListingAndEncryptedZipGuard(t *testing.T) {
+	raw := []byte(strings.Join([]string{
+		"Path = docs",
+		"Folder = +",
+		"Size = 0",
+		"Encrypted = -",
+		"",
+		"Path = ./docs/readme.txt",
+		"Folder = -",
+		"Size = 42",
+		"Encrypted = +",
+		"",
+	}, "\n"))
+	entries, encrypted, err := parseSevenZipListing(raw)
+	check(t, err)
+	if !encrypted || len(entries) != 2 || entries[0].Name != "docs" || !entries[0].Directory || entries[1].Name != "docs/readme.txt" || entries[1].Size != 42 {
+		t.Fatalf("unexpected 7z listing: entries=%+v encrypted=%v", entries, encrypted)
+	}
+	bad := []byte("Path = ../escape.txt\nFolder = -\nSize = 5\n\n")
+	if _, _, err := parseSevenZipListing(bad); err == nil {
+		t.Fatal("accepted path traversal in 7z listing")
+	}
+	link := []byte("Path = link\nFolder = -\nSize = 0\nMode = lrwxrwxrwx\n\n")
+	if _, _, err := parseSevenZipListing(link); err == nil {
+		t.Fatal("accepted symlink in 7z listing")
+	}
+	// Encrypted ZIP without password should return ErrPasswordRequired.
+	r := fixture(t)
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	h := &zip.FileHeader{Name: "secret.txt", Flags: 1}
+	w, err := zw.CreateHeader(h)
+	check(t, err)
+	_, err = io.WriteString(w, "cipher")
+	check(t, err)
+	check(t, zw.Close())
+	check(t, r.WriteFile("enc.zip", buf.Bytes(), 0600))
+	if _, err := Archive(t.Context(), r, []string{"enc.zip"}); !errors.Is(err, ErrPasswordRequired) {
+		t.Fatalf("expected ErrPasswordRequired, got %v", err)
+	}
+}
