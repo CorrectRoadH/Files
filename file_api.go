@@ -132,6 +132,24 @@ func (s *server) localAPI(w http.ResponseWriter, r *http.Request, a account, in 
 	}
 }
 
+// Check the effective target, including the basename added when copying
+// into a directory. Apply the same policy at submission, retry and execution.
+func (a account) canMutate(op string, item plugins.Entry, path, to []string) bool {
+	if len(path) == 0 || !a.allow(path, "read") || !localPath(to) || (a.Conservative() && (item.Directory || op == "trash")) {
+		return false
+	}
+	switch op {
+	case "trash":
+		return a.allow(path, "delete")
+	case "move":
+		return len(to) > 0 && a.allow(path, "delete") && a.allow(to, "write") && a.allow(path, "download") && a.allow(to, "download")
+	case "import":
+		return a.allow(path, "download") && a.allow(appendCopy(to, item.Name), "write")
+	default:
+		return false
+	}
+}
+
 func (s *server) mutate(ctx context.Context, a account, op string, path, to []string) error {
 	if len(path) == 0 || !a.allow(path, "read") || !localPath(to) {
 		return plugins.ErrDenied
@@ -150,29 +168,20 @@ func (s *server) mutate(ctx context.Context, a account, op string, path, to []st
 	if e != nil {
 		return e
 	}
-	if a.Conservative() && (item.Directory || op == "trash") {
+	if !a.canMutate(op, item, path, to) {
 		return plugins.ErrDenied
 	}
 	switch op {
 	case "trash":
-		if !a.allow(path, "delete") {
-			return plugins.ErrDenied
-		}
 		if e = a.local.Trash(path); e == nil {
 			s.fileEvent(a, "trashed", path, nil)
 		}
 	case "move":
-		if len(to) == 0 || !a.allow(path, "delete") || !a.allow(to, "write") || !a.allow(path, "download") || !a.allow(to, "download") {
-			return plugins.ErrDenied
-		}
 		if e = a.local.Move(path, to); e == nil {
 			s.fileEvent(a, "moved", path, to)
 		}
 	case "import":
 		dest := appendCopy(to, item.Name)
-		if !a.allow(path, "download") || !a.allow(dest, "write") {
-			return plugins.ErrDenied
-		}
 		if e = a.local.copy(ctx, path, to); e == nil {
 			s.fileEvent(a, "created", dest, nil)
 		}

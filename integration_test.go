@@ -311,3 +311,25 @@ printf '{"text":"%s"}' "$(cat <&3)"
 		t.Fatal("accepted user-editable adapter config")
 	}
 }
+
+func TestJobSubmissionChecksAccessBeforeEnqueue(t *testing.T) {
+	db, _ := newTestDB(t)
+	l := testLocal(t)
+	h := sessionHandler(t, testServer(t, db, l))
+	if err := l.root.Mkdir("team", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.root.WriteFile("team/note.txt", []byte("intact"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	api(t, h, "admin/create", object{"account": object{"user": "readonly", "root": []string{"team"}, "grants": []string{"read", "download"}}, "password": "temporary-test-only"}, 200)
+	if _, err := db.Exec("UPDATE files_sessions SET username='readonly' WHERE token=$1", tokenHash("test")); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"move", "trash", "import"} {
+		api(t, h, "jobs/submit", object{"operation": op, "paths": [][]string{{"note.txt"}}}, 403)
+	}
+	if string(bytes.TrimSpace(api(t, h, "jobs/list", object{}, 200))) != "[]" {
+		t.Fatal("denied operation was queued")
+	}
+}

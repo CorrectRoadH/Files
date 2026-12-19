@@ -104,7 +104,7 @@ func (q *jobQueue) records(ctx context.Context, a account) ([]jobRecord, error) 
 		if r.Job.Plugin != "" && !a.adminBrowser() {
 			continue
 		}
-		if !a.allow(r.Request.Destination, "read") || slices.ContainsFunc(r.Request.Paths, func(path []string) bool { return !a.allow(path, "read") }) {
+		if !a.allow(r.Request.Destination, "read") || !a.allow(r.Job.Output, "read") || slices.ContainsFunc(r.Request.Paths, func(path []string) bool { return !a.allow(path, "read") }) {
 			continue
 		}
 		if _, live := q.running[r.Job.ID]; !live && (r.Job.Status == "queued" || r.Job.Status == "running") {
@@ -302,6 +302,14 @@ func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
 		s.emit(user, event, map[string]any{"type": event, "job": j.ID, "action": j.Label})
 	}
 }
+func (a account) canQueue(req jobRequest, path []string, item plugins.Entry) bool {
+	dest := req.Destination
+	if req.Operation == "move" {
+		dest = appendCopy(dest, item.Name)
+	}
+	return a.canMutate(req.Operation, item, path, dest)
+}
+
 func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 	if a.Token {
 		deny(w)
@@ -341,6 +349,10 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 			st, e := a.local.stat(path)
 			if e != nil {
 				badInput(w)
+				return
+			}
+			if !a.canQueue(req, path, st) {
+				deny(w)
 				return
 			}
 			req.Versions = append(req.Versions, st.Version)
@@ -395,7 +407,22 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 				badInput(w)
 				return
 			}
-			id, e := s.enqueue(a, j.Label, rec.Request)
+			req := rec.Request
+			for i, path := range req.Paths {
+				if i < req.Completed {
+					continue
+				}
+				st, err := a.local.stat(path)
+				if err != nil || i >= len(req.Versions) || st.Version != req.Versions[i] {
+					pluginFailure(w, plugins.ErrStale)
+					return
+				}
+				if !a.canQueue(req, path, st) {
+					deny(w)
+					return
+				}
+			}
+			id, e := s.enqueue(a, j.Label, req)
 			if e != nil {
 				pluginFailure(w, e)
 				return
