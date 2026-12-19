@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -21,11 +23,53 @@ const (
 
 var cacheMu sync.Mutex
 
-func cacheDir() string {
-	if dir := strings.TrimSpace(os.Getenv("FILES_CACHE_DIR")); dir != "" {
-		return filepath.Join(dir, "thumbnails")
+var cacheName = regexp.MustCompile(`^[0-9a-f]{64}\.png$`)
+
+// Cache writes and eviction must stay out of the file browser. Pin the
+// directory so renaming a parent cannot redirect a write or pruning pass.
+func openThumbCache(create bool) *os.Root {
+	base := filepath.Clean(os.Getenv("FILES_CACHE_DIR"))
+	if !filepath.IsAbs(base) || base == "/" {
+		return nil
 	}
-	return ""
+	path := filepath.Join(base, "thumbnails")
+	if exposed := os.Getenv("FILES_ROOT"); exposed != "" {
+		root, err := filepath.EvalSymlinks(exposed)
+		if err != nil || !filepath.IsAbs(root) || path == root || strings.HasPrefix(path, root+"/") {
+			return nil
+		}
+	}
+	dir, err := os.OpenRoot("/")
+	if err != nil {
+		return nil
+	}
+	for part := range strings.SplitSeq(path[1:], "/") {
+		info, err := dir.Lstat(part)
+		if create && os.IsNotExist(err) && dir.Mkdir(part, 0700) == nil {
+			info, err = dir.Lstat(part)
+		}
+		if err != nil || !info.IsDir() {
+			dir.Close()
+			return nil
+		}
+		next, err := dir.OpenRoot(part)
+		dir.Close()
+		if err != nil {
+			return nil
+		}
+		actual, err := next.Stat(".")
+		if err != nil || !os.SameFile(info, actual) {
+			next.Close()
+			return nil
+		}
+		dir = next
+	}
+	info, err := dir.Stat(".")
+	if err != nil || info.Mode().Perm()&0077 != 0 {
+		dir.Close()
+		return nil
+	}
+	return dir
 }
 
 func cacheKey(file *os.File, name string) (string, bool) {
@@ -40,48 +84,72 @@ func cacheKey(file *os.File, name string) (string, bool) {
 		return "", false
 	}
 	ext := strings.ToLower(filepath.Ext(name))
-	raw := fmt.Sprintf("v1:%d:%d:%d:%d:%d:%d:%s",
-		st.Dev_major, st.Dev_minor, st.Ino, st.Size, st.Mtime.Sec, st.Mtime.Nsec, ext)
+	raw := fmt.Sprintf("v2:%d:%d:%d:%d:%d:%d:%d:%d:%s",
+		st.Dev_major, st.Dev_minor, st.Ino, st.Size, st.Mtime.Sec, st.Mtime.Nsec, st.Ctime.Sec, st.Ctime.Nsec, ext)
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:]) + ".png", true
 }
 
 func readThumbCache(key string) ([]byte, bool) {
-	dir := cacheDir()
-	if dir == "" || key == "" {
+	if !cacheName.MatchString(key) {
 		return nil, false
 	}
-	data, err := os.ReadFile(filepath.Join(dir, key))
-	if err != nil || len(data) == 0 || len(data) > 1<<20 {
+	dir := openThumbCache(false)
+	if dir == nil {
+		return nil, false
+	}
+	defer dir.Close()
+	info, err := dir.Lstat(key)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 1<<20 {
+		return nil, false
+	}
+	f, err := dir.OpenFile(key, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	actual, err := f.Stat()
+	if err != nil || !os.SameFile(info, actual) {
+		return nil, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, info.Size()+1))
+	if err != nil || int64(len(data)) != info.Size() {
 		return nil, false
 	}
 	return data, true
 }
 
 func writeThumbCache(key string, data []byte) {
-	dir := cacheDir()
-	if dir == "" || key == "" || len(data) == 0 || len(data) > 1<<20 {
+	if !cacheName.MatchString(key) || len(data) == 0 || len(data) > 1<<20 {
 		return
 	}
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	dir := openThumbCache(true)
+	if dir == nil {
 		return
 	}
-	tmp := filepath.Join(dir, ".tmp-"+rand.Text())
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
+	defer dir.Close()
+	tmp := ".tmp-" + rand.Text()
+	f, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
 		return
 	}
-	dst := filepath.Join(dir, key)
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
+	_, err = f.Write(data)
+	if closeErr := f.Close(); err != nil || closeErr != nil || dir.Rename(tmp, key) != nil {
+		_ = dir.Remove(tmp)
 		return
 	}
 	pruneThumbCache(dir)
 }
 
-func pruneThumbCache(dir string) {
-	entries, err := os.ReadDir(dir)
+func pruneThumbCache(dir *os.Root) {
+	f, err := dir.Open(".")
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(-1)
 	if err != nil {
 		return
 	}
@@ -93,11 +161,11 @@ func pruneThumbCache(dir string) {
 	var list []item
 	var total int64
 	for _, e := range entries {
-		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+		if !cacheName.MatchString(e.Name()) || !e.Type().IsRegular() {
 			continue
 		}
-		info, err := e.Info()
-		if err != nil {
+		info, err := dir.Lstat(e.Name())
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		list = append(list, item{name: e.Name(), size: info.Size(), mtime: info.ModTime().UnixNano()})
@@ -111,7 +179,7 @@ func pruneThumbCache(dir string) {
 		if len(list) <= maxCacheEntries*3/4 && total <= maxCacheBytes*3/4 {
 			break
 		}
-		if os.Remove(filepath.Join(dir, it.name)) == nil {
+		if dir.Remove(it.name) == nil {
 			total -= it.size
 			list = list[1:]
 		}
