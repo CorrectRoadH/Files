@@ -411,6 +411,32 @@ fieldset {
   width: 7px;
   height: 7px;
 }
+.side-scroll .fav-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.side-scroll .fav-row > button:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.side-scroll .fav-remove {
+  width: auto;
+  flex: none;
+  padding: 6px;
+  opacity: 0;
+  color: var(--muted);
+}
+.side-scroll .fav-row:hover .fav-remove,
+.side-scroll .fav-row:focus-within .fav-remove,
+.side-scroll .fav-remove:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .side-scroll .fav-remove {
+    opacity: 0.85;
+  }
+}
 .identity-bar {
   padding: 12px 0;
   border-top: 1px solid var(--line);
@@ -1474,6 +1500,10 @@ dialog.surface.reading {
   }
   .header-actions {
     gap: 6px;
+  }
+  .create-menu .dropdown {
+    left: 0;
+    right: auto;
   }
   .header-actions button {
     padding-inline: 10px;

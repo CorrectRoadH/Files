@@ -50,6 +50,7 @@ export default function PluginSettings(props: {
       Object.entries(profile()).every(([k, v]) => current()?.profile[k] === v),
   );
   let ctrl: AbortController | undefined;
+  let form!: HTMLFormElement;
   function load(l?: Connection) {
     ctrl?.abort();
     setBusy(false);
@@ -63,7 +64,6 @@ export default function PluginSettings(props: {
   }
   function field(key: string, value: string) {
     setProfile({ ...profile(), [key]: value });
-    setPasswords({});
   }
   async function submit(mode: 'save' | 'connect' | 'forget') {
     ctrl?.abort();
@@ -165,6 +165,7 @@ export default function PluginSettings(props: {
           </div>
         </Show>
         <form
+          ref={form}
           class="settings-form"
           onSubmit={(e) => {
             e.preventDefault();
@@ -279,7 +280,18 @@ export default function PluginSettings(props: {
                   <button
                     class="secondary"
                     type="button"
-                    onClick={() => void submit('save')}
+                    onClick={() => {
+                      const controls = Array.from(
+                        form.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
+                          'input, select',
+                        ),
+                      );
+                      for (const el of controls) {
+                        if (el.type === 'password' && !remember()) continue;
+                        if (!el.reportValidity()) return;
+                      }
+                      void submit('save');
+                    }}
                     disabled={
                       remember() &&
                       !reusable() &&

@@ -205,7 +205,7 @@ export default function Editor(props: Props) {
   const top = () => first() * lineHeight - scroll().y + 12 + 'px';
 
   return <dialog class="files-editor" ref={dialog} aria-label={'文本编辑器 ' + name}
-    onCancel={e => { e.preventDefault(); close(); }} on:keydown={keydown}>
+    on:cancel={e => { e.preventDefault(); close(); }} on:keydown={keydown}>
     <div class="doc-bar">
       <strong title={name}>{dirty() ? '● ' : ''}{name}</strong>
       {props.actions}

@@ -154,6 +154,7 @@ export default function Workspace(props: {
   const [error, setError] = createSignal('');
   const [notice, setNotice] = createSignal('');
   const [jobs, setJobs] = createSignal<Job[]>([]);
+  const [uploadBusy, setUploadBusy] = createSignal(false);
   const local = () => view() === 'local';
   const files = () => local() || view() === 'remote';
   const rootLabel = () => remote()?.location.label || '本地文件';
@@ -246,8 +247,16 @@ export default function Workspace(props: {
       if (!signal.aborted) setBusy(false);
     }
   }
-  function closeDialog() {
+  function closeDialog(force = false) {
+    if (
+      !force &&
+      focus()?.kind === 'upload' &&
+      uploadBusy() &&
+      !confirm('仍有未完成的上传，关闭窗口会取消这些上传。确定关闭吗？')
+    )
+      return;
     if (preview()?.url) URL.revokeObjectURL(preview()!.url!);
+    setUploadBusy(false);
     setFocus();
     setPreview();
     setMenu();
@@ -292,7 +301,7 @@ export default function Workspace(props: {
     cancel();
     clearTimeout(idleTimer);
     ext.clear();
-    closeDialog();
+    closeDialog(true);
     clear();
     setFilter('');
     setSidebar(false);
@@ -423,6 +432,31 @@ export default function Workspace(props: {
       return;
     }
     void readRemote(entry, true);
+  }
+  function downloadMany(items: Entry[]) {
+    if (local()) {
+      items.forEach(download);
+      return;
+    }
+    const r = remote();
+    if (!r) return;
+    if (items.some((entry) => entry.size > 32 * 1024 * 1024)) {
+      setError('远程文件读取上限为 32 MiB');
+      return;
+    }
+    void run(async (signal) => {
+      for (const entry of items) {
+        if (signal.aborted) return;
+        const response = await request(
+          'providers/' + r.provider.id + '/read',
+          remoteBody(pathOf(entry), entry),
+          signal,
+        );
+        const blob = await response.blob();
+        if (signal.aborted) return;
+        saveAs(blob, entry.name);
+      }
+    });
   }
   async function readRemote(entry: Entry, downloadIt = false) {
     const r = remote();
@@ -609,7 +643,7 @@ export default function Workspace(props: {
   function shortcut(e: KeyboardEvent) {
     idle();
     if (e.key === 'Escape') {
-      if (document.querySelector('dialog[open]') || e.defaultPrevented) return;
+      if (e.isComposing || document.querySelector('dialog[open]') || e.defaultPrevented) return;
       if (menu()) setMenu();
       else if (focus()) closeDialog();
       else if (add()) setAdd(false);
@@ -682,7 +716,22 @@ export default function Workspace(props: {
         JSON.stringify([s.providers, s.admin, s.apps, s.rights, s.restricted]);
       if (stamp(props.session) !== stamp(current)) {
         props.update(current);
-        navigate('local');
+        const currentView = view();
+        const activePlugin = plugin();
+        const invalidView =
+          (currentView === 'plugins' && !current.admin) ||
+          ((currentView === 'settings' || currentView === 'page') &&
+            !current.apps.some((a) => a.id === activePlugin && a.enabled)) ||
+          (currentView === 'remote' &&
+            !current.providers.some(
+              (p) =>
+                p.id === remote()?.provider.id &&
+                p.enabled &&
+                p.locations?.some((l) => l.id === remote()?.location.id),
+            ));
+        if (invalidView) {
+          navigate('local');
+        }
         notify('权限或插件状态已变化，已刷新');
       }
     } catch {
@@ -765,7 +814,7 @@ export default function Workspace(props: {
     const all = (right: Right) => local() && p.items.every((e) => can(e, right));
     const downloadOK = () =>
       local() ? all('download') : p.items.every((e) => !e.directory && e.size <= 32 * 1024 * 1024);
-    const zipped = () => p.items.some((x) => x.directory) || (many() && !prefs().separate);
+    const zipped = () => local() && (p.items.some((x) => x.directory) || (many() && !prefs().separate));
 
     return (
       <>
@@ -833,7 +882,7 @@ export default function Workspace(props: {
               onClick={() => {
                 setMenu();
                 if (zipped()) zip(p.items);
-                else p.items.forEach(download);
+                else downloadMany(p.items);
               }}
             >
               <ArrowDownToLine />
@@ -852,7 +901,7 @@ export default function Workspace(props: {
             <button
               onClick={() => {
                 setMenu();
-                if (zipped()) p.items.forEach(download);
+                if (zipped()) downloadMany(p.items);
                 else zip(p.items);
               }}
             >
@@ -969,29 +1018,39 @@ export default function Workspace(props: {
     );
   }
 
-  function DialogContent(p: { f: Focus }) {
-    const entry = p.f.items[0];
-    const mode = p.f.kind;
+  function DialogContent(p: { kind: Dialog }) {
+    const current = () => focus();
+    const items = () => current()?.items || [];
+    const entry = () => {
+      const item = items()[0];
+      if (!item) return undefined;
+      return local() ? entries().find((e) => e.name === item.name) || item : item;
+    };
+    const mode = p.kind;
     const [problem, setProblem] = createSignal('');
-    const openPath = () => (entry ? pathOf(entry) : path());
+    const openPath = () => {
+      const e = entry();
+      return e ? pathOf(e) : path();
+    };
     const extra = (slot: 'inspector' | 'preview') => (
       <div class="actions">
-        <Show when={entry && local() && can(entry, 'download')}>
-          <Show when={!entry?.directory}>
-            <button title="下载" onClick={() => download(entry)}>
+        <Show when={entry() && local() && can(entry()!, 'download')}>
+          <Show when={!entry()?.directory}>
+            <button title="下载" onClick={() => download(entry()!)}>
               <ArrowDownToLine />
             </button>
           </Show>
-          <ext.Actions slot={slot} items={p.f.items} directory={path()} />
+          <ext.Actions slot={slot} items={entry() ? [entry()!] : []} directory={path()} />
         </Show>
       </div>
     );
     const common = () => ({
       path: openPath(),
-      onClose: closeDialog,
+      onClose: () => closeDialog(),
       onOpen: showPath,
       onRefresh: reload,
       writable: writable() && !props.session.restricted,
+      restricted: props.session.restricted,
       actions: extra('inspector'),
     });
     switch (mode) {
@@ -1001,25 +1060,39 @@ export default function Workspace(props: {
         return (
           <NameInput
             title={mode === 'new' ? '新建文件' : mode === 'mkdir' ? '新建文件夹' : '重命名'}
-            initial={mode === 'rename' ? entry?.name : mode === 'new' ? '未命名.txt' : ''}
-            close={closeDialog}
+            initial={mode === 'rename' ? entry()?.name : mode === 'new' ? '未命名.txt' : ''}
+            allowUnchanged={mode === 'new'}
+            close={() => closeDialog()}
             submit={async (name) => {
               const next = [...path(), name];
               if (mode === 'new') await json('documents/create', { path: next, text: '' });
               else if (mode === 'mkdir') await json('providers/local/mkdir', { path: next });
-              else await json('providers/local/move', { path: openPath(), destination: next });
+              else {
+                const oldPath = openPath();
+                await json('providers/local/move', { path: oldPath, destination: next });
+                if (prefs().favorites.some((f) => f.length >= oldPath.length && oldPath.every((s, i) => f[i] === s))) {
+                  save({
+                    favorites: prefs().favorites.map((f) =>
+                      f.length >= oldPath.length && oldPath.every((s, i) => f[i] === s)
+                        ? [...next, ...f.slice(oldPath.length)]
+                        : f,
+                    ),
+                  });
+                }
+              }
               reload();
             }}
           />
         );
       case 'upload':
         return (
-          <Modal title="上传文件" onClose={closeDialog}>
+          <Modal title="上传文件" onClose={() => closeDialog()}>
             <div class="stack">
-              <p>本地文件 / {(p.f.destination || path()).join(' / ')}</p>
+              <p>本地文件 / {(current()?.destination || path()).join(' / ')}</p>
               <Uploader
-                dir={p.f.destination || path()}
-                initial={p.f.uploads}
+                dir={current()?.destination || path()}
+                initial={current()?.uploads}
+                onBusyChange={setUploadBusy}
                 onComplete={() => {
                   if (!life.signal.aborted && local()) reload();
                 }}
@@ -1031,40 +1104,49 @@ export default function Workspace(props: {
       case 'import':
         return (
           <Destination
-            title={(mode === 'move' ? '移动' : '复制') + ' ' + p.f.items.length + ' 项到本地文件'}
+            title={(mode === 'move' ? '移动' : '复制') + ' ' + items().length + ' 项到本地文件'}
             initial={local() ? path() : []}
-            close={closeDialog}
+            close={() => closeDialog()}
             onChoose={(dest) =>
-              transfer({ items: p.f.items, directory: path(), move: mode === 'move' }, dest)
+              transfer({ items: items(), directory: path(), move: mode === 'move' }, dest)
             }
           />
         );
       case 'trash':
         return (
-          <Modal title="移入回收站" onClose={closeDialog}>
+          <Modal title="移入回收站" onClose={() => closeDialog()}>
             <div class="stack">
               <p>
-                {p.f.items.length > 1 ? '选中的 ' + p.f.items.length + ' 项' : entry.name}{' '}
+                {items().length > 1 ? '选中的 ' + items().length + ' 项' : entry()?.name}{' '}
                 将移入回收站，可稍后恢复。
               </p>
               <Show when={problem()}>
                 <p role="alert">{problem()}</p>
               </Show>
               <div class="actions">
-                <button onClick={closeDialog}>取消</button>
+                <button onClick={() => closeDialog()}>取消</button>
                 <button
                   class="danger"
                   onClick={async () => {
                     try {
-                      if (p.f.items.length > 1) {
+                      const listItems = items();
+                      if (listItems.length > 1) {
                         await json('jobs/submit', {
                           operation: 'trash',
-                          paths: p.f.items.map(pathOf),
+                          paths: listItems.map(pathOf),
                         });
                         notify('已加入后台任务');
                         void loadJobs();
                       } else {
-                        await json('providers/local/trash', { path: openPath() });
+                        const target = openPath();
+                        await json('providers/local/trash', { path: target });
+                        if (prefs().favorites.some((f) => f.length >= target.length && target.every((s, i) => f[i] === s))) {
+                          save({
+                            favorites: prefs().favorites.filter(
+                              (f) => !(f.length >= target.length && target.every((s, i) => f[i] === s)),
+                            ),
+                          });
+                        }
                         reload();
                       }
                       closeDialog();
@@ -1081,43 +1163,55 @@ export default function Workspace(props: {
         );
       case 'media':
         return (
-          <Viewer
-            entry={entry}
-            entries={entries().filter((e) => can(e, 'download'))}
-            directory={path()}
-            onOpen={(e) => {
-              history.replaceState(null, '', '#/open/' + scoped(pathOf(e)));
-              dialog('media', [e]);
-            }}
-            onClose={closeDialog}
-            actions={extra('preview')}
-          />
+          <Show when={entry()}>
+            {(e) => (
+              <Viewer
+                entry={e()}
+                entries={visible().filter((item) => can(item, 'download'))}
+                directory={path()}
+                onOpen={(next) => {
+                  history.replaceState(null, '', '#/open/' + scoped(pathOf(next)));
+                  setFocus({ kind: 'media', items: [next] });
+                }}
+                onClose={() => closeDialog()}
+                actions={extra('preview')}
+              />
+            )}
+          </Show>
         );
       case 'history':
       case 'editor':
         return (
-          <Editor
-            path={openPath()}
-            writable={can(entry, 'write')}
-            history={mode === 'history'}
-            onRefresh={reload}
-            onClose={closeDialog}
-            actions={extra('preview')}
-          />
+          <Show when={entry()}>
+            {(e) => (
+              <Editor
+                path={openPath()}
+                writable={can(e(), 'write')}
+                history={mode === 'history'}
+                onRefresh={reload}
+                onClose={() => closeDialog()}
+                actions={extra('preview')}
+              />
+            )}
+          </Show>
         );
       case 'preview':
         return (
-          <Modal title={entry.name} onClose={closeDialog}>
-            <div class="stack">
-              <Show when={preview()?.url} fallback={<pre>{preview()?.text}</pre>}>
-                <img src={preview()?.url} alt={entry.name} />
-              </Show>
-              <button class="secondary" onClick={() => download(entry)}>
-                <ArrowDownToLine />
-                下载 · {size(entry.size)}
-              </button>
-            </div>
-          </Modal>
+          <Show when={entry()}>
+            {(e) => (
+              <Modal title={e().name} onClose={() => closeDialog()}>
+                <div class="stack">
+                  <Show when={preview()?.url} fallback={<pre>{preview()?.text}</pre>}>
+                    <img src={preview()?.url} alt={e().name} />
+                  </Show>
+                  <button class="secondary" onClick={() => download(e())}>
+                    <ArrowDownToLine />
+                    下载 · {size(e().size)}
+                  </button>
+                </div>
+              </Modal>
+            )}
+          </Show>
         );
       default:
         return (
@@ -1138,7 +1232,11 @@ export default function Workspace(props: {
                 <ArchivePanel {...common()} />
               </Match>
               <Match when={mode === 'share'}>
-                <CreateShare path={openPath()} onClose={closeDialog} />
+                <CreateShare
+                  path={openPath()}
+                  directory={!!entry()?.directory}
+                  onClose={() => closeDialog()}
+                />
               </Match>
             </Switch>
           </div>
@@ -1210,15 +1308,28 @@ export default function Workspace(props: {
             <small>收藏</small>
             <For each={prefs().favorites}>
               {(dir) => (
-                <button
-                  title={dir.join(' / ')}
-                  onClick={() => selectLocal(dir)}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => void drop(e, dir)}
-                >
-                  <Star />
-                  <span>{dir.at(-1)}</span>
-                </button>
+                <div class="fav-row">
+                  <button
+                    title={dir.join(' / ')}
+                    onClick={() => selectLocal(dir)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => void drop(e, dir)}
+                  >
+                    <Star />
+                    <span>{dir.at(-1)}</span>
+                  </button>
+                  <button
+                    class="fav-remove"
+                    title="移除收藏"
+                    aria-label={'取消收藏 ' + dir.join(' / ')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      star(dir);
+                    }}
+                  >
+                    <X />
+                  </button>
+                </div>
               )}
             </For>
           </Show>
@@ -1411,7 +1522,7 @@ export default function Workspace(props: {
             <Shares session={props.session} />
           </Match>
           <Match when={view() === 'trash'}>
-            <TrashPanel />
+            <TrashPanel canDownload={props.session.rights.includes('download')} />
           </Match>
           <Match when={view() === 'jobs'}>
             <Tasks
@@ -1426,8 +1537,8 @@ export default function Workspace(props: {
       <Show when={menu()} keyed>
         {(m) => <ContextMenu m={m} />}
       </Show>
-      <Show when={focus()} keyed>
-        {(f) => <DialogContent f={f} />}
+      <Show when={focus()?.kind} keyed>
+        {(kind) => <DialogContent kind={kind} />}
       </Show>
       <ext.Dialog />
       <Show when={notice()}>

@@ -7,7 +7,7 @@ section.library {
   overflow-wrap: anywhere;
 }
 .library > * { flex: none; }
-.library h3 { justify-content: space-between; margin: 0; }
+.library h3 { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0; }
 .library small, .library-path, .library dt { color: var(--muted); }
 .library form { display: flex; gap: 10px; flex-wrap: wrap; }
 .library input:not([type="checkbox"]) { flex: 1 1 180px; min-width: 0; }

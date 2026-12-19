@@ -10,6 +10,7 @@ type Props = {
   onRefresh: () => void;
   actions?: JSX.Element;
   writable: boolean;
+  restricted?: boolean;
 };
 type Entry = { name: string; size: number; directory: boolean };
 type Hit = Entry & { path: string[]; snippet: string };
@@ -145,11 +146,11 @@ export function InfoPanel(props: Props) {
         </Show>
         <Show when={counted()}><dt>包含</dt><dd>{data().files} 个文件，{data().folders} 个文件夹</dd></Show>
         <dt>修改时间</dt><dd>{new Date(data().modified).toLocaleString('zh-CN')}</dd>
-        <dt>所有者 UID:GID</dt><dd>{data().owner}</dd>
+        <Show when={data().owner}><dt>所有者 UID:GID</dt><dd>{data().owner}</dd></Show>
         <dt>权限</dt><dd><code>{data().mode}</code></dd>
-        <dt>卷可用空间</dt><dd>{size(data().free)} / {size(data().total)}</dd>
+        <Show when={data().total > 0}><dt>卷可用空间</dt><dd>{size(data().free)} / {size(data().total)}</dd></Show>
       </dl>
-      <Show when={data().kind !== 'file' && !counted() && !op.busy()}>
+      <Show when={data().kind !== 'file' && !props.restricted && !counted() && !op.busy()}>
         <button class="primary" onClick={() => load(true)}>统计文件夹大小</button>
       </Show>
     </>}</Show>
@@ -237,9 +238,14 @@ export function ArchivePanel(props: Props) {
       </div>
       <Show when={props.writable}>
         <form onSubmit={extract}>
+          <Show when={needsPassword()}>
+            <input required type="password" autocomplete="off" aria-label="压缩包密码"
+              placeholder="输入压缩包密码以解压" value={password()}
+              onInput={e => setPassword(e.currentTarget.value)} disabled={op.busy()}/>
+          </Show>
           <input required aria-label="新文件夹名称" value={name()} onInput={e => setName(e.currentTarget.value)}
             disabled={op.busy()} placeholder="新文件夹名称"/>
-          <button class="primary" disabled={op.busy() || !validName()}>解压到新文件夹</button>
+          <button class="primary" disabled={op.busy() || !validName() || (needsPassword() && !password())}>解压到新文件夹</button>
           <small>{validName() ? '在压缩包所在目录创建，不覆盖已有文件或文件夹。' : '请填写有效的文件夹名称，不含斜杠或开头的点，最长 255 字节。'}</small>
         </form>
       </Show>

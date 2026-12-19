@@ -38,7 +38,10 @@ const blank = (): Account => ({
   subject: '',
 });
 function segments(v: string) {
-  return v === '' ? [] : v.split('/');
+  return v
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 function Checks(p: {
   options: string[];

@@ -34,11 +34,11 @@ export function EntryIcon(props: { entry: Entry; path: string[]; thumbnails: boo
   const name = props.entry.name;
   const icon = props.entry.directory
     ? Folder
-    : /\.(jpe?g|webp|gif|avif|png|bmp|dng|cr[23]|nef|arw|raf|heic)$/i.test(name)
+    : /\.(jpe?g|webp|gif|avif|png|bmp|dng|cr[23]|nef|arw|orf|rw2|raf|pef|srw)$/i.test(name)
       ? Picture
-      : /\.(mp4|mkv|mov|webm|avi|m4v)$/i.test(name)
+      : /\.(mp4|mkv|mov|webm|avi|m4v|ogv|wmv|mpe?g)$/i.test(name)
         ? Film
-        : /\.(flac|mp3|wav|ogg|aac|m4a)$/i.test(name)
+        : /\.(flac|mp3|wav|ogg|oga|opus|aac|m4a|wma|mka)$/i.test(name)
           ? Music
           : /\.(zip|tar|tgz|tar\.gz|7z|rar)$/i.test(name)
             ? FileArchive

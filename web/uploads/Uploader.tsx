@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { FolderUp, Pause, Play, Upload, X } from 'lucide-solid';
 import { json, request } from '../api';
 import './uploads.css';
@@ -71,6 +71,7 @@ export default function Uploader(props: {
   disabled?: boolean;
   initial?: Upload[];
   onComplete: () => void;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   let filePicker!: HTMLInputElement;
   let folderPicker!: HTMLInputElement;
@@ -80,11 +81,17 @@ export default function Uploader(props: {
   let disposed = false;
   let sequence = 0;
   let refreshTimer: number | undefined;
+  createEffect(() => {
+    props.onBusyChange?.(
+      tasks().some((t) => t.status === 'uploading' || t.status === 'queued' || t.status === 'paused'),
+    );
+  });
   onMount(() => {
     if (props.initial?.length) enqueue(props.initial);
   });
   onCleanup(() => {
     disposed = true;
+    props.onBusyChange?.(false);
     if (refreshTimer !== undefined) {
       clearTimeout(refreshTimer);
       props.onComplete();
@@ -136,6 +143,27 @@ export default function Uploader(props: {
       let sessionId = current.sessionId;
       let offset = current.offset;
 
+      if (sessionId) {
+        try {
+          const status = await json<SessionState>(
+            'uploads/status',
+            { id: sessionId },
+            controller.signal,
+          );
+          offset = status.offset;
+          updateTask(key, { offset });
+        } catch (err) {
+          if (controller.signal.aborted) return;
+          // If the server restarted or the session expired, start a fresh upload session.
+          if (err instanceof Error && (err.message.includes('不存在') || err.message.includes('过期'))) {
+            sessionId = undefined;
+            offset = 0;
+            updateTask(key, { sessionId: undefined, offset: 0 });
+          } else {
+            throw err;
+          }
+        }
+      }
       if (!sessionId) {
         const created = await json<SessionState>(
           'uploads/create',
@@ -149,14 +177,6 @@ export default function Uploader(props: {
         sessionId = created.id;
         offset = created.offset;
         updateTask(key, { sessionId, offset });
-      } else {
-        const status = await json<SessionState>(
-          'uploads/status',
-          { id: sessionId },
-          controller.signal,
-        );
-        offset = status.offset;
-        updateTask(key, { offset });
       }
 
       while (offset < current.file.size) {

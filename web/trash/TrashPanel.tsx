@@ -33,12 +33,14 @@ function formatSize(bytes = 0) {
   return (bytes / 1073741824).toFixed(2) + ' GB';
 }
 
-export default function TrashPanel(props: { onChanged?: () => void }) {
+export default function TrashPanel(props: { onChanged?: () => void; canDownload?: boolean }) {
+  const canDownload = () => props.canDownload !== false;
   const [items, setItems] = createSignal<TrashRecord[]>([]);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   const [notice, setNotice] = createSignal('');
   const [confirmEmpty, setConfirmEmpty] = createSignal(false);
+  const [confirmPurge, setConfirmPurge] = createSignal('');
   const [inspecting, setInspecting] = createSignal<{
     record: TrashRecord;
     relPath: string[];
@@ -52,7 +54,27 @@ export default function TrashPanel(props: { onChanged?: () => void }) {
   }>();
 
   let controller: AbortController | undefined;
-  onCleanup(() => controller?.abort());
+  function onKeyDown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || e.isComposing) return;
+    if (preview()) {
+      e.preventDefault();
+      e.stopPropagation();
+      setPreview(undefined);
+    } else if (restoreTarget()) {
+      e.preventDefault();
+      e.stopPropagation();
+      setRestoreTarget(undefined);
+    } else if (inspecting()) {
+      e.preventDefault();
+      e.stopPropagation();
+      setInspecting(undefined);
+    }
+  }
+  onMount(() => window.addEventListener('keydown', onKeyDown));
+  onCleanup(() => {
+    window.removeEventListener('keydown', onKeyDown);
+    controller?.abort();
+  });
 
   async function run<T>(fn: (signal: AbortSignal) => Promise<T>, onDone?: (v: T) => void) {
     controller?.abort();
@@ -116,6 +138,7 @@ export default function TrashPanel(props: { onChanged?: () => void }) {
   function purgeItem(id: string) {
     return run(async (signal) => {
       await json('providers/local/trash-purge', { id }, signal);
+      setConfirmPurge('');
       if (inspecting()?.record.id === id) setInspecting(undefined);
       const rows = await json<TrashRecord[]>('providers/local/trash-list', {}, signal);
       setItems(rows);
@@ -133,8 +156,14 @@ export default function TrashPanel(props: { onChanged?: () => void }) {
       );
       setConfirmEmpty(false);
       setInspecting(undefined);
-      setItems([]);
-      setNotice(`已清空回收站（共删除 ${res.deleted} 项）。`);
+      if (res.skipped > 0) {
+        const rows = await json<TrashRecord[]>('providers/local/trash-list', {}, signal);
+        setItems(rows);
+        setNotice(`已删除 ${res.deleted} 项，另有 ${res.skipped} 项未能删除。`);
+      } else {
+        setItems([]);
+        setNotice(`已清空回收站（共删除 ${res.deleted} 项）。`);
+      }
       props.onChanged?.();
     });
   }
@@ -217,47 +246,68 @@ export default function TrashPanel(props: { onChanged?: () => void }) {
               </small>
             </div>
             <div class="tr-actions">
-              <Show
-                when={item.directory}
-                fallback={
-                  <button
-                    disabled={busy()}
-                    title="预览文本"
-                    onClick={() =>
-                      void previewText(item, [], item.path[item.path.length - 1] || '文件')
-                    }
-                  >
-                    <Eye size={15} />
-                    预览
+              <Show when={canDownload()}>
+                <Show
+                  when={item.directory}
+                  fallback={
+                    <button
+                      disabled={busy()}
+                      title="预览文本"
+                      onClick={() =>
+                        void previewText(item, [], item.path[item.path.length - 1] || '文件')
+                      }
+                    >
+                      <Eye size={15} />
+                      预览
+                    </button>
+                  }
+                >
+                  <button disabled={busy()} onClick={() => void browseFolder(item, [])}>
+                    <Folder size={15} />
+                    查看内容
                   </button>
-                }
-              >
-                <button disabled={busy()} onClick={() => void browseFolder(item, [])}>
-                  <Folder size={15} />
-                  查看内容
-                </button>
+                </Show>
               </Show>
               <button disabled={busy()} onClick={() => void restoreOriginal(item.id)}>
                 <Undo2 size={15} />
                 恢复
               </button>
-              <button
-                disabled={busy()}
-                onClick={() =>
-                  setRestoreTarget({
-                    record: item,
-                    destination: item.path.slice(0, -1).join('/'),
-                    newName: item.path[item.path.length - 1] || '',
-                  })
+              <Show when={canDownload()}>
+                <button
+                  disabled={busy()}
+                  onClick={() => {
+                    setError('');
+                    setRestoreTarget({
+                      record: item,
+                      destination: item.path.slice(0, -1).join('/'),
+                      newName: item.path[item.path.length - 1] || '',
+                    });
+                  }}
+                >
+                  <FolderOutput size={15} />
+                  恢复到…
+                </button>
+              </Show>
+              <Show
+                when={confirmPurge() === item.id}
+                fallback={
+                  <button
+                    class="subtle-danger"
+                    disabled={busy()}
+                    onClick={() => setConfirmPurge(item.id)}
+                  >
+                    <Trash2 size={15} />
+                    永久删除
+                  </button>
                 }
               >
-                <FolderOutput size={15} />
-                恢复到…
-              </button>
-              <button disabled={busy()} onClick={() => void purgeItem(item.id)}>
-                <Trash2 size={15} />
-                永久删除
-              </button>
+                <button class="danger" disabled={busy()} onClick={() => void purgeItem(item.id)}>
+                  确认永久删除
+                </button>
+                <button disabled={busy()} onClick={() => setConfirmPurge('')}>
+                  取消
+                </button>
+              </Show>
             </div>
           </div>
         )}
@@ -279,6 +329,9 @@ export default function TrashPanel(props: { onChanged?: () => void }) {
                   <X size={18} />
                 </button>
               </h3>
+              <Show when={error()}>
+                <p role="alert">{error()}</p>
+              </Show>
               <Show when={state().relPath.length > 0}>
                 <button
                   disabled={busy()}
@@ -329,6 +382,9 @@ export default function TrashPanel(props: { onChanged?: () => void }) {
                   <X size={18} />
                 </button>
               </h3>
+              <Show when={error()}>
+                <p role="alert">{error()}</p>
+              </Show>
               <form class="tr-form" onSubmit={(e) => void restoreToChosen(e)}>
                 <label>
                   目标目录（留空恢复到根目录）
@@ -374,6 +430,9 @@ export default function TrashPanel(props: { onChanged?: () => void }) {
                   <X size={18} />
                 </button>
               </h3>
+              <Show when={error()}>
+                <p role="alert">{error()}</p>
+              </Show>
               <pre class="tr-pre">{doc().text}</pre>
             </section>
           </div>

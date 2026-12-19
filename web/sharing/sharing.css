@@ -19,8 +19,6 @@
   border-radius: 16px;
   border: 1px solid var(--line);
   background: var(--side);
-  max-height: 92dvh;
-  overflow: auto;
 }
 .sh.sh-dialog,
 .sh form,

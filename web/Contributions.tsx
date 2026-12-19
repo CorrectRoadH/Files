@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
-import { ArrowLeft, Clipboard, File, Folder, Plug, X } from 'lucide-solid';
+import { ArrowLeft, Clipboard, File, Folder, Plug, RefreshCw, X } from 'lucide-solid';
 import {
   json,
   message,
@@ -68,11 +68,17 @@ export function ResultContent(props: {
   busy?: boolean;
 }) {
   const [answer, setAnswer] = createSignal('');
+  let preRef: HTMLPreElement | undefined;
+  createEffect(() => {
+    void props.result;
+    setAnswer('');
+    if (preRef) preRef.scrollTop = 0;
+  });
   onCleanup(() => setAnswer(''));
   return (
     <div class="plugin-result stack">
       <Show when={props.result.text}>
-        <pre>{props.result.text}</pre>
+        <pre ref={preRef}>{props.result.text}</pre>
       </Show>
       <Show when={props.result.copy}>
         {(v) => (
@@ -123,8 +129,8 @@ export function ResultContent(props: {
           class="stack"
           onSubmit={(e) => {
             e.preventDefault();
+            if (props.busy) return;
             props.choose?.(answer());
-            setAnswer('');
           }}
         >
           <label>
@@ -303,6 +309,7 @@ export function contributions(
       return true;
     } catch (e) {
       if (signal.aborted) return;
+      if (prior?.result.password) forget();
       if (preview && !prior) {
         clear();
         notify(target.app.name + ' 无法打开文件，使用系统预览');
@@ -331,7 +338,7 @@ export function contributions(
     return signal.aborted;
   }
   function Command(props: { target: Target; done?: () => void }) {
-    const [visible, setVisible] = createSignal(true);
+    const [visible, setVisible] = createSignal(props.target.app.probe === false);
     createEffect(() => {
       const target = props.target;
       if (target.app.probe === false) {
@@ -410,6 +417,10 @@ export function contributions(
     return (
       <div class="stack">
         <div class="actions">
+          <button class="secondary" onClick={() => setRevision((n) => n + 1)}>
+            <RefreshCw />
+            刷新
+          </button>
           <Actions slot="page" items={[]} directory={[]} plugin={props.app.id} />
         </div>
         <Show when={problem()}>
@@ -442,7 +453,9 @@ export function contributions(
             </Show>
             <Show when={v().browse?.length}>
               <button
-                onClick={() => void present(v().target!, false, '', v().browse!.slice(0, -1), v())}
+                onClick={() =>
+                  void present(v().target!, !!v().preview, '', v().browse!.slice(0, -1), v())
+                }
               >
                 <ArrowLeft />
                 上一级
@@ -459,7 +472,13 @@ export function contributions(
               visit={
                 v().target
                   ? (entry) =>
-                      void present(v().target!, false, '', [...(v().browse || []), entry.name], v())
+                      void present(
+                        v().target!,
+                        !!v().preview,
+                        '',
+                        [...(v().browse || []), entry.name],
+                        v(),
+                      )
                   : undefined
               }
             />

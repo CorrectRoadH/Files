@@ -230,13 +230,15 @@ test(
     const connect = await button(page, '连接并浏览').boundingBox();
     assert.ok(connect && connect.y + connect.height <= page.viewportSize().height);
     for (const [key, value] of Object.entries({
+      password,
       host: '127.0.0.1',
       share: 'Books',
       user: 'test',
-      password,
     })) {
       await page.locator('[name=' + key + ']').fill(value);
     }
+    // Editing non-password fields must keep the typed password intact.
+    assert.equal(await page.locator('[name=password]').inputValue(), password);
     await page.getByLabel('加密保存登录凭据').check();
     await page.setViewportSize({ width: 1366, height: 470 });
     await page.locator('.side-scroll').evaluate((nav) => (nav.scrollTop = nav.scrollHeight));
@@ -258,6 +260,27 @@ test(
     await page.reload();
     await click('测试 NAS');
     await button(page, '远程文件夹').waitFor();
+    await click('本地文件', page.locator('aside'));
+    // Default new filename must be confirmable immediately, and trash purge requires confirmation.
+    await click('新建');
+    await click('新建文件');
+    await click('确认', page.locator('dialog'));
+    await button(page, '未命名.txt').waitFor();
+    await button(page, '操作 未命名.txt').click();
+    await click('移入回收站');
+    await click('确认移入回收站', page.locator('dialog'));
+    await click('回收站', page.locator('aside'));
+    await click('永久删除');
+    await button(page, '确认永久删除').waitFor();
+    await click('确认永久删除');
+    await page.getByText('回收站为空').waitFor();
+    // Starring a folder lets the user remove it right from the sidebar.
+    await click('本地文件', page.locator('aside'));
+    await button(page, 'Team').click();
+    await page.getByTitle('收藏此文件夹').click();
+    await button(page.locator('aside'), '取消收藏 Team').waitFor();
+    await button(page.locator('aside'), '取消收藏 Team').click();
+    assert.equal(await button(page.locator('aside'), '取消收藏 Team').count(), 0);
     await click('本地文件', page.locator('aside'));
     await click('累计次数');
     await page.getByText('v1.0.0 / 1', { exact: true }).waitFor();
@@ -298,6 +321,27 @@ test(
       .getByText(/显示上次同步的目录/)
       .first()
       .waitFor();
+    await click('本地文件', page.locator('aside'));
+    // Default new filename must be confirmable immediately, and trash purge requires confirmation.
+    await click('新建');
+    await click('新建文件');
+    await click('确认', page.locator('dialog'));
+    await button(page, '未命名.txt').waitFor();
+    await button(page, '操作 未命名.txt').click();
+    await click('移入回收站');
+    await click('确认移入回收站', page.locator('dialog'));
+    await click('回收站', page.locator('aside'));
+    await click('永久删除');
+    await button(page, '确认永久删除').waitFor();
+    await click('确认永久删除');
+    await page.getByText('回收站为空').waitFor();
+    // Starring a folder lets the user remove it right from the sidebar.
+    await click('本地文件', page.locator('aside'));
+    await button(page, 'Team').click();
+    await page.getByTitle('收藏此文件夹').click();
+    await button(page.locator('aside'), '取消收藏 Team').waitFor();
+    await button(page.locator('aside'), '取消收藏 Team').click();
+    assert.equal(await button(page.locator('aside'), '取消收藏 Team').count(), 0);
     await click('本地文件', page.locator('aside'));
     await click('累计次数');
     await page.getByText('v1.0.1 / 2', { exact: true }).waitFor();

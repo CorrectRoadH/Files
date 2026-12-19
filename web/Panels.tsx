@@ -284,15 +284,20 @@ export function Destination(props: {
 export function NameInput(props: {
   title: string;
   initial?: string;
+  allowUnchanged?: boolean;
   submit: (name: string) => Promise<void>;
   close: () => void;
 }) {
   const [name, setName] = createSignal(props.initial || '');
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
+  const invalid = () =>
+    busy() || !name().trim() || (!props.allowUnchanged && props.initial === name());
   async function apply(e: SubmitEvent) {
     e.preventDefault();
+    if (invalid()) return;
     setBusy(true);
+    setError('');
     try {
       await props.submit(name());
       props.close();
@@ -313,7 +318,12 @@ export function NameInput(props: {
             maxlength="255"
             autocomplete="off"
             value={name()}
-            onFocus={(e) => e.currentTarget.select()}
+            onFocus={(e) => {
+              const v = e.currentTarget.value;
+              const dot = v.lastIndexOf('.');
+              if (dot > 0 && dot < v.length - 1) e.currentTarget.setSelectionRange(0, dot);
+              else e.currentTarget.select();
+            }}
             onInput={(e) => setName(e.currentTarget.value)}
           />
         </label>
@@ -324,7 +334,7 @@ export function NameInput(props: {
           <button type="button" onClick={props.close}>
             取消
           </button>
-          <button class="primary" disabled={busy() || !name().trim() || props.initial === name()}>
+          <button class="primary" disabled={invalid()}>
             确认
           </button>
         </div>

@@ -40,20 +40,22 @@ export default function Accounts(props: { session: Session }) {
   }
   onMount(() => void run(refresh));
   async function change(op: string, extra: Record<string, string> = {}) {
+    let ok = false;
     await run(async () => {
       const current = password.value;
       const verification = code.value;
-      password.value = '';
-      code.value = '';
       if (['password', 'token', 'register', 'totp-start', 'totp-disable'].includes(op) && !current)
         throw Error('请先填写当前密码');
-      if (op === 'totp-confirm') setSecret('');
       const result = await json<{
         secret?: string;
         token?: string;
         codes?: string[];
         publicKey?: PublicKeyCredentialCreationOptionsJSON;
       }>('account/' + op, { current, code: verification, ...extra });
+      password.value = '';
+      code.value = '';
+      if (op === 'totp-confirm') setSecret('');
+      ok = true;
       if (result.codes) {
         setCodes(result.codes);
         return;
@@ -79,6 +81,7 @@ export default function Accounts(props: { session: Session }) {
       setMessage('已保存');
       await refresh();
     });
+    return ok;
   }
   return (
     <div class="id-panel">
@@ -149,7 +152,14 @@ export default function Accounts(props: { session: Session }) {
                           }
                         >
                           <p>已开启，剩余 {data().remaining} 个恢复码</p>
-                          <button onClick={() => change('totp-disable')}>关闭并退出登录</button>
+                          <button
+                            onClick={() => {
+                              if (confirm('确定关闭双重验证并退出全部登录会话吗？'))
+                                void change('totp-disable');
+                            }}
+                          >
+                            关闭并退出登录
+                          </button>
                         </Show>
                       </div>
                       <div class="id-card">
@@ -158,7 +168,14 @@ export default function Accounts(props: { session: Session }) {
                           {(id) => (
                             <div class="id-row">
                               <code>{id.slice(0, 16)}…</code>
-                              <button onClick={() => change('remove-key', { id })}>移除</button>
+                              <button
+                                onClick={() => {
+                                  if (confirm('确定移除此通行密钥吗？'))
+                                    void change('remove-key', { id });
+                                }}
+                              >
+                                移除
+                              </button>
                             </div>
                           )}
                         </For>
@@ -172,7 +189,14 @@ export default function Accounts(props: { session: Session }) {
                               <span>
                                 {t.label} · {new Date(t.expires * 1000).toLocaleDateString()} 到期
                               </span>
-                              <button onClick={() => change('revoke', { id: t.id })}>撤销</button>
+                              <button
+                                onClick={() => {
+                                  if (confirm(`确定撤销令牌「${t.label}」吗？`))
+                                    void change('revoke', { id: t.id });
+                                }}
+                              >
+                                撤销
+                              </button>
                             </div>
                           )}
                         </For>
@@ -209,8 +233,9 @@ export default function Accounts(props: { session: Session }) {
                             const f = e.currentTarget;
                             void change('password', {
                               password: String(new FormData(f).get('password')),
+                            }).then((ok) => {
+                              if (ok) f.reset();
                             });
-                            f.reset();
                           }}
                         >
                           <input
@@ -223,7 +248,14 @@ export default function Accounts(props: { session: Session }) {
                           />
                           <button>修改密码</button>
                         </form>
-                        <button onClick={() => change('logout-all')}>退出全部设备</button>
+                        <button
+                          onClick={() => {
+                            if (confirm('确定退出全部设备并撤销所有 API 令牌吗？'))
+                              void change('logout-all');
+                          }}
+                        >
+                          退出全部设备
+                        </button>
                       </div>
                     </fieldset>
                   )}

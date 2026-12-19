@@ -41,7 +41,7 @@ function task() {
   };
 }
 
-export function CreateShare(props: { path: string[]; onClose: () => void }) {
+export function CreateShare(props: { path: string[]; directory?: boolean; onClose: () => void }) {
   const t = task();
   const [url, setUrl] = createSignal(''),
     [copied, setCopied] = createSignal(false);
@@ -103,10 +103,12 @@ export function CreateShare(props: { path: string[]; onClose: () => void }) {
               <input type="checkbox" name="download" />
               允许下载原文件
             </label>
-            <label>
-              <input type="checkbox" name="upload" />
-              允许上传新文件（仅文件夹）
-            </label>
+            <Show when={props.directory !== false}>
+              <label>
+                <input type="checkbox" name="upload" />
+                允许上传新文件（仅文件夹）
+              </label>
+            </Show>
             <button class="primary" disabled={t.busy()}>
               创建链接
             </button>
@@ -296,7 +298,10 @@ function Browser(props: { access: { token: string } | { id: string } }) {
       body: file,
       signal: t.signal,
     });
-    if (!response.ok) throw Error((await response.json()).error);
+    if (!response.ok) {
+      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+      throw Error(payload?.error || '上传失败，请稍后重试');
+    }
     await open(path());
   }
   return (
