@@ -162,6 +162,7 @@ export function Browser(props: {
     return (
       <div
         class="file-row"
+        data-entry={e.name}
         classList={{ chosen: visible(), dropping: dragOver() === e.name }}
         draggable={props.local}
         onDragStart={(ev) => props.drag(ev, e)}

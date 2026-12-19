@@ -93,7 +93,30 @@ func (s *Service) admin(ctx context.Context, tx *sql.Tx, actor, op string, in in
 			return nil, err
 		}
 		events, err := list(ctx, tx, "SELECT username,action,created FROM files_activity ORDER BY created DESC LIMIT 200", func(r *sql.Rows, e *event) error { return r.Scan(&e.User, &e.Action, &e.Created) })
-		return object{"users": users, "groups": groups, "events": events, "issuer": os.Getenv("FILES_OIDC_ISSUER")}, err
+		if err != nil {
+			return nil, err
+		}
+		totpUsers, err := list(ctx, tx, "SELECT username,security FROM files_identity ORDER BY username", func(r *sql.Rows, u *string) error {
+			var name, raw string
+			if err := r.Scan(&name, &raw); err != nil {
+				return err
+			}
+			var sec security
+			if json.Unmarshal([]byte(raw), &sec) == nil && sec.Secret != "" {
+				*u = name
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		enabledTOTP := totpUsers[:0]
+		for _, u := range totpUsers {
+			if u != "" {
+				enabledTOTP = append(enabledTOTP, u)
+			}
+		}
+		return object{"users": users, "groups": groups, "events": events, "issuer": os.Getenv("FILES_OIDC_ISSUER"), "totpUsers": enabledTOTP}, nil
 	case "group", "remove-group":
 		g := in.Group
 		if !validName(g.Name) || !validRules(g.Rules) {
@@ -118,6 +141,38 @@ func (s *Service) admin(ctx context.Context, tx *sql.Tx, actor, op string, in in
 			return nil, err
 		}
 		return object{}, audit(ctx, tx, actor, activity[op]+" · "+g.Name)
+	case "reset-password":
+		if !validName(in.User) || !slices.ContainsFunc(users, func(u policy) bool { return u.User == in.User }) {
+			return nil, invalid
+		}
+		h, err := passwordHash(in.Password)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE files_accounts SET password_hash=$1 WHERE username=$2", h, in.User); err != nil {
+			return nil, err
+		}
+		if err = revoke(ctx, tx, in.User); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		delete(s.failures, in.User)
+		s.mu.Unlock()
+		return object{}, audit(ctx, tx, actor, activity[op]+" · "+in.User)
+	case "reset-totp":
+		if !validName(in.User) || !slices.ContainsFunc(users, func(u policy) bool { return u.User == in.User }) {
+			return nil, invalid
+		}
+		if err = (security{}).save(ctx, tx, in.User); err != nil {
+			return nil, err
+		}
+		if err = revoke(ctx, tx, in.User); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		delete(s.failures, in.User)
+		s.mu.Unlock()
+		return object{}, audit(ctx, tx, actor, activity[op]+" · "+in.User)
 	case "create", "update":
 		a := in.Account
 		if !validName(a.User) || len(a.Subject) > 255 {

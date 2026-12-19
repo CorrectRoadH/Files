@@ -276,6 +276,21 @@ test(
     await page.getByText('回收站为空').waitFor();
     // Starring a folder lets the user remove it right from the sidebar.
     await click('本地文件', page.locator('aside'));
+    await button(page, 'Team').waitFor();
+    // Keyboard navigation (ArrowDown + Enter + Backspace) and browser Back/Forward history.
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await page.waitForURL(/#\/browse\/Team$/);
+    await button(page, 'note.txt').waitFor();
+    await page.keyboard.press('Backspace');
+    await page.waitForURL(/#\/browse\/$/);
+    await button(page, 'Team').waitFor();
+    await page.goBack();
+    await page.waitForURL(/#\/browse\/Team$/);
+    await button(page, 'note.txt').waitFor();
+    await page.goForward();
+    await page.waitForURL(/#\/browse\/$/);
+    await button(page, 'Team').waitFor();
     await button(page, 'Team').click();
     await page.getByTitle('收藏此文件夹').click();
     await button(page.locator('aside'), '取消收藏 Team').waitFor();
@@ -321,27 +336,6 @@ test(
       .getByText(/显示上次同步的目录/)
       .first()
       .waitFor();
-    await click('本地文件', page.locator('aside'));
-    // Default new filename must be confirmable immediately, and trash purge requires confirmation.
-    await click('新建');
-    await click('新建文件');
-    await click('确认', page.locator('dialog'));
-    await button(page, '未命名.txt').waitFor();
-    await button(page, '操作 未命名.txt').click();
-    await click('移入回收站');
-    await click('确认移入回收站', page.locator('dialog'));
-    await click('回收站', page.locator('aside'));
-    await click('永久删除');
-    await button(page, '确认永久删除').waitFor();
-    await click('确认永久删除');
-    await page.getByText('回收站为空').waitFor();
-    // Starring a folder lets the user remove it right from the sidebar.
-    await click('本地文件', page.locator('aside'));
-    await button(page, 'Team').click();
-    await page.getByTitle('收藏此文件夹').click();
-    await button(page.locator('aside'), '取消收藏 Team').waitFor();
-    await button(page.locator('aside'), '取消收藏 Team').click();
-    assert.equal(await button(page.locator('aside'), '取消收藏 Team').count(), 0);
     await click('本地文件', page.locator('aside'));
     await click('累计次数');
     await page.getByText('v1.0.1 / 2', { exact: true }).waitFor();
@@ -395,6 +389,7 @@ test(
     assert.ok(readFileSync(join(root, 'resume.bin')).equals(bytes));
     await click('关闭', page.locator('dialog'));
 
+    const memberNewPassword = randomBytes(18).toString('hex');
     assert.equal(
       (
         await api('admin/create', {
@@ -404,6 +399,14 @@ test(
       ).status,
       200,
     );
+    // Admin resets member's password via UI.
+    page.once('dialog', (d) => d.accept());
+    await page.getByRole('button', { name: '账号与安全' }).click();
+    await click('用户、组和活动');
+    await page.getByLabel('选择用户', { exact: true }).selectOption('member');
+    await page.locator('[name=resetPassword]').fill(memberNewPassword);
+    await click('重置密码');
+    await page.getByText('已重置密码并注销该账号会话').waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     await click('打开侧栏');
     await click('插件');
@@ -414,7 +417,7 @@ test(
     await click('打开侧栏');
     await click('退出登录');
     await page.locator('input[name=user]').fill('member');
-    await page.locator('input[name=password]').fill(password);
+    await page.locator('input[name=password]').fill(memberNewPassword);
     await click('登录');
     await button(page, 'note.txt').waitFor();
     assert.equal(await button(page, '测试 NAS').count(), 0);

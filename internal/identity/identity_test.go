@@ -355,3 +355,51 @@ func TestInitialSetup(t *testing.T) {
 		t.Fatalf("expected requiresSetup=false, got %s", w.Body.String())
 	}
 }
+
+func TestAdminResetPasswordAndTOTP(t *testing.T) {
+	f := setup(t)
+	t.Setenv("FILES_MASTER_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	adminCookie := f.login("admin")
+	if err := os.Mkdir(filepath.Join(f.root, "staff"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.post("admin/create", object{
+		"account":  policy{User: "alice", Root: []string{"staff"}, Grants: []string{"read"}},
+		"password": password,
+	}, 200, adminCookie)
+
+	// Enable TOTP for alice.
+	aliceCookie := f.login("alice")
+	w := f.post("account/totp-start", object{"current": password}, 200, aliceCookie)
+	var start struct{ Secret string }
+	if err := json.Unmarshal(w.Body.Bytes(), &start); err != nil {
+		t.Fatal(err)
+	}
+	code, err := totp.GenerateCode(start.Secret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	flow := w.Result().Cookies()[0]
+	f.post("account/totp-confirm", object{"code": code}, 200, aliceCookie, flow)
+
+	// admin/list reports alice in totpUsers.
+	w = f.post("admin/list", object{}, 200, adminCookie)
+	if !strings.Contains(w.Body.String(), `"totpUsers":["alice"]`) {
+		t.Fatalf("expected alice in totpUsers: %s", w.Body.String())
+	}
+	// Login without TOTP fails.
+	f.post("login", object{"user": "alice", "password": password}, 401)
+
+	// Admin resets alice's TOTP -> alice can log in with password alone.
+	f.post("admin/reset-totp", object{"user": "nonexistent"}, 400, adminCookie)
+	f.post("admin/reset-totp", object{"user": "alice"}, 200, adminCookie)
+	aliceCookie = f.login("alice")
+
+	// Admin resets alice's password -> old session revoked, old password fails, new password works.
+	f.post("admin/reset-password", object{"user": "alice", "password": "short"}, 400, adminCookie)
+	const nextPass = "reset-password-2026"
+	f.post("admin/reset-password", object{"user": "alice", "password": nextPass}, 200, adminCookie)
+	f.post("account/list", object{}, 401, aliceCookie)
+	f.post("login", object{"user": "alice", "password": password}, 401)
+	f.post("login", object{"user": "alice", "password": nextPass}, 200)
+}

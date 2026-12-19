@@ -19,6 +19,7 @@ type Data = {
   groups: Group[];
   issuer: string;
   events: { user: string; action: string; created: number }[];
+  totpUsers?: string[];
 };
 const labels: Record<string, string> = {
   read: '读取',
@@ -121,29 +122,42 @@ export default function Admin(props: { user: string; logout: () => void }) {
   function update(v: Partial<Account>) {
     setAccount({ ...account(), ...v });
   }
-  async function run(op = 'list', payload: unknown = {}) {
-    if (busy()) return;
+  async function run(op = 'list', payload: unknown = {}, targetUser = '') {
+    if (busy()) return false;
     setBusy(true);
     setMsg('');
+    let ok = false;
     try {
       if (op !== 'list') {
         await json('admin/' + op, payload);
-        if (op === 'update' && account().user === props.user) {
+        ok = true;
+        if (
+          (op === 'update' && account().user === props.user) ||
+          ((op === 'reset-password' || op === 'reset-totp') && targetUser === props.user)
+        ) {
           props.logout();
-          return;
+          return true;
         }
-        setMsg('已保存');
+        setMsg(
+          op === 'reset-password'
+            ? '已重置密码并注销该账号会话'
+            : op === 'reset-totp'
+              ? '已清除双重验证并注销该账号会话'
+              : '已保存',
+        );
         if (op.endsWith('group')) {
           setEditingGroup(false);
           setGroup({ name: '', rules: [] });
-        } else {
+        } else if (op === 'create' || op === 'update') {
           setEditing(false);
           setAccount(blank());
         }
       }
       setData(await json<Data>('admin/list'));
+      return ok || op === 'list';
     } catch (e) {
       setMsg((e as Error).message);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -168,9 +182,12 @@ export default function Admin(props: { user: string; logout: () => void }) {
                 void run(editing() ? 'update' : 'create', {
                   account: payload,
                   password: new FormData(f).get('password') ?? '',
+                }).then((ok) => {
+                  if (ok) {
+                    const password = f.elements.namedItem('password') as HTMLInputElement | null;
+                    if (password) password.value = '';
+                  }
                 });
-                const password = f.elements.namedItem('password') as HTMLInputElement | null;
-                if (password) password.value = '';
               }}
             >
               <h3>账号权限</h3>
@@ -265,6 +282,60 @@ export default function Admin(props: { user: string; logout: () => void }) {
               </Show>
               <button class="primary">{editing() ? '保存权限' : '创建账号'}</button>
             </form>
+            <Show when={editing()}>
+              <form
+                class="id-card"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const f = e.currentTarget;
+                  const target = account().user;
+                  const nextPassword = String(new FormData(f).get('resetPassword') ?? '');
+                  if (!nextPassword) return;
+                  if (
+                    !confirm(
+                      `确定重置账号「${target}」的密码吗？该账号的所有会话和 API 令牌都会被撤销。`,
+                    )
+                  )
+                    return;
+                  void run('reset-password', { user: target, password: nextPassword }, target).then(
+                    (ok) => {
+                      if (ok) f.reset();
+                    },
+                  );
+                }}
+              >
+                <h3>密码与双重验证恢复 · {account().user}</h3>
+                <label>
+                  重置密码（12–72 字节）
+                  <input
+                    required
+                    type="password"
+                    name="resetPassword"
+                    autocomplete="new-password"
+                    placeholder="输入新密码（12–72 字节）"
+                  />
+                </label>
+                <div class="id-row">
+                  <button class="primary">重置密码</button>
+                  <Show when={info().totpUsers?.includes(account().user)}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = account().user;
+                        if (
+                          confirm(
+                            `确定清除账号「${target}」的双重验证与恢复码吗？该账号需要重新登录。`,
+                          )
+                        )
+                          void run('reset-totp', { user: target }, target);
+                      }}
+                    >
+                      清除双重验证
+                    </button>
+                  </Show>
+                </div>
+              </form>
+            </Show>
             <form
               class="id-card"
               onSubmit={(e) => {

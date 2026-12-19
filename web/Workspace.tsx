@@ -311,17 +311,21 @@ export default function Workspace(props: {
     setPath([]);
     setNotice('');
   }
-  function navigate(page: Page, id = '', locationID = '') {
+  function syncHash(hash: string, push = false) {
+    if (location.hash === hash) return;
+    if (push) history.pushState(null, '', hash);
+    else history.replaceState(null, '', hash);
+  }
+  function navigate(page: Page, id = '', locationID = '', push = true) {
     clearView();
     setView(page);
     setPlugin(id);
     setInitial(locationID);
-    history.replaceState(
-      null,
-      '',
+    syncHash(
       page === 'local' ? '#/browse/' : '#/' + page + (id ? '/' + encodeURIComponent(id) : ''),
+      push,
     );
-    if (page === 'local') void list([]);
+    if (page === 'local') void list([], false, '', false);
     if (page === 'jobs') void loadJobs();
   }
   function configure(id: string, connection = '') {
@@ -379,8 +383,9 @@ export default function Workspace(props: {
       size: entry?.size,
     };
   }
-  function applyRows(dir: string[], rows: Entry[]) {
-    if (!same(dir, path())) main.scrollTop = 0;
+  function applyRows(dir: string[], rows: Entry[], push = true) {
+    const changed = !same(dir, path());
+    if (changed) main.scrollTop = 0;
     setEntries(rows);
     setPath(dir);
     setFilter('');
@@ -388,9 +393,9 @@ export default function Workspace(props: {
     setMenu();
     setAdd(false);
     setSidebar(false);
-    if (local()) history.replaceState(null, '', '#/browse/' + scoped(dir));
+    if (local()) syncHash('#/browse/' + scoped(dir), push && changed);
   }
-  async function list(next: string[], forceLocal = false, openName = '') {
+  async function list(next: string[], forceLocal = false, openName = '', push = true) {
     if (forceLocal && !local()) {
       clearView();
       setView('local');
@@ -402,7 +407,7 @@ export default function Workspace(props: {
         signal,
       );
       if (signal.aborted) return;
-      applyRows(next, rows);
+      applyRows(next, rows, push);
       if (openName) {
         const entry = rows.find((e) => e.name === openName);
         if (entry) void openEntry(entry, true);
@@ -411,7 +416,7 @@ export default function Workspace(props: {
     });
   }
   function reload() {
-    if (files()) void list(path());
+    if (files()) void list(path(), false, '', false);
   }
   function selectLocal(dir: string[]) {
     if (!local()) clearView();
@@ -669,6 +674,48 @@ export default function Workspace(props: {
       selectAll();
       return;
     }
+    if (['arrowdown', 'arrowup', 'home', 'end'].includes(key)) {
+      const listRows = visible();
+      if (!listRows.length) return;
+      e.preventDefault();
+      const currentName = anchor || items.at(-1)?.name || '';
+      const currentIndex = listRows.findIndex((r) => r.name === currentName);
+      let nextIndex = 0;
+      if (key === 'home') nextIndex = 0;
+      else if (key === 'end') nextIndex = listRows.length - 1;
+      else if (key === 'arrowdown')
+        nextIndex = currentIndex < 0 ? 0 : Math.min(listRows.length - 1, currentIndex + 1);
+      else
+        nextIndex =
+          currentIndex < 0 ? listRows.length - 1 : Math.max(0, currentIndex - 1);
+      const target = listRows[nextIndex];
+      if (e.shiftKey && anchor) {
+        const a = listRows.findIndex((r) => r.name === anchor);
+        if (a >= 0) {
+          setSelected(listRows.slice(Math.min(a, nextIndex), Math.max(a, nextIndex) + 1));
+        } else {
+          anchor = target.name;
+          setSelected([target]);
+        }
+      } else {
+        anchor = target.name;
+        setSelected([target]);
+      }
+      const el = main?.querySelector(`[data-entry="${CSS.escape(target.name)}"]`);
+      el?.scrollIntoView({ block: 'nearest' });
+      el?.querySelector<HTMLButtonElement>('button.check')?.focus({ preventScroll: true });
+      return;
+    }
+    if (key === 'backspace' && path().length) {
+      e.preventDefault();
+      void list(path().slice(0, -1));
+      return;
+    }
+    if (key === 'enter' && items.length === 1 && !(e.target as Element)?.closest('button:not(.check)')) {
+      e.preventDefault();
+      void openEntry(items[0]);
+      return;
+    }
     if (!local()) return;
     if (hot && key === 'k') {
       e.preventDefault();
@@ -688,8 +735,6 @@ export default function Workspace(props: {
     if (key === 'f2' && items.length === 1 && can(items[0], 'delete') && can(items[0], 'write'))
       dialog('rename', items);
     if (key === 'delete' && items.length && removable()) dialog('trash', items);
-    if (key === 'enter' && items.length === 1 && !(e.target as Element)?.closest('button'))
-      void openEntry(items[0]);
   }
   function copyItems(items: Entry[], move: boolean) {
     setClipboard({ items, directory: path(), move });
@@ -750,24 +795,11 @@ export default function Workspace(props: {
       active?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }),
   );
-  let interval: number | undefined;
-  onMount(async () => {
-    window.addEventListener('keydown', shortcut);
-    window.addEventListener('pagehide', hide);
-    document.addEventListener('pointerdown', externalClick);
-    document.addEventListener('visibilitychange', checkSession);
-    interval = window.setInterval(checkSession, 45000);
-    try {
-      setPrefs(await json<Preferences>('workspace/preferences', {}, life.signal));
-    } catch (e) {
-      if (!life.signal.aborted) alert(e);
-    }
-    if (life.signal.aborted) return;
-    void loadJobs();
+  function applyHash() {
     const [page, ...parts] = location.hash.replace(/^#\/?/, '').split('/');
     const app = props.session.apps.find((a) => a.enabled && a.id === parts[0]);
     if ((page === 'settings' || page === 'page') && app) {
-      navigate(page, app.id);
+      navigate(page, app.id, '', false);
       return;
     }
     if (
@@ -778,20 +810,37 @@ export default function Workspace(props: {
       page === 'preferences' ||
       page === 'trash'
     ) {
-      navigate(page as Page);
+      navigate(page as Page, '', '', false);
       return;
     }
     if (page === 'open' || page === 'browse') {
       try {
         const dir = parts.filter(Boolean).map(decodeURIComponent);
         if (page === 'open' && dir.length) showPath(dir, false);
-        else void list(dir);
+        else void list(dir, true, '', false);
         return;
       } catch {
         /* Unknown deep link falls back to the root. */
       }
     }
-    void list([]);
+    void list([], true, '', false);
+  }
+  let interval: number | undefined;
+  onMount(async () => {
+    window.addEventListener('keydown', shortcut);
+    window.addEventListener('pagehide', hide);
+    window.addEventListener('popstate', applyHash);
+    document.addEventListener('pointerdown', externalClick);
+    document.addEventListener('visibilitychange', checkSession);
+    interval = window.setInterval(checkSession, 45000);
+    try {
+      setPrefs(await json<Preferences>('workspace/preferences', {}, life.signal));
+    } catch (e) {
+      if (!life.signal.aborted) alert(e);
+    }
+    if (life.signal.aborted) return;
+    void loadJobs();
+    applyHash();
   });
   onCleanup(() => {
     life.abort();
@@ -802,6 +851,7 @@ export default function Workspace(props: {
     clearTimeout(jobTimer);
     window.removeEventListener('keydown', shortcut);
     window.removeEventListener('pagehide', hide);
+    window.removeEventListener('popstate', applyHash);
     document.removeEventListener('pointerdown', externalClick);
     document.removeEventListener('visibilitychange', checkSession);
     if (preview()?.url) URL.revokeObjectURL(preview()!.url!);
