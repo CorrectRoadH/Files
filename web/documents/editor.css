@@ -1,0 +1,102 @@
+.files-editor {
+  width: min(1120px, 96vw);
+  height: min(850px, 92dvh);
+  max-width: 100vw;
+  max-height: 100dvh;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg);
+  color: #e8eaf0;
+  overflow: hidden;
+  box-shadow: 0 24px 90px #0008;
+}
+.files-editor[open] { display: flex; flex-direction: column; }
+.files-editor::backdrop { background: #060811aa; }
+.files-editor .doc-bar, .files-editor .doc-error, .files-editor .doc-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+}
+.files-editor .doc-bar { border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.files-editor .doc-bar strong { flex: 1; min-width: 4ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files-editor .doc-error { color: #ffb6ad; background: #422a30; }
+.files-editor .doc-error button { text-decoration: underline; }
+.files-editor .doc-status { justify-content: space-between; color: var(--muted); font-size: 12px; }
+.files-editor .doc-body { display: flex; flex: 1; min-height: 0; }
+.files-editor .doc-history {
+  background: var(--side);
+  padding: 8px;
+  border-right: 1px solid var(--line);
+  overflow: auto;
+  color: var(--muted);
+}
+.files-editor .doc-history button { display: grid; width: 100%; text-align: left; gap: 2px; }
+.files-editor button[aria-pressed=true] { color: var(--accent); background: #87b0ff17; }
+.files-editor .doc-code {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  background: #14161b;
+  font: 14px/22px ui-monospace, 'SFMono-Regular', Consolas, monospace;
+  font-variant-ligatures: none;
+  tab-size: 4;
+  isolation: isolate;
+}
+.files-editor .doc-lines, .files-editor .doc-paint, .files-editor .doc-window {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+  white-space: pre;
+}
+.files-editor .doc-lines {
+  width: var(--gutter);
+  padding-right: 1ch;
+  text-align: right;
+  border-right: 1px solid var(--line);
+  color: #858a99;
+}
+.files-editor .doc-window { inset: 0 0 0 var(--gutter); overflow: hidden; }
+.files-editor .doc-paint > div { height: 22px; }
+.files-editor .doc-code textarea {
+  position: absolute;
+  inset: 0 0 0 var(--gutter);
+  width: calc(100% - var(--gutter));
+  height: 100%;
+  margin: 0;
+  padding: 12px;
+  resize: none;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  color: transparent;
+  caret-color: #fff;
+  background: transparent;
+  font: inherit;
+  font-variant-ligatures: none;
+  tab-size: inherit;
+  white-space: pre;
+  overflow: auto;
+}
+.files-editor .doc-code textarea::selection { background: #548af969; color: transparent; }
+.files-editor .doc-code:focus-within { box-shadow: inset 0 0 0 1px #87b0ff55; }
+.files-editor .doc-comment { color: #93a0b3; }
+.files-editor .doc-string { color: #a4d8a2; }
+.files-editor .doc-number { color: #ffc383; }
+.files-editor .doc-keyword { color: #d7adff; }
+.files-editor .doc-function { color: #84bbff; }
+@media (max-width: 680px) {
+  .files-editor { width: 100vw; height: 100dvh; border: none; border-radius: 0; }
+  .files-editor .doc-bar { padding: 6px; gap: 2px; }
+  .files-editor .doc-bar button { padding: 8px; gap: 4px; }
+  .files-editor .doc-body { flex-direction: column; }
+  .files-editor .doc-history { display: flex; flex-shrink: 0; align-items: center; white-space: nowrap; }
+  .files-editor .doc-code { font-size: 16px; }
+}
+@media (forced-colors: active) {
+  .files-editor .doc-window { display: none; }
+  .files-editor .doc-code textarea { color: CanvasText; }
+}

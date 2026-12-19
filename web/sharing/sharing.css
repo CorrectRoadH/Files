@@ -1,0 +1,87 @@
+.sh {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.sh.sh-dialog {
+  width: min(94vw, 480px);
+}
+.sh.sh-page {
+  padding: clamp(12px, 5vw, 64px);
+  min-height: 100dvh;
+  overflow: auto;
+  background: var(--bg);
+}
+.sh .sh-card,
+.sh.sh-list {
+  width: min(100%, 780px);
+  margin: auto;
+  padding: clamp(14px, 3vw, 28px);
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--side);
+  max-height: 92dvh;
+  overflow: auto;
+}
+.sh.sh-dialog,
+.sh form,
+.sh .sh-browser,
+.sh .sh-group {
+  display: grid;
+  gap: 14px;
+}
+.sh .sh-group,
+.sh .sh-browser {
+  margin-top: 20px;
+}
+.sh .sh-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.sh .sh-row > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.sh .sh-row button {
+  color: var(--accent);
+}
+.sh label {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.sh input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+.sh small {
+  color: var(--muted);
+  font-size: 13px;
+}
+.sh .sh-error {
+  color: #ffaca8;
+}
+.sh .sh-preview {
+  padding: 14px;
+  background: var(--bg);
+  border-radius: 12px;
+}
+.sh .sh-preview img {
+  max-width: 100%;
+  margin: auto;
+}
+@media (max-width: 520px) {
+  .sh .sh-row button {
+    padding: 8px 5px;
+  }
+  .sh.sh-dialog {
+    padding: 16px;
+  }
+  .sh h2 {
+    font-size: 18px;
+  }
+}
