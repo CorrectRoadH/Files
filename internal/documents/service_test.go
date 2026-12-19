@@ -221,4 +221,11 @@ func TestIndexFailureAndCancellation(t *testing.T) {
 	}
 	f.path = []string{"alias", "a.txt"}
 	f.call(t, "read", "", "", "", 500)
+	r := httptest.NewRequest("POST", "/api/documents/read", strings.NewReader(`{"path":["a.txt"],"extra":1}`))
+	r.SetPathValue("action", "read")
+	w := httptest.NewRecorder()
+	f.service.Handle(w, r, f.root, func([]string, string) bool { return true })
+	if w.Code != 400 {
+		t.Fatalf("expected 400 for unknown field, got %d", w.Code)
+	}
 }

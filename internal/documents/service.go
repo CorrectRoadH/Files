@@ -76,8 +76,17 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, root *os.Root, 
 		limit += 6 * maxText
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		return fail(413, unsupported.Error())
+	}
 	var req request
-	if err != nil || !utf8.Valid(raw) || json.Unmarshal(raw, &req) != nil || !validPath(req.Path) {
+	if err != nil || !utf8.Valid(raw) {
+		return fail(400, invalid.Error())
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || !validPath(req.Path) {
 		return fail(400, invalid.Error())
 	}
 	if allow == nil || !allow(req.Path, "read") || !allow(req.Path, "download") || (write && !allow(req.Path, "write")) {
