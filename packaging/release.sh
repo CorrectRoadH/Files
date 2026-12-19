@@ -8,10 +8,17 @@ cp packaging/nix/flake.nix packaging/nix/package.nix "$OUT/files-nix/"
 cp nix/module.nix "$OUT/files-nix/module.nix"
 
 cd "$OUT"
+# nFPM maps the SemVer prerelease separator to Debian's "~" so a
+# prerelease sorts before its final release. Filenames retain SemVer.
+deb_version="${VERSION/-/\~}"
 for arch in amd64 arm64; do
   file="files_${VERSION}_${arch}.deb"
-  test "$(dpkg-deb -f "$file" Architecture)" = "$arch"
-  test "$(dpkg-deb -f "$file" Version)" = "$VERSION"
+  if [[ "$(dpkg-deb -f "$file" Architecture)" != "$arch" || "$(dpkg-deb -f "$file" Version)" != "$deb_version" ]]; then
+    echo "Expected $file to contain $arch version $deb_version" >&2
+    dpkg-deb -f "$file" Architecture Version >&2
+    exit 1
+  fi
+  tar -tzf "files_${VERSION}_linux_${arch}.tar.gz" files >/dev/null
 done
 
 jq -n --arg tag "$TAG" --arg version "$VERSION" \
