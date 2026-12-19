@@ -149,6 +149,13 @@ func TestPermissions(t *testing.T) {
 	if _, err = s.Lookup(t.Context(), "later"); err == nil {
 		t.Fatal("late account promoted")
 	}
+	if p.Allow([]string{"bad\nname"}, "read") || p.Allow(make([]string, 65), "read") {
+		t.Fatal("accepted control char or excessive path depth")
+	}
+	if err := bcrypt.CompareHashAndPassword(dummyHash, []byte("probe")); err != bcrypt.ErrMismatchedHashAndPassword {
+		t.Fatalf("dummyHash must be a valid bcrypt hash, got %v", err)
+	}
+	f.post("login", object{"user": "nobody", "password": password}, 401)
 }
 
 func TestTokensAndPassword(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -32,6 +33,9 @@ func random() string         { return rand.Text() }
 func digest(v string) string { h := sha256.Sum256([]byte(v)); return hex.EncodeToString(h[:]) }
 
 var missingKey = errors.New("请配置 FILES_MASTER_KEY（32 字节密钥的 Base64 编码）")
+
+// Precomputed cost-12 bcrypt hash used to equalize login timing for unknown users.
+var dummyHash = []byte("$2a$12$8C5y0wM1v4b2n7k9p3q6rO5y0wM1v4b2n7k9p3q6rO5y0wM1v4b2n")
 
 func master() (cipher.AEAD, error) {
 	raw := os.Getenv("FILES_MASTER_KEY")
@@ -68,8 +72,15 @@ func (sec *security) verify(user, code string) error {
 	if sec.Secret == "" {
 		return nil
 	}
-	if i := slices.Index(sec.Recovery, digest(code)); i >= 0 {
-		sec.Recovery = slices.Delete(sec.Recovery, i, i+1)
+	want := []byte(digest(code))
+	matched := -1
+	for i, candidate := range sec.Recovery {
+		if subtle.ConstantTimeCompare([]byte(candidate), want) == 1 {
+			matched = i
+		}
+	}
+	if matched >= 0 {
+		sec.Recovery = slices.Delete(sec.Recovery, matched, matched+1)
 		return nil
 	}
 	m, err := master()
@@ -90,7 +101,7 @@ func (sec *security) verify(user, code string) error {
 			continue
 		}
 		v, err := totp.GenerateCode(string(plain), time.Unix(n*30, 0))
-		if err == nil && v == code {
+		if err == nil && subtle.ConstantTimeCompare([]byte(v), []byte(code)) == 1 {
 			sec.Last = n
 			return nil
 		}
@@ -197,7 +208,9 @@ func (s *Service) Login(w http.ResponseWriter, r *http.Request) (string, bool) {
 	ctx := r.Context()
 	var hash string
 	err := s.db.QueryRowContext(ctx, "SELECT password_hash FROM files_accounts WHERE username=$1", in.User).Scan(&hash)
-	if err == nil && bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) == nil {
+	if err != nil {
+		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(in.Password))
+	} else if bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) == nil {
 		err = s.issue(w, r, in.User, "密码登录", func(tx *sql.Tx) error {
 			var current string
 			if tx.QueryRowContext(ctx, "SELECT password_hash FROM files_accounts WHERE username=$1", in.User).Scan(&current) != nil || hash != current {

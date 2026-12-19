@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -78,8 +80,11 @@ var denied = errors.New("访问被拒绝")
 var invalid = errors.New("请检查输入、目录和权限设置")
 
 func validPath(path []string) bool {
+	if len(path) > 64 {
+		return false
+	}
 	for _, v := range path {
-		if v == "" || v == "." || v == ".." || len(v) > 255 || strings.ContainsAny(v, "/\\\x00") || strings.HasPrefix(v, ".files-") {
+		if v == "" || v == "." || v == ".." || len(v) > 255 || !utf8.ValidString(v) || strings.ContainsAny(v, "/\\") || strings.IndexFunc(v, unicode.IsControl) >= 0 || strings.HasPrefix(v, ".files-") {
 			return false
 		}
 	}

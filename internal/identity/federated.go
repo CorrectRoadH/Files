@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -198,7 +199,7 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 func (s *Service) finishOIDC(w http.ResponseWriter, r *http.Request) error {
 	f, err := s.consume(r, "oidc")
 	q := r.URL.Query()
-	if err != nil || q.Get("state") != f.state || q.Get("code") == "" {
+	if err != nil || subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(f.state)) != 1 || q.Get("code") == "" {
 		return denied
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
@@ -213,7 +214,7 @@ func (s *Service) finishOIDC(w http.ResponseWriter, r *http.Request) error {
 	}
 	raw, _ := token.Extra("id_token").(string)
 	id, err := p.Verifier(&oidc.Config{ClientID: cfg.ClientID}).Verify(ctx, raw)
-	if err != nil || id.Nonce != f.nonce || id.Subject == "" {
+	if err != nil || subtle.ConstantTimeCompare([]byte(id.Nonce), []byte(f.nonce)) != 1 || id.Subject == "" {
 		return denied
 	}
 	var user string

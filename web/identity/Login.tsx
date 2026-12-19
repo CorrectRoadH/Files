@@ -34,7 +34,7 @@ export default function Login(props: { onLogin: (session: Session) => void }) {
       throw Error('请使用支持通行密钥的新版浏览器和安全连接');
     const options = await json<{ publicKey: PublicKeyCredentialRequestOptionsJSON }>(
       'account/challenge',
-      { user: user.value },
+      { user: user.value.trim() },
     );
     const key = (await navigator.credentials.get({
       publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey),

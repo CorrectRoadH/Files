@@ -179,8 +179,11 @@ export default function Accounts(props: { session: Session }) {
                         <form
                           onSubmit={(e) => {
                             e.preventDefault();
+                            const form = e.currentTarget;
                             void change('token', {
-                              label: String(new FormData(e.currentTarget).get('label')),
+                              label: String(new FormData(form).get('label')),
+                            }).then(() => {
+                              if (token()) form.reset();
                             });
                           }}
                         >
