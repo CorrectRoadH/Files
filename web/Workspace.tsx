@@ -1,8 +1,10 @@
 import {
+  createEffect,
   createMemo,
   createSignal,
   For,
   Match,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -284,6 +286,7 @@ export default function Workspace(props: {
     setMenu(m);
   }
   let main!: HTMLElement;
+  let navList!: HTMLDivElement;
   function clearView() {
     if (main) main.scrollTop = 0;
     cancel();
@@ -690,6 +693,14 @@ export default function Workspace(props: {
     clearView();
     setClipboard();
   }
+  // After connecting from a settings page the location may be far above
+  // the scrolled menu. Recheck when the mobile drawer becomes visible too.
+  createEffect(
+    on([view, plugin, remote, sidebar], () => {
+      const active = navList.querySelector('button[aria-current]');
+      active?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }),
+  );
   let interval: number | undefined;
   onMount(async () => {
     window.addEventListener('keydown', shortcut);
@@ -1135,9 +1146,11 @@ export default function Workspace(props: {
     }
   }
   function Nav(p: { page: Page; label: string; icon: JSX.Element; id?: string; count?: number }) {
+    const active = () => view() === p.page && (!p.id || p.id === plugin());
     return (
       <button
-        classList={{ active: view() === p.page && (!p.id || p.id === plugin()) }}
+        classList={{ active: active() }}
+        aria-current={active() ? 'page' : undefined}
         onClick={() => navigate(p.page, p.id)}
       >
         {p.icon}
@@ -1161,7 +1174,7 @@ export default function Workspace(props: {
             <X />
           </button>
         </div>
-        <div class="side-scroll">
+        <div class="side-scroll" ref={navList}>
           <small>位置</small>
           <Nav page="local" icon={<HardDrive />} label="本地文件" />
           <For each={enabled().filter((p) => p.manifest?.provider)}>
@@ -1179,6 +1192,7 @@ export default function Workspace(props: {
                 {(location) => (
                   <button
                     classList={{ active: remote()?.location.id === location.id }}
+                    aria-current={remote()?.location.id === location.id ? 'location' : undefined}
                     title={provider.label + ' · ' + location.label}
                     onClick={() => void connect(provider, location)}
                   >

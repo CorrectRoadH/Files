@@ -380,6 +380,7 @@ fieldset {
   margin-top: 6px;
 }
 .side-scroll button {
+  scroll-margin-block: 12px;
   color: #c8cdd7;
   width: 100%;
   padding: 10px 13px;
@@ -389,6 +390,9 @@ fieldset {
 }
 .side-scroll button > span {
   flex: 1;
+}
+.side-scroll button[aria-current='location'] {
+  scroll-margin-block-start: min(150px, 20vh);
 }
 .side-scroll button.active {
   color: var(--accent);

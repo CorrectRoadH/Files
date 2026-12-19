@@ -238,8 +238,22 @@ test(
       await page.locator('[name=' + key + ']').fill(value);
     }
     await page.getByLabel('加密保存登录凭据').check();
+    await page.setViewportSize({ width: 1366, height: 470 });
+    await page.locator('.side-scroll').evaluate((nav) => (nav.scrollTop = nav.scrollHeight));
     await click('连接并浏览');
     await button(page, '远程文件夹').waitFor();
+    assert.ok(
+      await button(page.locator('aside'), '测试 NAS').evaluate((el) => {
+        const row = el.getBoundingClientRect();
+        const nav = el.closest('.side-scroll').getBoundingClientRect();
+        return (
+          el.getAttribute('aria-current') === 'location' &&
+          row.top >= nav.top &&
+          row.bottom <= nav.bottom
+        );
+      }),
+    );
+    await page.setViewportSize({ width: 1366, height: 860 });
     assert.ok(!JSON.stringify((await api('session')).data).includes(password));
     await page.reload();
     await click('测试 NAS');
