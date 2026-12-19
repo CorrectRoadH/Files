@@ -1,6 +1,6 @@
 # Files official plugins
 
-[Catalog](catalog.json) · [Provider contract](../docs/design.md)
+[Catalog](catalog.json) · [Provider API](provider.go) · [SMB implementation](smb.go) · [Design](../docs/design.md)
 
 The Files binary embeds this catalog and the compiled providers. Check for updates
 requests the public catalog from this directory on main. The server compares numeric

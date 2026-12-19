@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/CorrectRoadH/Files/plugins"
 )
 
 func newTestDB(t *testing.T) (*sql.DB, string) {
@@ -32,10 +34,10 @@ func checkStore(t *testing.T, db *sql.DB) {
 	t.Helper()
 	ctx := t.Context()
 	a := scopedStore{db, "a", "smb"}
-	if err := a.Set(ctx, "profile", Profile{Share: "中文"}); err != nil {
+	if err := a.Set(ctx, "profile", plugins.Profile{Share: "中文"}); err != nil {
 		t.Fatal(err)
 	}
-	var p Profile
+	var p plugins.Profile
 	for _, s := range []scopedStore{{db, "a", "other"}, {db, "b", "smb"}} {
 		if ok, err := s.Get(ctx, "profile", &p); err != nil || ok {
 			t.Fatal("scope leak", err)
@@ -135,7 +137,7 @@ func TestLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range [][]string{{"outside"}, {".."}, {"a/b"}, {""}} {
-		if _, err = l.List(ctx, Input{Path: p}); err == nil {
+		if _, err = l.List(ctx, plugins.Input{Path: p}); err == nil {
 			t.Fatal("escaped", p)
 		}
 	}
@@ -145,18 +147,18 @@ func TestLocal(t *testing.T) {
 	if err = l.Import(ctx, nil, "中文", []byte("x")); !errors.Is(err, fs.ErrExist) {
 		t.Fatal("overwrote existing", err)
 	}
-	b, err := l.Read(ctx, Input{Path: []string{"中文"}, Size: 3})
+	b, err := l.Read(ctx, plugins.Input{Path: []string{"中文"}, Size: 3})
 	if err != nil || string(b) != "abc" {
 		t.Fatal(err)
 	}
-	if _, err = l.Read(ctx, Input{Path: []string{"中文"}, Size: 2}); err == nil {
+	if _, err = l.Read(ctx, plugins.Input{Path: []string{"中文"}, Size: 2}); err == nil {
 		t.Fatal("ignored size change")
 	}
 }
 
 func TestSessionAndPlugin(t *testing.T) {
 	db, _ := newTestDB(t)
-	h := newServer(db, Local{}, SMB{}).handler()
+	h := newServer(db, Local{}, plugins.SMB{}).handler()
 	if _, err := db.Exec("INSERT INTO files_sessions VALUES ($1,'a',9999999999)", tokenHash("test")); err != nil {
 		t.Fatal(err)
 	}
@@ -191,8 +193,8 @@ func TestSMB(t *testing.T) {
 	if os.Getenv("FILES_TEST_SMB") != "1" {
 		t.Skip("requires isolated fixture")
 	}
-	s := SMB{os.Getenv("RCLONE_BIN")}
-	i := Input{Profile: Profile{Host: "127.0.0.1", Port: 21445, Share: "Books", User: os.Getenv("FILES_TEST_SMB_USER")}, Password: os.Getenv("FILES_TEST_SMB_PASSWORD"), Path: []string{"中文"}}
+	s := plugins.SMB{Binary: os.Getenv("RCLONE_BIN")}
+	i := plugins.Input{Profile: plugins.Profile{Host: "127.0.0.1", Port: 21445, Share: "Books", User: os.Getenv("FILES_TEST_SMB_USER")}, Password: os.Getenv("FILES_TEST_SMB_PASSWORD"), Path: []string{"中文"}}
 	entries, err := s.List(t.Context(), i)
 	if err != nil || len(entries) != 1 {
 		t.Fatal(entries, err)
@@ -214,7 +216,7 @@ func TestSafeDefaults(t *testing.T) {
 	if _, err := openDB(t.Context(), "sqlite", "relative.db"); err == nil {
 		t.Fatal("relative path accepted")
 	}
-	h := newServer(nil, Local{}, SMB{}).handler()
+	h := newServer(nil, Local{}, plugins.SMB{}).handler()
 	for _, origin := range []string{"", "https://untrusted.example"} {
 		r := httptest.NewRequest("POST", "http://localhost/api/login", strings.NewReader("{}"))
 		r.Header.Set("Content-Type", "application/json")

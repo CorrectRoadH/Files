@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/CorrectRoadH/Files/plugins"
 )
 
 func testLocal(t *testing.T) Local {
@@ -32,7 +34,7 @@ func TestTrashConflictAndRecovery(t *testing.T) {
 	must(l.Import(ctx, []string{"first"}, "item", []byte("original")))
 	must(l.Move([]string{"first"}, []string{"renamed"}))
 	must(l.Trash([]string{"renamed"}))
-	visible, err := l.List(ctx, Input{})
+	visible, err := l.List(ctx, plugins.Input{})
 	must(err)
 	if len(visible) != 0 {
 		t.Fatal("hidden entries exposed", visible)
@@ -71,7 +73,7 @@ func TestPathRestrictions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{trashName, "alias", "../outside", ".", "..", "bad/name", ""} {
-		if _, err := l.List(ctx, Input{Path: []string{name}}); err == nil {
+		if _, err := l.List(ctx, plugins.Input{Path: []string{name}}); err == nil {
 			t.Fatal(name)
 		}
 		if l.Mkdir([]string{name, "write"}) == nil {
@@ -91,7 +93,7 @@ func TestUploadRequiresSessionAndRefusesOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := testLocal(t)
-	h := newServer(db, l, SMB{}).handler()
+	h := newServer(db, l, plugins.SMB{}).handler()
 	for _, tc := range []struct {
 		cookie bool
 		status int

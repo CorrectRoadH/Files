@@ -90,12 +90,6 @@ func bootstrap(ctx context.Context, db *sql.DB, user, password string) error {
 	return err
 }
 
-// Store is bound by the host. An adapter cannot select a different user or plugin.
-type Store interface {
-	Get(context.Context, string, any) (bool, error)
-	Set(context.Context, string, any) error
-	Delete(context.Context, string) error
-}
 type scopedStore struct {
 	db           *sql.DB
 	user, plugin string

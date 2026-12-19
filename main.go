@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/CorrectRoadH/Files/plugins"
 )
 
 func main() {
@@ -71,7 +73,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	srv := http.Server{Handler: newServer(db, Local{root}, SMB{bin}).handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second}
+	srv := http.Server{Handler: newServer(db, Local{root}, plugins.SMB{Binary: bin}).handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

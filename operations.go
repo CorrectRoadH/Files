@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/CorrectRoadH/Files/plugins"
 )
 
 const trashName = ".files-trash"
@@ -20,7 +22,7 @@ const trashName = ".files-trash"
 var trashID = regexp.MustCompile("^[0-9a-f]{64}$")
 
 func localPath(p []string) bool {
-	return validPath(p) && (len(p) == 0 || p[0] != trashName)
+	return plugins.ValidPath(p) && (len(p) == 0 || p[0] != trashName)
 }
 
 // Pin each directory before the next lookup, refusing symlinks even when they
@@ -31,14 +33,14 @@ func descend(root *os.Root, parts []string) (*os.Root, error) {
 		return nil, err
 	}
 	for _, part := range parts {
-		if !segment(part) {
+		if !plugins.Segment(part) {
 			dir.Close()
-			return nil, invalid
+			return nil, plugins.ErrInvalid
 		}
 		st, err := dir.Lstat(part)
 		if err != nil || !st.IsDir() {
 			dir.Close()
-			return nil, invalid
+			return nil, plugins.ErrInvalid
 		}
 		next, err := dir.OpenRoot(part)
 		dir.Close()
@@ -48,7 +50,7 @@ func descend(root *os.Root, parts []string) (*os.Root, error) {
 		actual, err := next.Stat(".")
 		if err != nil || !os.SameFile(st, actual) {
 			next.Close()
-			return nil, invalid
+			return nil, plugins.ErrInvalid
 		}
 		dir = next
 	}
@@ -57,14 +59,14 @@ func descend(root *os.Root, parts []string) (*os.Root, error) {
 
 func (l Local) directory(parts []string) (*os.Root, error) {
 	if !localPath(parts) {
-		return nil, invalid
+		return nil, plugins.ErrInvalid
 	}
 	return descend(l.root, parts)
 }
 
 func (l Local) parent(parts []string) (*os.Root, string, error) {
 	if len(parts) == 0 || !localPath(parts) {
-		return nil, "", invalid
+		return nil, "", plugins.ErrInvalid
 	}
 	n := len(parts) - 1
 	dir, err := l.directory(parts[:n])
@@ -74,7 +76,7 @@ func (l Local) parent(parts []string) (*os.Root, string, error) {
 func move(src *os.Root, name string, dst *os.Root, target string) error {
 	info, err := src.Lstat(name)
 	if err != nil || !(info.IsDir() || info.Mode().IsRegular()) {
-		return invalid
+		return plugins.ErrInvalid
 	}
 	a, err := src.Open(".")
 	if err != nil {
@@ -157,11 +159,11 @@ func trashRecord(slot *os.Root, id string) (Trashed, error) {
 	var record Trashed
 	info, err := slot.Lstat("metadata.json")
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<17 {
-		return record, invalid
+		return record, plugins.ErrInvalid
 	}
 	raw, err := slot.ReadFile("metadata.json")
 	if err != nil || json.Unmarshal(raw, &record) != nil || record.ID != id || len(record.Path) == 0 || !localPath(record.Path) {
-		return record, invalid
+		return record, plugins.ErrInvalid
 	}
 	_, err = slot.Lstat("item")
 	return record, err
@@ -207,7 +209,7 @@ func (l Local) TrashList(ctx context.Context) ([]Trashed, error) {
 }
 func (l Local) Restore(id string) error {
 	if !trashID.MatchString(id) {
-		return invalid
+		return plugins.ErrInvalid
 	}
 	base, err := descend(l.root, []string{trashName})
 	if err != nil {
@@ -257,11 +259,11 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	dir := r.URL.Query()["dir"]
 	name := r.URL.Query().Get("name")
-	if !localPath(dir) || !segment(name) {
+	if !localPath(dir) || !plugins.Segment(name) {
 		fail(w, 400, "无效文件名")
 		return
 	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRead))
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, plugins.MaxRead))
 	if err != nil {
 		fail(w, 413, "上传失败，文件上限 32 MiB")
 		return

@@ -25,13 +25,13 @@ var assets embed.FS
 type server struct {
 	db         *sql.DB
 	local      Local
-	providers  []Provider
+	providers  []plugins.Provider
 	slots      chan struct{}
 	loginSlots chan struct{}
 }
 
-func newServer(db *sql.DB, l Local, s SMB) *server {
-	return &server{db, l, []Provider{l, s}, make(chan struct{}, 4), make(chan struct{}, 2)}
+func newServer(db *sql.DB, l Local, providers ...plugins.Provider) *server {
+	return &server{db, l, append([]plugins.Provider{l}, providers...), make(chan struct{}, 4), make(chan struct{}, 2)}
 }
 
 func randomID() string { var b [32]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
@@ -162,7 +162,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) session(ctx context.Context, w http.ResponseWriter, user string) {
-	var caps []Capability
+	var caps []plugins.Capability
 	result := map[string]any{"user": user}
 	for _, p := range s.providers {
 		c := p.Info()
@@ -173,7 +173,7 @@ func (s *server) session(ctx context.Context, w http.ResponseWriter, user string
 				return
 			}
 			if c.Enabled {
-				var profile Profile
+				var profile plugins.Profile
 				if ok, err := store.Get(ctx, "profile", &profile); err != nil {
 					fail(w, 500, "无法加载配置")
 					return
@@ -188,15 +188,15 @@ func (s *server) session(ctx context.Context, w http.ResponseWriter, user string
 	send(w, 200, result)
 }
 
-func (s *server) provider(w http.ResponseWriter, r *http.Request, user string, p Provider, action string) {
-	var in Input
-	if !decode(r, &in) || !validPath(in.Path) || !validPath(in.Destination) {
+func (s *server) provider(w http.ResponseWriter, r *http.Request, user string, p plugins.Provider, action string) {
+	var in plugins.Input
+	if !decode(r, &in) || !plugins.ValidPath(in.Path) || !plugins.ValidPath(in.Destination) {
 		fail(w, 400, "路径或参数无效")
 		return
 	}
 	c := p.Info()
 	ctx := r.Context()
-	if adapter, ok := p.(Configurable); ok {
+	if adapter, ok := p.(plugins.Configurable); ok {
 		store := scopedStore{s.db, user, c.ID}
 		if action == "enable" {
 			if store.Set(ctx, "enabled", in.Enabled) != nil {
@@ -261,7 +261,7 @@ func (s *server) provider(w http.ResponseWriter, r *http.Request, user string, p
 		}
 		send(w, 200, entries)
 	case "read", "import":
-		if len(in.Path) == 0 || in.Size < 0 || in.Size > maxRead || action == "import" && !c.Importable && c.ID != "local" {
+		if len(in.Path) == 0 || in.Size < 0 || in.Size > plugins.MaxRead || action == "import" && !c.Importable && c.ID != "local" {
 			fail(w, 400, "文件无效或超过 32 MiB")
 			return
 		}
