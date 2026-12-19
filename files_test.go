@@ -75,6 +75,30 @@ func TestPostgresMigration(t *testing.T) {
 	}
 	rev := seedPlugin(t, db, "inspector")
 	seedData(t, db, "inspector", rev, false)
+
+	// Migrate two live shares of the same file. Both the opaque link token and
+	// the recipient policy must survive, but the owner's session must not.
+	l := testLocal(t)
+	if err := l.root.WriteFile("报告.txt", []byte("shared content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := sessionHandler(t, testServer(t, db, l))
+	type link struct{ ID, URL string }
+	create := func(recipient, password string) link {
+		t.Helper()
+		raw := api(t, h, "shares/create", object{"path": []string{"报告.txt"}, "recipient": recipient, "password": password, "download": recipient == ""}, 200)
+		var share link
+		if json.Unmarshal(raw, &share) != nil || share.ID == "" || share.URL == "" {
+			t.Fatal("missing share")
+		}
+		return share
+	}
+	public := create("", "shared password")
+	private := create("b", "")
+	_, token, ok := strings.Cut(public.URL, "/#/share/")
+	if !ok || token == "" {
+		t.Fatal("invalid public link")
+	}
 	db.Close()
 	source, err := openSource(ctx, src)
 	if err != nil {
@@ -126,6 +150,28 @@ func TestPostgresMigration(t *testing.T) {
 	}
 	checkStore(t, target)
 	seedData(t, target, "inspector", rev, true)
+
+	migrated := testServer(t, target, l)
+	h = migrated.handler()
+	api(t, h, "shares/list", object{}, 401)
+	api(t, h, "shared/open", object{"token": token, "password": "wrong"}, 403)
+	publicRequest := object{"token": token, "password": "shared password"}
+	if raw := api(t, h, "shared/download", publicRequest, 200); string(raw) != "shared content" {
+		t.Fatal("share no longer points to the original file")
+	}
+	h = sessionHandler(t, migrated)
+	api(t, h, "shared/open", object{"id": private.ID}, 403)
+	api(t, h, "shares/revoke", object{"id": public.ID}, 200)
+	api(t, h, "shared/open", publicRequest, 403)
+	if _, err = target.Exec("UPDATE files_sessions SET username='b' WHERE token=$1", tokenHash("test")); err != nil {
+		t.Fatal(err)
+	}
+	var entries struct{ Received []link }
+	if raw := api(t, h, "shares/list", object{}, 200); json.Unmarshal(raw, &entries) != nil || len(entries.Received) != 1 || entries.Received[0].ID != private.ID {
+		t.Fatal("missing recipient share")
+	}
+	api(t, h, "shared/open", object{"id": private.ID}, 200)
+	api(t, h, "shared/download", object{"id": private.ID}, 403)
 }
 
 func TestLocal(t *testing.T) {
