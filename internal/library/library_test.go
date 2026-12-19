@@ -1,0 +1,317 @@
+package library
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
+
+func check(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func fixture(t *testing.T) *os.Root {
+	t.Helper()
+	r, err := os.OpenRoot(t.TempDir())
+	check(t, err)
+	t.Cleanup(func() { r.Close() })
+	return r
+}
+
+func TestSearchAndStat(t *testing.T) {
+	r := fixture(t)
+	ctx := t.Context()
+	for _, dir := range []string{"docs/visible", "docs/private", "docs/.files-trash", "docs/.hidden"} {
+		check(t, r.MkdirAll(dir, 0700))
+		check(t, r.WriteFile(dir+"/笔记.TXT", []byte("你好 FileS 世界"), 0600))
+	}
+	check(t, r.Symlink("private", "docs/link"))
+	check(t, unix.Mkfifo(r.Name()+"/docs/pipe", 0600))
+	allow := func(p []string) bool {
+		if len(p) > 2 && p[1] == "private" {
+			t.Fatal("visited denied subtree")
+		}
+		return len(p) < 2 || p[1] != "private"
+	}
+	for _, q := range []string{"笔记", "*.txt", "?记.TXT", "files"} {
+		hits, err := Search(ctx, r, []string{"docs"}, q, q == "files", allow)
+		check(t, err)
+		if len(hits) != 1 || strings.Join(hits[0].Path, "/") != "docs/visible/笔记.TXT" || hits[0].Directory || hits[0].Size != int64(len("你好 FileS 世界")) {
+			t.Fatalf("%s: %+v", q, hits)
+		}
+		if q == "files" && hits[0].Snippet != "你好 FileS 世界" {
+			t.Fatal(hits)
+		}
+	}
+	if _, err := Search(ctx, r, []string{"docs", "private"}, "*", true, allow); !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	d, err := Stat(ctx, r, nil, true)
+	check(t, err)
+	if d.Kind != "volume" || d.Files != 2 || d.Folders != 3 || d.Size != int64(2*len("你好 FileS 世界")) || d.Total == 0 || d.Free > d.Total || d.Owner == "" || d.Mode == "" || d.Modified.IsZero() {
+		t.Fatal(d)
+	}
+	d, err = Stat(ctx, r, []string{"docs"}, false)
+	check(t, err)
+	if d.Kind != "directory" || d.Files != 0 {
+		t.Fatal(d)
+	}
+	d, err = Stat(ctx, r, []string{"docs", "visible", "笔记.TXT"}, false)
+	check(t, err)
+	if d.Kind != "file" || d.Size != int64(len("你好 FileS 世界")) {
+		t.Fatal(d)
+	}
+	for _, p := range [][]string{{"docs", "pipe"}, {"docs", "link", "笔记.TXT"}, {"docs", ".files-trash"}, {".."}, {"docs/visible"}, {""}, {"docs", ".hidden"}} {
+		if _, err := Stat(ctx, r, p, false); err == nil {
+			t.Fatal(p)
+		}
+		if err := Zip(ctx, r, [][]string{p}, io.Discard); err == nil {
+			t.Fatal(p)
+		}
+	}
+}
+
+func zipData(t *testing.T, names []string, mode os.FileMode, content string) []byte {
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	for _, name := range names {
+		h := &zip.FileHeader{Name: name}
+		h.SetMode(mode)
+		w, err := z.CreateHeader(h)
+		check(t, err)
+		_, err = io.WriteString(w, content)
+		check(t, err)
+	}
+	check(t, z.Close())
+	return b.Bytes()
+}
+
+func TestOffice(t *testing.T) {
+	r := fixture(t)
+	for ext, part := range map[string]string{"docx": "word/document.xml", "xlsx": "xl/sharedStrings.xml", "pptx": "ppt/slides/slide1.xml", "odt": "content.xml"} {
+		data := zipData(t, []string{part}, 0600, "<p><t>你</t><t>好 &amp; 世界</t></p>")
+		check(t, r.WriteFile("sample."+ext, data, 0600))
+	}
+	check(t, r.WriteFile("binary", []byte("你好 & 世界\x00"), 0600))
+	hits, err := Search(t.Context(), r, nil, "你好 & 世界", true, nil)
+	check(t, err)
+	if len(hits) != 4 {
+		t.Fatal(hits)
+	}
+	for _, hit := range hits {
+		if hit.Snippet != "你好 & 世界" || hit.Path[0] != hit.Name {
+			t.Fatal(hit)
+		}
+	}
+}
+
+func TestZipRoundtripAndNoReplace(t *testing.T) {
+	r := fixture(t)
+	ctx := t.Context()
+	check(t, r.MkdirAll("a/b/empty", 0700))
+	check(t, r.WriteFile("a/b/中文", []byte("hello"), 0600))
+	check(t, r.WriteFile("other", []byte("2"), 0600))
+	check(t, r.WriteFile("a/b/.files-temp", []byte("private"), 0600))
+	var b bytes.Buffer
+	check(t, Zip(ctx, r, [][]string{{"a", "b"}, {"other"}}, &b))
+	check(t, r.WriteFile("data.zip", b.Bytes(), 0600))
+	src := []string{"data.zip"}
+	entries, err := Archive(ctx, r, src)
+	check(t, err)
+	if len(entries) != 4 || entries[0].Name != "b" || !entries[0].Directory {
+		t.Fatal(entries)
+	}
+	result := make(chan error, 2)
+	for range 2 {
+		go func() { result <- Extract(ctx, r, src, []string{"out"}) }()
+	}
+	a, c := <-result, <-result
+	if (a == nil) == (c == nil) || !errors.Is(errors.Join(a, c), os.ErrExist) {
+		t.Fatal(a, c)
+	}
+	data, err := r.ReadFile("out/b/中文")
+	check(t, err)
+	if string(data) != "hello" {
+		t.Fatal(string(data))
+	}
+	if _, err := r.Stat("out/b/empty"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Extract(ctx, r, src, []string{"other"}); !errors.Is(err, os.ErrExist) {
+		t.Fatal(err)
+	}
+	check(t, r.Symlink("a", "redirect"))
+	for _, p := range [][]string{nil, {"redirect", "escape"}, {"..", "outside"}, {".files-test"}} {
+		if err := Extract(ctx, r, src, p); err == nil {
+			t.Fatal(p)
+		}
+	}
+}
+
+func TestInvalidZip(t *testing.T) {
+	for _, name := range []string{"../outside", "a/../b", "/etc/file", "C:/x", "a\\b", "a//b", ".files-trash/x", "a/.secret", "link", "fifo", "duplicate", "broken"} {
+		t.Run(name, func(t *testing.T) {
+			r := fixture(t)
+			mode := os.FileMode(0600)
+			switch name {
+			case "link":
+				mode |= os.ModeSymlink
+			case "fifo":
+				mode |= os.ModeNamedPipe
+			case "duplicate":
+				name = "ok"
+			}
+			data := zipData(t, []string{"ok", name}, mode, "test data")
+			if name == "broken" {
+				data[bytes.Index(data, []byte("test data"))] ^= 1
+			}
+			check(t, r.WriteFile("test.zip", data, 0600))
+			src := []string{"test.zip"}
+			if _, err := Archive(t.Context(), r, src); err == nil && name != "broken" {
+				t.Fatal("preview accepted invalid path")
+			}
+			if err := Extract(t.Context(), r, src, []string{"out"}); err == nil {
+				t.Fatal("extracted")
+			}
+			files, err := os.ReadDir(r.Name())
+			check(t, err)
+			if len(files) != 1 {
+				t.Fatal(files)
+			}
+		})
+	}
+}
+
+func TestTar(t *testing.T) {
+	for _, name := range []string{"ok.tar", "ok.tar.gz", "ok.tgz", "bad.tar", "link.tar", "large.tar", "bad.tgz"} {
+		t.Run(name, func(t *testing.T) {
+			r := fixture(t)
+			var buf bytes.Buffer
+			var out io.Writer = &buf
+			var gz *gzip.Writer
+			if strings.HasSuffix(name, "gz") {
+				gz = gzip.NewWriter(&buf)
+				out = gz
+			}
+			tw := tar.NewWriter(out)
+			h := &tar.Header{Name: "./dir/hello", Typeflag: tar.TypeReg, Mode: 0600, Size: 3}
+			switch name {
+			case "bad.tar":
+				h.Name = "../outside"
+			case "link.tar":
+				h.Typeflag = tar.TypeLink
+				h.Linkname = "other"
+				h.Size = 0
+			case "large.tar":
+				h.Size = maxExpanded + 1
+			}
+			check(t, tw.WriteHeader(h))
+			if h.Size == 3 {
+				_, err := tw.Write([]byte("abc"))
+				check(t, err)
+			}
+			if name != "large.tar" {
+				check(t, tw.Close())
+			}
+			if gz != nil {
+				check(t, gz.Close())
+			}
+			data := buf.Bytes()
+			if name == "bad.tgz" {
+				data[len(data)-1] ^= 1
+			}
+			check(t, r.WriteFile(name, data, 0600))
+			p := []string{name}
+			entries, err := Archive(t.Context(), r, p)
+			extractErr := Extract(t.Context(), r, p, []string{"out"})
+			if strings.HasPrefix(name, "ok") {
+				check(t, err)
+				check(t, extractErr)
+				if len(entries) != 1 || entries[0].Name != "dir/hello" || entries[0].Size != 3 {
+					t.Fatal(entries)
+				}
+				content, err := r.ReadFile("out/dir/hello")
+				check(t, err)
+				if string(content) != "abc" {
+					t.Fatal(string(content))
+				}
+			} else if err == nil || extractErr == nil {
+				t.Fatal(err, extractErr)
+			}
+		})
+	}
+}
+
+func TestCancellation(t *testing.T) {
+	r := fixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	p := []string{"file.zip"}
+	_, a := Search(ctx, r, nil, "abc", true, nil)
+	_, b := Stat(ctx, r, nil, true)
+	_, c := Archive(ctx, r, p)
+	for _, err := range []error{a, b, c, Zip(ctx, r, [][]string{p}, io.Discard), Extract(ctx, r, p, []string{"out"})} {
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestArchiveLimits(t *testing.T) {
+	l := archiveLimits{seen: make(map[string]entryKind)}
+	check(t, l.add(ArchiveEntry{Name: "a/b", Size: maxExpanded}))
+	check(t, l.add(ArchiveEntry{Name: "a", Directory: true}))
+	for _, entry := range []ArchiveEntry{{Name: "a/b/c"}, {Name: "a"}, {Name: "b", Size: 1}, {Name: "x", Size: -1}} {
+		if err := l.add(entry); err == nil {
+			t.Fatal(entry)
+		}
+	}
+	for i := 0; i < maxEntries-2; i++ {
+		check(t, l.add(ArchiveEntry{Name: fmt.Sprint(i)}))
+	}
+	if err := l.add(ArchiveEntry{Name: "extra/path"}); !errors.Is(err, errLimit) {
+		t.Fatal(err)
+	}
+}
+
+func TestPDFWhenAvailable(t *testing.T) {
+	if _, err := exec.LookPath("pdftotext"); err != nil {
+		t.Skip("pdftotext is optional")
+	}
+	const page = "BT /F1 12 Tf 20 100 Td (Searchable words) Tj ET"
+	objects := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(page), page),
+	}
+	var pdf, offsets bytes.Buffer
+	pdf.WriteString("%PDF-1.4\n")
+	for i, obj := range objects {
+		fmt.Fprintf(&offsets, "%010d 00000 n \n", pdf.Len())
+		fmt.Fprintf(&pdf, "%d 0 obj\n%s\nendobj\n", i+1, obj)
+	}
+	fmt.Fprintf(&pdf, "xref\n0 6\n0000000000 65535 f \n%strailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", offsets.String(), pdf.Len())
+	r := fixture(t)
+	check(t, r.WriteFile("document.pdf", pdf.Bytes(), 0600))
+	hits, err := Search(t.Context(), r, nil, "searchable words", true, nil)
+	check(t, err)
+	if len(hits) != 1 || hits[0].Snippet != "Searchable words" {
+		t.Fatal(hits)
+	}
+}
