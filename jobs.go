@@ -292,6 +292,8 @@ func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
 			j.Message = "已取消，已完成的项目保留"
 		case errors.Is(e, fs.ErrExist):
 			j.Message = "目标有同名项目，未覆盖"
+		case errors.Is(e, errIncompleteCopy):
+			j.Message = errIncompleteCopy.Error()
 		case errors.Is(e, plugins.ErrStale):
 			j.Message = "文件或插件版本已改变，请重新选择"
 			j.Retry = false

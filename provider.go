@@ -5,12 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"golang.org/x/sys/unix"
 	"io"
 	"os"
+	"strings"
 	"syscall"
 
 	"github.com/CorrectRoadH/Files/plugins"
+	"golang.org/x/sys/unix"
 )
 
 type Local struct{ root *os.Root }
@@ -20,10 +21,18 @@ func (Local) Info() plugins.Capability {
 }
 
 func (l Local) List(ctx context.Context, in plugins.Input) ([]plugins.Entry, error) {
-	if !plugins.ValidPath(in.Path) {
+	return l.entries(ctx, in.Path, false)
+}
+
+var errIncompleteCopy = errors.New("目录包含不可访问的条目、链接或特殊文件，未复制该目录")
+
+// The browser omits unsupported entries. A copy must not appear successful
+// when it silently drops a user file. Never copy Files' own working data.
+func (l Local) entries(ctx context.Context, path []string, copying bool) ([]plugins.Entry, error) {
+	if !localPath(path) {
 		return nil, plugins.ErrInvalid
 	}
-	dir, err := l.directory(in.Path)
+	dir, err := l.directory(path)
 	if err != nil {
 		return nil, err
 	}
@@ -45,12 +54,14 @@ func (l Local) List(ctx context.Context, in plugins.Input) ([]plugins.Entry, err
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if !localPath([]string{item.Name()}) {
+		if strings.HasPrefix(item.Name(), ".files-") {
 			continue
 		}
 		info, err := dir.Lstat(item.Name())
-		if err == nil && (info.IsDir() || info.Mode().IsRegular()) {
+		if err == nil && plugins.Segment(item.Name()) && (info.IsDir() || info.Mode().IsRegular()) {
 			entries = append(entries, fileInfo(info))
+		} else if copying {
+			return nil, errIncompleteCopy
 		}
 	}
 	return entries, nil

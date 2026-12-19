@@ -248,6 +248,8 @@ func (l Local) Restore(id string) error {
 
 func result(w http.ResponseWriter, v any, err error) {
 	switch {
+	case errors.Is(err, errIncompleteCopy):
+		fail(w, 422, errIncompleteCopy.Error())
 	case errors.Is(err, fs.ErrExist):
 		fail(w, 409, "同名文件或目录已存在，未覆盖")
 	case err != nil:

@@ -21,6 +21,49 @@ func testLocal(t *testing.T) Local {
 	t.Cleanup(func() { root.Close() })
 	return Local{root}
 }
+func TestCopyPublishesOnlyCompleteTrees(t *testing.T) {
+	l := testLocal(t)
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{"src", "src/child", "src/.files-versions", "dest"} {
+		must(l.root.Mkdir(dir, 0700))
+	}
+	must(l.root.WriteFile("src/child/.notes", []byte("hidden"), 0600))
+	must(l.root.Symlink(".notes", "src/child/alias"))
+	browse, err := l.List(ctx, plugins.Input{Path: []string{"src", "child"}})
+	if err != nil || len(browse) != 1 || browse[0].Name != ".notes" {
+		t.Fatal("unexpected listing", browse, err)
+	}
+	copyTree := func() error { return l.copy(ctx, []string{"src"}, []string{"dest"}) }
+	if !errors.Is(copyTree(), errIncompleteCopy) {
+		t.Fatal("reported success with a skipped link")
+	}
+	f, err := l.root.Open("dest")
+	must(err)
+	files, err := f.ReadDir(-1)
+	f.Close()
+	must(err)
+	if len(files) != 0 {
+		t.Fatal("partial directory or staging files left behind")
+	}
+	must(l.root.Remove("src/child/alias"))
+	must(copyTree())
+	if b, err := l.root.ReadFile("dest/src/child/.notes"); err != nil || string(b) != "hidden" {
+		t.Fatal("missing dotfile", err)
+	}
+	if _, err := l.root.Stat("dest/src/.files-versions"); !os.IsNotExist(err) {
+		t.Fatal("copied internal history", err)
+	}
+	if !errors.Is(copyTree(), fs.ErrExist) {
+		t.Fatal("overwrote existing directory")
+	}
+}
+
 func TestTrashConflictAndRecovery(t *testing.T) {
 	l := testLocal(t)
 	ctx := t.Context()

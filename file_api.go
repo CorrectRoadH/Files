@@ -232,7 +232,7 @@ func (l Local) copy(ctx context.Context, path, dest []string) error {
 	return move(parent, tmp, parent, item.Name)
 }
 func (l Local) copyContents(ctx context.Context, path []string, staged Local, rel []string, depth int, remaining *int) error {
-	entries, e := l.List(ctx, plugins.Input{Path: path})
+	entries, e := l.entries(ctx, path, true)
 	if e != nil {
 		return e
 	}
