@@ -153,7 +153,7 @@ func TestInstallLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 	result, e := pr.Call(life, sdk.Request{Hook: "page"}, d.Call)
-	if e != nil || len(result.Rows) != 1 || result.Rows[0][2] != "file" {
+	if e != nil || len(result.Rows) != 1 || result.Rows[0][1] != "新建" || result.Rows[0][2] != "file" {
 		t.Fatal(result, e)
 	}
 	p.Version = "1.1.0"

@@ -238,9 +238,9 @@
       "id": "inspector",
       "name": "文件活动",
       "description": "查看最近的文件变化与任务，可单独设置显示条数。",
-      "version": "1.0.0",
-      "file": "apps/inspector/1.0.0.ts",
-      "sha256": "e9beda1930a6c3590052a612f1f084da40a514f2f2a9f1b74b51cc6be6c6a367",
+      "version": "1.0.1",
+      "file": "apps/inspector/1.0.1.ts",
+      "sha256": "2856de2a8b8ae0c759cdb85272503db89bddd038473d77e618c1b6116b05e855",
       "permissions": [
         "collections",
         "events"
