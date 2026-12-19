@@ -1,0 +1,26 @@
+[Unit]
+Description=Files self-hosted file manager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=files
+Group=files
+EnvironmentFile=/etc/files/files.env
+WorkingDirectory=/var/lib/files/db
+ExecStart=/usr/bin/files
+Restart=on-failure
+RestartSec=5s
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/files/data /var/lib/files/db
+
+[Install]
+WantedBy=multi-user.target

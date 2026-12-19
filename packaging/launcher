@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+umask 077
+
+if [ "$(id -u)" = 0 ]; then
+  echo '请使用普通用户或专用系统账号运行 Files，不要使用 root。' >&2
+  exit 1
+fi
+
+BIN=/usr/lib/files/files
+if [ ! -x "$BIN" ]; then
+  BIN=/usr/bin/files-bin
+fi
+
+export FILES_HOST="${FILES_HOST:-127.0.0.1}"
+export FILES_PORT="${FILES_PORT:-8317}"
+export FILES_ROOT="${FILES_ROOT:-$HOME/Files}"
+export DATABASE_DRIVER="${DATABASE_DRIVER:-sqlite}"
+
+if [ "$DATABASE_DRIVER" = "sqlite" ] && [ -z "${DATABASE_URL:-}" ]; then
+  STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/files"
+  mkdir -p "$STATE_DIR"
+  export DATABASE_URL="$STATE_DIR/files.sqlite"
+fi
+
+mkdir -p "$FILES_ROOT"
+exec "$BIN" "$@"

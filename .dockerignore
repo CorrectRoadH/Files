@@ -1,0 +1,12 @@
+.git
+.github
+bin
+deploy
+docs
+nix
+packaging
+web/dist
+web/node_modules
+*.sqlite
+*.db
+*.bak

@@ -1,0 +1,163 @@
+flake:
+{ config, lib, pkgs, ... }:
+
+let
+  cfg = config.services.files;
+  defaultPkg = flake.packages.${pkgs.stdenv.hostPlatform.system}.default;
+in
+{
+  options.services.files = {
+    enable = lib.mkEnableOption "Files 自托管文件管理器";
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = defaultPkg;
+      defaultText = lib.literalExpression "inputs.files.packages.\${pkgs.stdenv.hostPlatform.system}.default";
+      description = "Files 可执行软件包。";
+    };
+
+    user = lib.mkOption {
+      type = lib.types.str;
+      default = "files";
+      description = "运行 Files 服务的系统用户。";
+    };
+
+    group = lib.mkOption {
+      type = lib.types.str;
+      default = "files";
+      description = "运行 Files 服务的系统用户组。";
+    };
+
+    host = lib.mkOption {
+      type = lib.types.str;
+      default = "127.0.0.1";
+      description = "监听地址，默认仅绑定本机回环。";
+    };
+
+    port = lib.mkOption {
+      type = lib.types.port;
+      default = 8317;
+      description = "HTTP 监听端口。";
+    };
+
+    dataDir = lib.mkOption {
+      type = lib.types.path;
+      default = "/var/lib/files/data";
+      description = "业务文件根目录（FILES_ROOT）。";
+    };
+
+    stateDir = lib.mkOption {
+      type = lib.types.path;
+      default = "/var/lib/files/db";
+      description = "数据库与运行状态目录，必须位于 dataDir 之外。";
+    };
+
+    databaseDriver = lib.mkOption {
+      type = lib.types.enum [ "sqlite" "postgresql" ];
+      default = "sqlite";
+      description = "数据库类型。";
+    };
+
+    databaseUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "${cfg.stateDir}/files.sqlite";
+      defaultText = lib.literalExpression ''"${"\${config.services.files.stateDir}"}/files.sqlite"'';
+      description = "SQLite 绝对路径或 PostgreSQL 连接 URL（含密码的 URL 建议通过 environmentFile 传入）。";
+    };
+
+    publicUrl = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "https://files.example.com";
+      description = "对外访问地址（FILES_PUBLIC_URL），用于通行密钥、OIDC 与分享链接。";
+    };
+
+    environmentFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      example = "/run/secrets/files.env";
+      description = "存放敏感配置（如 FILES_ADMIN、FILES_PASSWORD、FILES_MASTER_KEY、DATABASE_URL）的环境文件。";
+    };
+
+    extraPackages = lib.mkOption {
+      type = lib.types.listOf lib.types.package;
+      default = with pkgs; [ ffmpeg poppler-utils rclone ];
+      defaultText = lib.literalExpression "with pkgs; [ ffmpeg poppler-utils rclone ]";
+      description = "附加到服务 PATH 中的辅助工具（媒体预览、PDF 正文检索、远程共享）。";
+    };
+
+    openFirewall = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "是否在防火墙放行监听端口。";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = !(lib.hasPrefix "${toString cfg.dataDir}/" "${toString cfg.stateDir}/");
+        message = "services.files.stateDir 不能位于 services.files.dataDir 之内。";
+      }
+    ];
+
+    users.users = lib.mkIf (cfg.user == "files") {
+      files = {
+        isSystemUser = true;
+        group = cfg.group;
+        home = "/var/lib/files";
+        description = "Files self-hosted file manager";
+      };
+    };
+
+    users.groups = lib.mkIf (cfg.group == "files") {
+      files = { };
+    };
+
+    systemd.tmpfiles.rules = [
+      "d ${toString cfg.dataDir} 0700 ${cfg.user} ${cfg.group} -"
+      "d ${toString cfg.stateDir} 0700 ${cfg.user} ${cfg.group} -"
+    ];
+
+    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [ cfg.port ];
+
+    systemd.services.files = {
+      description = "Files self-hosted file manager";
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+      wantedBy = [ "multi-user.target" ];
+
+      path = cfg.extraPackages;
+
+      environment = {
+        FILES_HOST = cfg.host;
+        FILES_PORT = toString cfg.port;
+        FILES_ROOT = toString cfg.dataDir;
+        DATABASE_DRIVER = cfg.databaseDriver;
+        DATABASE_URL = cfg.databaseUrl;
+      } // lib.optionalAttrs (cfg.publicUrl != null) {
+        FILES_PUBLIC_URL = cfg.publicUrl;
+      };
+
+      serviceConfig = {
+        Type = "simple";
+        User = cfg.user;
+        Group = cfg.group;
+        ExecStart = "${lib.getExe cfg.package}";
+        WorkingDirectory = toString cfg.stateDir;
+        Restart = "on-failure";
+        RestartSec = "5s";
+        EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
+
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        ReadWritePaths = [ (toString cfg.dataDir) (toString cfg.stateDir) ];
+      };
+    };
+  };
+}

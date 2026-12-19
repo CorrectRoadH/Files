@@ -1,71 +1,187 @@
 # Files
 
-A self-hosted file manager for Linux. The Go executable serves its SolidJS interface directly.
-It uses SQLite or PostgreSQL for accounts, sessions and plugin settings. Files stay on disk.
-The interface is in Chinese.
+面向 Linux 的自托管文件管理器。你的文件原样留在自己的磁盘上，打开浏览器即可管理、预览、搜索、编辑与分享。单程序开箱即用，全中文界面。
 
-## Features
+## 功能一览
 
-- Browse local directories, filter by name and preview text and raster images.
-- Upload, download, create folders, rename, move and copy files. Name conflicts never overwrite.
-- Send files or directories to the trash and restore them at the original location.
-- Save a read-only SMB profile and copy individual remote files into a local folder.
-- Check the [official Files catalog](plugins/) for bundled provider updates.
+- **日常文件管理与回收站**：浏览、筛选、上传、下载、新建文件夹、重命名、移动和复制；同名冲突永不静默覆盖；删除默认移入可按原路径恢复的回收站。
+- **画廊与在线预览**：支持图片缩放与手势画廊、PDF 预览、音视频流式播放（多音轨与内外挂字幕）及常见文本查看。
+- **搜索与压缩包**：按文件名、通配符或正文（文本、Office 文档与 PDF）快速检索；查看文件夹大小与磁盘剩余空间；在线预览、打包 ZIP 与安全解压（ZIP / TAR / TAR.GZ）。
+- **在线编辑与历史版本**：直接在浏览器编辑 UTF-8 文本并保留最近 30 个历史版本，可随时对比与回退。
+- **安全分享**：创建公开链接或指定站内用户分享，独立控制密码、有效期、下载与上传权限，随时撤销。
+- **多用户与安全登录**：按用户与用户组分目录控制读取、下载、写入与删除权限；支持双重验证（TOTP 与一次性恢复码）、通行密钥（Passkey）、单点登录（OIDC）、可撤销 API 令牌与活动审计。
+- **按需扩展**：内置插件目录，可按需安装扩展应用，接入 SMB / S3 / WebDAV 等远程位置或更多文件工具。
 
-Reads, copies and uploads are limited to 32 MiB per file. Inline previews are limited to
-4 MiB. Directories support up to 10,000 entries. Use a Linux filesystem with hard links and
-renameat2 support. The reserved .files-trash directory stays inside the root. Trash has no
-automatic purge. Back it up with the files. This release is designed for one local administrator.
+---
 
-## Quick start
+## 安装方式
 
-Build with Go 1.27.4, a C compiler, Node 26, npm and Make. The browser assets are compiled
-once. Running Files only needs the binary and, for remote SMB shares, rclone.
+三种方式默认均使用内置 SQLite，文件目录与数据库目录相互隔离，默认仅绑定本机 `127.0.0.1:8317`。
 
-```bash
-make build
-export FILES_ROOT="$HOME/.local/share/files/data"
-install -d -m 700 "$FILES_ROOT"
-export DATABASE_URL="$HOME/.local/share/files/files.sqlite"
-export FILES_ADMIN=admin
-read -rs -p 'Initial password (12–72 bytes) ' FILES_PASSWORD
-export FILES_PASSWORD
-./bin/files
-unset FILES_PASSWORD
+### 方式一：Docker Compose（推荐）
+
+适合大多数 Linux 服务器或 NAS。镜像已内置 `ffmpeg`、`poppler-utils` 与 `rclone`，媒体预览、PDF 正文检索和远程共享开箱即用。
+
+1. 创建部署目录并下载配置：
+
+```sh
+mkdir -p files/data && cd files
+curl -fsSLO https://raw.githubusercontent.com/CorrectRoadH/Files/main/deploy/compose.yaml
 ```
 
-Open http://127.0.0.1:8317. The first start creates an administrator if the database is empty.
-Omit FILES_ADMIN and FILES_PASSWORD on later starts. The administrator has full access to
-the selected directory. Use a dedicated root with no sensitive mounts, device files or external
-hard links. Keep your database and backups outside the root. Only bind to loopback.
-Change the port with FILES_PORT. Configure RCLONE_BIN if rclone is outside PATH.
+2. 创建 `.env` 设置首个管理员账号（密码长度 12–72 字节）：
 
-## Storage
-
-Set DATABASE_DRIVER to sqlite (default) with an absolute file path in DATABASE_URL, or
-postgresql with a PostgreSQL connection URL. Use a dedicated database with schema creation
-privileges. Keep the connection URL out of version control.
-
-To migrate an existing Files SQLite database to PostgreSQL, stop both instances. Configure
-the PostgreSQL URL and set DATABASE_DRIVER=postgresql. Choose a new private backup path.
-
-```bash
-./bin/files migrate /absolute/files.sqlite /absolute/backup.sqlite
+```sh
+cat > .env <<'EOF'
+FILES_ADMIN=admin
+FILES_PASSWORD=请替换为至少12位的强密码
+EOF
+chmod 600 .env
 ```
 
-The command makes a SQLite snapshot, copies accounts and plugin settings to empty tables
-and checks every record before committing. Sessions are excluded. Keep the original database
-for rollback. Changes after switching to PostgreSQL will only exist in PostgreSQL.
+3. 启动服务：
 
-## Development
+```sh
+docker compose up -d
+```
 
-Run `make test` to build the web assets and test Go. Set FILES_TEST_PG to a disposable
-PostgreSQL URL to include migration tests. See [design](docs/design.md) for the storage
-and extension contracts. The SMB integration test expects a private loopback Samba fixture
-on port 21445, share Books, with a single file under 中文 containing `Hello from Samba`
-and a newline. Set FILES_TEST_SMB=1, FILES_TEST_SMB_USER, FILES_TEST_SMB_PASSWORD
-and RCLONE_BIN for that fixture.
+打开 <http://127.0.0.1:8317> 登录。首次登录成功后，从 `.env` 中删除 `FILES_PASSWORD` 行并执行 `docker compose up -d` 即可。
 
-## License
+> **升级**：`docker compose pull && docker compose up -d`
 
-GPL-3.0. See [LICENSE](LICENSE).
+---
+
+### 方式二：Debian / Ubuntu（`.deb` 安装包）
+
+适合希望直接在宿主机上运行或由 `systemd` 托管的用户，无需 Docker。
+
+1. 从 [Releases](https://github.com/CorrectRoadH/Files/releases) 下载对应架构（`amd64` 或 `arm64`）的 `.deb` 与 `SHA256SUMS` 并校验安装：
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+sudo apt update
+sudo apt install ./files_*_"$(dpkg --print-architecture)".deb
+```
+
+如需媒体缩略图/字幕、PDF 首页预览与正文搜索、SMB 或 VeraCrypt 扩展支持，建议一并安装推荐组件：
+
+```sh
+sudo apt install ffmpeg poppler-utils rclone cryptsetup
+```
+
+2. **以当前用户直接启动**（默认使用 `~/Files` 与 `~/.local/state/files/files.sqlite`）：
+
+```sh
+FILES_ADMIN=admin FILES_PASSWORD="请替换为至少12位的强密码" files
+```
+
+3. **或以 `systemd` 系统服务运行**（自动创建 `files` 用户、`/var/lib/files/data` 与 `/var/lib/files/db`）：
+
+```sh
+sudo nano /etc/files/files.env   # 取消注释并填写 FILES_ADMIN 与 FILES_PASSWORD
+sudo systemctl enable --now files
+sudo systemctl status files
+```
+
+打开 <http://127.0.0.1:8317> 完成首次登录，随后可从配置文件移除 `FILES_PASSWORD` 并执行 `sudo systemctl restart files`。
+
+> **升级**：下载新版 `.deb` 后直接 `sudo apt install ./files_*_*.deb`，已有配置与数据会自动保留并重启服务。
+
+---
+
+### 方式三：NixOS（Flake / 预编译包）
+
+支持直接运行官方预编译 Release 包（免去本机编译）或通过 `services.files` 模块接入 NixOS 配置，默认已附带 `ffmpeg`、`poppler-utils` 与 `rclone`。
+
+- **临时体验 / 直接运行**：
+
+```sh
+nix run 'https://github.com/CorrectRoadH/Files/releases/latest/download/files-nix.tar.gz'
+```
+
+- **NixOS 系统服务**：在系统 `flake.nix` 中引入 Release 包（如需锁定版本，将 `latest/download` 替换为具体 tag）或本仓库：
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    files.url = "https://github.com/CorrectRoadH/Files/releases/latest/download/files-nix.tar.gz";
+  };
+
+  outputs = { nixpkgs, files, ... }: {
+    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        files.nixosModules.default
+        ./configuration.nix
+      ];
+    };
+  };
+}
+```
+
+在 `configuration.nix` 中声明服务（初始密码与密钥请放在 `environmentFile`，不要写入 Nix 配置）：
+
+```nix
+{
+  services.files = {
+    enable = true;
+    port = 8317;
+    dataDir = "/var/lib/files/data";
+    stateDir = "/var/lib/files/db";
+    publicUrl = "https://files.example.com"; # 仅本机使用时可省略
+    environmentFile = "/run/secrets/files.env"; # 含 FILES_ADMIN / FILES_PASSWORD / FILES_MASTER_KEY 等
+  };
+}
+```
+
+执行 `sudo nixos-rebuild switch` 生效；首次登录完成后可从 `environmentFile` 中移除 `FILES_PASSWORD`。
+
+---
+
+## 常用配置
+
+### 公网或局域网访问
+
+Files 默认只监听本机回环地址，不直接裸露到公网。
+
+- **域名公网访问（推荐）**：在前面放置 Nginx、Caddy 等 HTTPS 反向代理转发到 `127.0.0.1:8317`，并设置环境变量 `FILES_PUBLIC_URL=https://files.example.com`（通行密钥、OIDC 登录和外部分享链接都会使用该地址）。
+- **局域网访问**：可按需设置 `FILES_PUBLIC_URL=http://<机器IP>:8317`；Docker 方式可在 `.env` 中加 `FILES_BIND=0.0.0.0`，宿主机安装可设置 `FILES_HOST=0.0.0.0` 并放行对应防火墙端口。
+
+### 开启双重验证（TOTP）
+
+生成一条 32 字节 Base64 密钥并写入 `FILES_MASTER_KEY`：
+
+```sh
+openssl rand -base64 32
+```
+
+该密钥只存在于环境变量中、不会写入数据库，请妥善备份，丢失将导致已绑定的验证器无法解密。
+
+### 切换到 PostgreSQL
+
+默认使用 SQLite，用户或数据量增大后可随时离线迁移到 PostgreSQL：
+
+1. 停止当前 Files 实例，准备一个全新的空 PostgreSQL 数据库。
+2. 执行离线迁移（会自动先做 SQLite 快照并逐条校验账号与设置，登录会话不迁移）：
+
+```sh
+DATABASE_DRIVER=postgresql \
+DATABASE_URL="postgres://user:pass@host:5432/files?sslmode=require" \
+  files migrate /var/lib/files/db/files.sqlite /var/lib/files/db/backup.sqlite
+```
+
+3. 将服务配置改为 `DATABASE_DRIVER=postgresql` 与新的 `DATABASE_URL` 后重启，并保留旧 SQLite 文件用于回退。
+
+### 备份与使用须知
+
+- **目录与数据分离**：文件目录（`FILES_ROOT`）请使用独立目录，不要把数据库文件、备份文件或敏感系统挂载点放进其中。
+- **回收站无自动清理**：`.files-trash` 位于文件根目录顶层，备份业务文件时请一并保留。
+- **文件系统要求**：需要支持硬链接与 `renameat2` 的常规 Linux 文件系统（如 ext4、XFS、btrfs、ZFS）。
+
+---
+
+## 进阶与开源许可
+
+- 架构说明、接口契约与开发测试方式见 [docs/design.md](docs/design.md)、[docs/extension-runtime.md](docs/extension-runtime.md) 与 [plugins/](plugins/)；从源码自行构建可执行 `make build` / `make test`。
+- 本项目基于 [GPL-3.0](LICENSE) 协议开源。

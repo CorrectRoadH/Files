@@ -1,0 +1,37 @@
+# Files Docker Compose 配置
+# 1. 创建目录与环境变量文件后运行：docker compose up -d
+# 2. 默认仅在本机 127.0.0.1:8317 暴露端口，公网访问请置于 HTTPS 反向代理后并设置 FILES_PUBLIC_URL。
+
+services:
+  files:
+    image: ${FILES_IMAGE:-ghcr.io/correctroadh/files:latest}
+    # 本地源码构建时可取消下面一行注释：
+    # build: ..
+    restart: unless-stopped
+    ports:
+      - "${FILES_BIND:-127.0.0.1}:${FILES_PORT:-8317}:8317"
+    environment:
+      FILES_HOST: 0.0.0.0
+      FILES_PORT: 8317
+      FILES_ROOT: /data
+      DATABASE_DRIVER: ${DATABASE_DRIVER:-sqlite}
+      DATABASE_URL: ${DATABASE_URL:-/var/lib/files/files.sqlite}
+      # 首次启动用于初始化管理员账号，完成后可移除 FILES_ADMIN 与 FILES_PASSWORD
+      FILES_ADMIN: ${FILES_ADMIN:-}
+      FILES_PASSWORD: ${FILES_PASSWORD:-}
+      # 局域网或公网通过域名访问时配置，例如 https://files.example.com
+      FILES_PUBLIC_URL: ${FILES_PUBLIC_URL:-}
+      # 开启 TOTP 双重验证等加密功能时配置（openssl rand -base64 32）
+      FILES_MASTER_KEY: ${FILES_MASTER_KEY:-}
+    volumes:
+      # 业务文件根目录（保留目录 .files-trash 位于其中，请一并备份）
+      - ${FILES_DATA_DIR:-./data}:/data
+      # 数据库与运行状态目录（必须与 /data 分离）
+      - files_state:/var/lib/files
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  files_state:

@@ -1,0 +1,54 @@
+name: files
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: web
+priority: optional
+maintainer: CorrectRoadH <29306285+CorrectRoadH@users.noreply.github.com>
+description: |
+  Files - Self-hosted file manager for Linux.
+  A single binary serving a Chinese web interface with local files kept on disk,
+  recoverable trash, media preview, document editing, sharing and extensions.
+homepage: https://github.com/CorrectRoadH/Files
+license: GPL-3.0-only
+
+depends:
+  - ca-certificates
+recommends:
+  - ffmpeg
+  - poppler-utils
+  - rclone
+  - cryptsetup
+  - 7zip | p7zip-full
+
+contents:
+  - src: ./bin/files
+    dst: /usr/lib/files/files
+    file_info:
+      mode: 0755
+
+  - src: ./packaging/launcher
+    dst: /usr/bin/files
+    file_info:
+      mode: 0755
+
+  - src: ./packaging/files.service
+    dst: /lib/systemd/system/files.service
+    file_info:
+      mode: 0644
+
+  - src: ./packaging/files.env.example
+    dst: /etc/files/files.env
+    type: config|noreplace
+    file_info:
+      mode: 0640
+
+  - src: ./LICENSE
+    dst: /usr/share/doc/files/copyright
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: ./packaging/postinstall.sh
+  preremove: ./packaging/preremove.sh
+  postremove: ./packaging/postremove.sh
