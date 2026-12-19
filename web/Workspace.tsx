@@ -1,600 +1,1429 @@
-import { createSignal, createMemo, For, Show, onCleanup, onMount } from 'solid-js';
 import {
-  Trash2,
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  onCleanup,
+  onMount,
+  Show,
+  Switch,
+  type JSX,
+} from 'solid-js';
+import {
+  Archive,
   ArrowDownToLine,
-  ArrowLeft,
-  ChevronRight,
+  ArrowUpFromLine,
+  Check,
+  ChevronsUpDown,
   CircleCheck,
+  ClipboardPaste,
   Cloud,
   Copy,
-  File,
+  FilePlus2,
   Folder,
+  FolderPlus,
   HardDrive,
+  History,
+  Info,
+  Link2,
+  ListChecks,
   LogOut,
+  Menu,
+  Move,
+  Pencil,
   Plug,
+  Plus,
+  Puzzle,
   RefreshCw,
+  Scissors,
   Search,
-  Settings,
+  Settings2,
+  Share2,
+  Star,
+  Trash2,
+  Upload,
+  UserRound,
   X,
 } from 'lucide-solid';
-import { json, request, type Session, type Entry, type Profile } from './api';
-
+import {
+  json,
+  mediaURL,
+  message,
+  request,
+  saveAs,
+  size,
+  type App,
+  type Connection,
+  type Entry,
+  type Job,
+  type Provider,
+  type Right,
+  type Session,
+} from './api';
+import { Modal } from './ui';
 import Catalog from './Catalog';
-import { ItemActions, LocalActions, Trash } from './LocalActions';
-const defaults = (): Profile => ({ host: '', port: 445, user: '', domain: '', share: '' });
-const size = (n: number) =>
-  n < 1024
-    ? n + ' B'
-    : n < 1048576
-      ? (n / 1024).toFixed(1) + ' KB'
-      : (n / 1048576).toFixed(1) + ' MB';
-const limit = 32 * 1024 * 1024;
-const imageType = (name: string) =>
-  (
-    ({
-      jpg: 'image/jpeg',
-      jpeg: 'image/jpeg',
-      png: 'image/png',
-      gif: 'image/gif',
-      webp: 'image/webp',
-    }) as Record<string, string>
-  )[name.split('.').pop()!.toLowerCase()];
-const previewable = (e: Entry) =>
-  e.size <= 4 * 1024 * 1024 &&
-  (imageType(e.name) || /\.(txt|md|csv|json|log|ini|ts|js|css|xml|html|go|py)$/i.test(e.name));
+import PluginSettings, { type Remote } from './PluginSettings';
+import { contributions } from './Contributions';
+import { Browser, EntryIcon } from './Browser';
+import {
+  defaults,
+  Destination,
+  NameInput,
+  PreferencesPanel,
+  Tasks,
+  type Preferences,
+} from './Panels';
+import Accounts from './identity/Accounts';
+import { Shares, CreateShare } from './sharing/Shares';
+import Viewer, { supportsMedia } from './media/Viewer';
+import Editor, { isText } from './documents/Editor';
+import { SearchPanel, ArchivePanel, InfoPanel } from './library/Library';
+import TrashPanel from './trash/TrashPanel';
+import Uploader, { droppedFiles, type Upload as UploadFile } from './uploads/Uploader';
+
+type Page =
+  | 'local'
+  | 'remote'
+  | 'plugins'
+  | 'settings'
+  | 'page'
+  | 'trash'
+  | 'account'
+  | 'preferences'
+  | 'shares'
+  | 'jobs';
+type Dialog =
+  | 'upload'
+  | 'search'
+  | 'new'
+  | 'mkdir'
+  | 'rename'
+  | 'move'
+  | 'import'
+  | 'trash'
+  | 'info'
+  | 'share'
+  | 'editor'
+  | 'history'
+  | 'archive'
+  | 'media'
+  | 'preview';
+type Focus = { kind: Dialog; items: Entry[]; uploads?: UploadFile[]; destination?: string[] };
+type MenuState = { items: Entry[]; x: number; y: number };
+type Clipboard = { directory: string[]; items: Entry[]; move: boolean };
+type Preview = { text?: string; url?: string };
+const same = (a: string[], b: string[]) => a.length === b.length && a.every((s, i) => b[i] === s);
+const translated: Record<Page, string> = {
+  local: '本地文件',
+  remote: '远程文件',
+  plugins: '插件',
+  settings: '插件设置',
+  page: '插件页面',
+  trash: '回收站',
+  account: '账号与安全',
+  preferences: '偏好设置',
+  shares: '分享',
+  jobs: '后台任务',
+};
+const scoped = (path: string[]) => path.map(encodeURIComponent).join('/');
+const can = (entry: Entry, right: Right) => !!entry.rights?.includes(right);
+
 export default function Workspace(props: {
   session: Session;
   update: (s: Session) => void;
   logout: () => void;
 }) {
-  const [view, setView] = createSignal('local');
-  const smb = () => props.session.providers.find((p) => p.id === 'smb')!;
-  const [profile, setProfile] = createSignal(smb().profile || defaults());
-  const [password, setPassword] = createSignal('');
+  const [view, setView] = createSignal<Page>('local');
   const [path, setPath] = createSignal<string[]>([]);
   const [entries, setEntries] = createSignal<Entry[]>([]);
-  const [query, setQuery] = createSignal('');
   const [busy, setBusy] = createSignal(false);
+  const [prefs, setPrefs] = createSignal<Preferences>(defaults);
+  const [filter, setFilter] = createSignal('');
+  const [selected, setSelected] = createSignal<Entry[]>([]);
+  const [menu, setMenu] = createSignal<MenuState>();
+  const [focus, setFocus] = createSignal<Focus>();
+  const [clipboard, setClipboard] = createSignal<Clipboard>();
+  const [preview, setPreview] = createSignal<Preview>();
+  const [remote, setRemote] = createSignal<Remote>();
+  const [plugin, setPlugin] = createSignal('');
+  const [initial, setInitial] = createSignal('');
+  const [sidebar, setSidebar] = createSignal(false);
+  const [add, setAdd] = createSignal(false);
   const [error, setError] = createSignal('');
   const [notice, setNotice] = createSignal('');
-  const [preview, setPreview] = createSignal<{ name: string; url?: string; text?: string }>();
-  const [operation, setOperation] = createSignal<'copy' | 'move'>('copy');
-  const [copy, setCopy] = createSignal<Entry>();
-  const [destination, setDestination] = createSignal<string[]>([]);
-  const [folders, setFolders] = createSignal<Entry[]>([]);
-  const [connected, setConnected] = createSignal(false);
-
+  const [jobs, setJobs] = createSignal<Job[]>([]);
+  const local = () => view() === 'local';
+  const files = () => local() || view() === 'remote';
+  const rootLabel = () => remote()?.location.label || '本地文件';
+  const activeApp = () => props.session.apps.find((a) => a.id === plugin() && a.enabled);
+  const currentProvider = () => props.session.providers.find((p) => p.id === plugin() && p.enabled);
+  const enabled = () => props.session.providers.filter((p) => p.manifest && p.enabled);
   const title = () =>
-    view() === 'trash'
-      ? '回收站'
-      : view() === 'plugins'
-        ? '插件管理'
-        : view() === 'settings'
-          ? 'SMB 设置'
-          : view() === 'local'
-            ? '本地文件'
-            : profile().share;
-  const visible = createMemo(() =>
-    entries()
-      .filter((e) => e.name.toLowerCase().includes(query().trim().toLowerCase()))
+    view() === 'settings'
+      ? (activeApp()?.name || '插件') + ' 设置'
+      : view() === 'page'
+        ? activeApp()?.page
+        : view() === 'remote'
+          ? rootLabel()
+          : translated[view()];
+  const isFavorite = (dir: string[]) => prefs().favorites.some((f) => same(f, dir));
+  const writable = () => local() && props.session.rights.includes('write');
+  const removable = () =>
+    local() && props.session.rights.includes('delete') && !props.session.restricted;
+  const pathOf = (e: Entry) => [...path(), e.name];
+  const activeJobs = () => jobs().filter((j) => ['queued', 'running'].includes(j.status));
+  const visible = createMemo(() => {
+    const q = filter().toLowerCase().trim(),
+      p = prefs();
+    return entries()
+      .filter((e) => (p.hidden || !e.name.startsWith('.')) && e.name.toLowerCase().includes(q))
       .sort(
         (a, b) =>
           Number(b.directory) - Number(a.directory) ||
-          a.name.localeCompare(b.name, 'zh', { numeric: true })
-      )
-  );
-  let timer: number | undefined;
-  let controller: AbortController | undefined;
-  const closePreview = () => {
-    if (preview()?.url) URL.revokeObjectURL(preview()!.url!);
-    setPreview(undefined);
-  };
-  const cancel = () => {
-    controller?.abort();
-    setBusy(false);
-  };
-  function clear() {
-    cancel();
-    clearTimeout(timer);
-    setPassword('');
-    setConnected(false);
-    closePreview();
-    setCopy(undefined);
-    setNotice('');
-    setError('');
-    setEntries([]);
-    setQuery('');
-    setPath([]);
+          (p.descending ? -1 : 1) *
+            (p.sort === 'size'
+              ? a.size - b.size
+              : p.sort === 'modified'
+                ? (a.modified || 0) - (b.modified || 0)
+                : a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' })),
+      );
+  });
+  let pending: AbortController | undefined;
+  const life = new AbortController();
+  let noticeTimer: number | undefined, idleTimer: number | undefined, jobTimer: number | undefined;
+  let anchor = '',
+    dragging: Clipboard | undefined;
+  function notify(text: string) {
+    clearTimeout(noticeTimer);
+    setNotice(text);
+    noticeTimer = window.setTimeout(() => setNotice(''), 4200);
   }
-  function idle() {
-    clearTimeout(timer);
-    if (password())
-      timer = window.setTimeout(() => {
-        clear();
-        setView('settings');
-        setNotice('连接已结束，请重新输入密码。');
-      }, 300000);
+  function alert(e: unknown) {
+    setError(message(e));
+  }
+  const ext = contributions(
+    () => props.session,
+    () => {
+      notify('任务已加入后台任务');
+      void loadJobs();
+    },
+    notify,
+  );
+  let saving = Promise.resolve();
+  function save(changes: Partial<Preferences>) {
+    const next = { ...prefs(), ...changes };
+    setPrefs(next);
+    saving = saving
+      .then(() => json<Preferences>('workspace/save', next, life.signal))
+      .then(() => {})
+      .catch((e) => {
+        if (!life.signal.aborted) alert(e);
+      });
+  }
+  function star(dir: string[]) {
+    const previous = prefs().favorites;
+    save({
+      favorites: isFavorite(dir) ? previous.filter((p) => !same(p, dir)) : [...previous, dir],
+    });
+  }
+  function cancel() {
+    pending?.abort();
+    setBusy(false);
   }
   async function run(fn: (signal: AbortSignal) => Promise<void>) {
     cancel();
-    const current = (controller = new AbortController());
+    pending = new AbortController();
+    const { signal } = pending;
     setBusy(true);
     setError('');
-    setNotice('');
     try {
-      await fn(current.signal);
+      await fn(signal);
     } catch (e) {
-      if (!current.signal.aborted) setError((e as Error).message);
+      if (!signal.aborted) alert(e);
     } finally {
-      if (controller === current) setBusy(false);
+      if (!signal.aborted) setBusy(false);
     }
   }
-  const connection = () => ({ profile: profile(), password: password() });
-  const body = (e: Entry) => ({
-    path: [...path(), e.name],
-    size: e.size,
-    ...(view() === 'smb' ? connection() : {}),
-  });
-  function list(next: string[], source = view()) {
-    return run(async (signal) => {
-      const result = await json<Entry[]>(
-        'providers/' + source + '/list',
-        { path: next, ...(source === 'smb' ? connection() : {}) },
-        signal
-      );
-      if (signal.aborted) return;
-      setView(source);
-      setEntries(result);
-      setPath(next);
-      setQuery('');
-      setConnected(source === 'smb');
-      idle();
-    });
+  function closeDialog() {
+    if (preview()?.url) URL.revokeObjectURL(preview()!.url!);
+    setFocus();
+    setPreview();
+    setMenu();
+    setAdd(false);
+    if (location.hash.startsWith('#/open/'))
+      history.replaceState(null, '', '#/browse/' + scoped(path()));
   }
-  function go(to: string) {
+  function dialog(kind: Dialog, items: Entry[] = []) {
+    setMenu();
+    setAdd(false);
+    setFocus({ kind, items });
+  }
+  function pick(entry: Entry, event?: MouseEvent) {
+    if (event?.shiftKey && anchor) {
+      const a = visible().findIndex((e) => e.name === anchor),
+        b = visible().indexOf(entry);
+      if (a >= 0 && b >= 0) {
+        setSelected(visible().slice(Math.min(a, b), Math.max(a, b) + 1));
+        return;
+      }
+    }
+    anchor = entry.name;
+    setSelected((rows) =>
+      rows.includes(entry) ? rows.filter((x) => x !== entry) : [...rows, entry],
+    );
+  }
+  function selectAll() {
+    setSelected(selected().length === visible().length ? [] : visible());
+  }
+  function clear() {
+    setSelected([]);
+    anchor = '';
+  }
+  function showMenu(m: MenuState) {
+    setAdd(false);
+    setMenu(m);
+  }
+  let main!: HTMLElement;
+  function clearView() {
+    if (main) main.scrollTop = 0;
+    cancel();
+    clearTimeout(idleTimer);
+    ext.clear();
+    closeDialog();
     clear();
-    setProfile(smb().profile || defaults());
-    setView(to === 'smb' ? 'settings' : to);
-    setOperation('copy');
-    if (to === 'local') void list([], 'local');
+    setFilter('');
+    setSidebar(false);
+    setError('');
+    setRemote();
+    setEntries([]);
+    setPath([]);
+    setNotice('');
   }
-  async function change(action: string) {
+  function navigate(page: Page, id = '', locationID = '') {
+    clearView();
+    setView(page);
+    setPlugin(id);
+    setInitial(locationID);
+    history.replaceState(
+      null,
+      '',
+      page === 'local' ? '#/browse/' : '#/' + page + (id ? '/' + encodeURIComponent(id) : ''),
+    );
+    if (page === 'local') void list([]);
+    if (page === 'jobs') void loadJobs();
+  }
+  function configure(id: string, connection = '') {
+    navigate('settings', id, connection);
+  }
+  function idle() {
+    clearTimeout(idleTimer);
+    if (remote() && Object.keys(remote()!.secrets).length) {
+      idleTimer = window.setTimeout(() => {
+        const r = remote();
+        if (r) {
+          configure(r.provider.id, r.location.id);
+          notify('连接闲置超过 5 分钟，临时密码已清除');
+        }
+      }, 300000);
+    }
+  }
+  function connected(next: Remote, rows: Entry[]) {
+    clearView();
+    setRemote(next);
+    setPlugin(next.provider.id);
+    setView('remote');
+    setEntries(rows);
+    history.replaceState(null, '', '#/settings/' + encodeURIComponent(next.provider.id));
+    idle();
+  }
+  async function connect(provider: Provider, loc: Connection) {
+    if (!loc.savedSecret) {
+      configure(provider.id, loc.id);
+      return;
+    }
     await run(async (signal) => {
-      const session = await json<Session>(
-        'providers/smb/' + action,
-        action === 'save'
-          ? { profile: profile() }
-          : action === 'enable'
-            ? { enabled: !smb().enabled }
-            : {},
-        signal
-      );
-      if (signal.aborted) return;
-      props.update(session);
-      setProfile(smb().profile || defaults());
-      if (action !== 'save') setPassword('');
-      setNotice(
-        action === 'save'
-          ? '已保存连接参数，密码不会保存。'
-          : action === 'forget'
-            ? '已删除连接配置。'
-            : '插件状态已更新。'
-      );
-    });
-  }
-  function read(e: Entry, download = false) {
-    return run(async (signal) => {
-      const response = await request('providers/' + view() + '/read', body(e), signal);
-      const blob = await response.blob();
-      if (signal.aborted) return;
-      if (download) {
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = e.name;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-      } else if (imageType(e.name)) {
-        setPreview({
-          name: e.name,
-          url: URL.createObjectURL(blob.slice(0, blob.size, imageType(e.name))),
-        });
-      } else {
-        const text = await blob.text();
-        if (!signal.aborted) setPreview({ name: e.name, text });
+      try {
+        const rows = await json<Entry[]>(
+          'providers/' + provider.id + '/list',
+          { id: loc.id, revision: provider.revision },
+          signal,
+        );
+        if (!signal.aborted) connected({ provider, location: loc, secrets: {} }, rows);
+      } catch (e) {
+        if (!signal.aborted) {
+          configure(provider.id, loc.id);
+          alert(e);
+        }
       }
     });
   }
-  function choose(e: Entry, next: string[]) {
-    return run(async (signal) => {
-      const result = await json<Entry[]>('providers/local/list', { path: next }, signal);
-      if (signal.aborted) return;
-      setFolders(result.filter((f) => f.directory));
-      setDestination(next);
-      setCopy(e);
-    });
+  function remoteBody(next: string[], entry?: Entry) {
+    const r = remote()!;
+    return {
+      id: r.location.id,
+      revision: r.provider.revision,
+      secrets: r.secrets,
+      path: next,
+      size: entry?.size,
+    };
   }
-  function importFile(e: Entry) {
-    return run(async (signal) => {
-      const moving = operation() === 'move';
-      await json(
-        'providers/' + view() + (moving ? '/move' : '/import'),
-        { ...body(e), destination: moving ? [...destination(), e.name] : destination() },
-        signal
-      );
-      if (signal.aborted) return;
-      setCopy(undefined);
-      if (view() === 'local') await list(path());
-      setNotice(
-        (moving ? '已移动' : '已复制') + '到本地文件 / ' + [...destination(), e.name].join(' / ')
-      );
-    });
-  }
-  const pagehide = () => {
+  function applyRows(dir: string[], rows: Entry[]) {
+    if (!same(dir, path())) main.scrollTop = 0;
+    setEntries(rows);
+    setPath(dir);
+    setFilter('');
     clear();
-    setView('plugins');
-  };
-  onMount(() => {
-    window.addEventListener('pagehide', pagehide);
+    setMenu();
+    setAdd(false);
+    setSidebar(false);
+    if (local()) history.replaceState(null, '', '#/browse/' + scoped(dir));
+  }
+  async function list(next: string[], forceLocal = false, openName = '') {
+    if (forceLocal && !local()) {
+      clearView();
+      setView('local');
+    }
+    await run(async (signal) => {
+      const rows = await json<Entry[]>(
+        local() ? 'providers/local/list' : 'providers/' + remote()!.provider.id + '/list',
+        local() ? { path: next } : remoteBody(next),
+        signal,
+      );
+      if (signal.aborted) return;
+      applyRows(next, rows);
+      if (openName) {
+        const entry = rows.find((e) => e.name === openName);
+        if (entry) void openEntry(entry, true);
+        else setError('文件不存在或已移动');
+      }
+    });
+  }
+  function reload() {
+    if (files()) void list(path());
+  }
+  function selectLocal(dir: string[]) {
+    if (!local()) clearView();
+    setView('local');
+    void list(dir);
+  }
+  function showPath(parts: string[], directory: boolean) {
+    closeDialog();
+    if (directory) selectLocal(parts);
+    else void list(parts.slice(0, -1), true, parts.at(-1));
+  }
+  function download(entry: Entry) {
+    if (local()) {
+      const a = document.createElement('a');
+      a.href = mediaURL('download', pathOf(entry));
+      a.download = entry.name;
+      a.click();
+      return;
+    }
+    void readRemote(entry, true);
+  }
+  async function readRemote(entry: Entry, downloadIt = false) {
+    const r = remote();
+    if (!r) return;
+    if (entry.size > 32 * 1024 * 1024) {
+      setError('远程文件读取上限为 32 MiB');
+      return;
+    }
+    await run(async (signal) => {
+      const response = await request(
+        'providers/' + r.provider.id + '/read',
+        remoteBody(pathOf(entry), entry),
+        signal,
+      );
+      const blob = await response.blob();
+      if (signal.aborted) return;
+      if (downloadIt) {
+        saveAs(blob, entry.name);
+        return;
+      }
+      const type = entry.name.split('.').at(-1)?.toLowerCase() || '';
+      if (['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp'].includes(type)) {
+        setPreview({
+          url: URL.createObjectURL(
+            blob.slice(0, blob.size, 'image/' + (type === 'jpg' ? 'jpeg' : type)),
+          ),
+        });
+      } else if (isText(entry.name) && entry.size <= 4 * 1024 * 1024) {
+        const text = await blob.text();
+        if (signal.aborted) return;
+        setPreview({ text });
+      } else setPreview({ text: '此格式暂不支持远程预览，可下载或复制到本地打开。' });
+      dialog('preview', [entry]);
+    });
+  }
+  async function openEntry(entry: Entry, forceHere = false) {
+    setMenu();
+    if (entry.directory) {
+      await list(pathOf(entry));
+      return;
+    }
+    if (!local()) {
+      await readRemote(entry);
+      return;
+    }
+    if (!can(entry, 'download')) {
+      dialog('info', [entry]);
+      return;
+    }
+    const url = '#/open/' + scoped(pathOf(entry));
+    if (prefs().newTab && !forceHere) {
+      window.open(url, '_blank', 'noopener');
+      return;
+    }
+    await run(async (signal) => {
+      if ((await ext.open(entry, path(), signal)) || signal.aborted) return;
+      history.replaceState(null, '', url);
+      const name = entry.name;
+      if (supportsMedia(name)) dialog('media', [entry]);
+      else if (/\.(zip|tar|tar\.gz|tgz|7z|rar)$/i.test(name)) dialog('archive', [entry]);
+      else if (isText(name) && entry.size <= 4 * 1024 * 1024) dialog('editor', [entry]);
+      else dialog('info', [entry]);
+    });
+  }
+  function zip(items: Entry[]) {
+    setMenu();
+    void run(async (signal) => {
+      const blob = await (
+        await request('library/zip', { paths: items.map(pathOf) }, signal)
+      ).blob();
+      if (!signal.aborted) saveAs(blob, 'Files.zip');
+    });
+  }
+  async function transfer(clip: Clipboard, dest: string[]) {
+    const { directory, items, move } = clip;
+    if (!local()) {
+      const r = remote()!;
+      for (const item of items) {
+        await json(
+          'providers/' + r.provider.id + '/import',
+          { ...remoteBody([...directory, item.name], item), destination: dest },
+          life.signal,
+        );
+      }
+      notify('已复制到本地文件 / ' + dest.join(' / '));
+      return;
+    }
+    const operation = move ? 'move' : 'import';
+    await json(
+      'jobs/submit',
+      { operation, paths: items.map((i) => [...directory, i.name]), destination: dest },
+      life.signal,
+    );
+    if (clip === clipboard() && move) setClipboard();
+    notify('已加入后台任务');
+    void loadJobs();
+  }
+  function drag(ev: DragEvent, item: Entry) {
+    if (!local() || !ev.dataTransfer) return;
+    dragging = {
+      directory: path(),
+      items: selected().includes(item) ? selected() : [item],
+      move: true,
+    };
+    ev.dataTransfer.effectAllowed = 'copyMove';
+    ev.dataTransfer.setData('application/x-files', 'items');
+  }
+  async function drop(ev: DragEvent, dest: string[]) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (!local() || !ev.dataTransfer || !writable()) return;
+    if (dragging && ev.dataTransfer.types.includes('application/x-files')) {
+      const clip = dragging;
+      dragging = undefined;
+      try {
+        await transfer({ ...clip, move: !ev.altKey }, dest);
+      } catch (e) {
+        alert(e);
+      }
+    } else {
+      const data = ev.dataTransfer;
+      await run(async (signal) => {
+        const uploads = await droppedFiles(data, signal);
+        if (signal.aborted) return;
+        if (!uploads.length) {
+          notify('没有可上传的文件，空文件夹会被忽略');
+          return;
+        }
+        setMenu();
+        setAdd(false);
+        setFocus({ kind: 'upload', items: [], uploads, destination: dest });
+      });
+    }
+  }
+
+  let loadingJobs = false,
+    refreshJobsAgain = false;
+  async function loadJobs() {
+    if (loadingJobs) {
+      refreshJobsAgain = true;
+      return;
+    }
+    loadingJobs = true;
+    clearTimeout(jobTimer);
+    try {
+      const next = await json<Job[]>('jobs/list', {}, life.signal);
+      if (life.signal.aborted) return;
+      const completed = next.filter(
+        (j) =>
+          !['running', 'queued'].includes(j.status) &&
+          !jobs().some((old) => old.id === j.id && old.status === j.status),
+      );
+      if (completed.length && jobsInitialized) {
+        const failed = completed.find((j) => j.status === 'failed');
+        if (failed) setError(failed.label + ' · ' + failed.message);
+        else notify(completed[0].label + ' · ' + completed[0].message);
+        if (local() && !focus() && completed.some((j) => !j.plugin)) reload();
+      }
+      jobsInitialized = true;
+      setJobs(next);
+    } catch (e) {
+      if (view() === 'jobs' && !life.signal.aborted) alert(e);
+    } finally {
+      loadingJobs = false;
+      if (!life.signal.aborted && (refreshJobsAgain || activeJobs().length || view() === 'jobs')) {
+        jobTimer = window.setTimeout(
+          () => void loadJobs(),
+          refreshJobsAgain ? 20 : activeJobs().length ? 850 : 5000,
+        );
+      }
+      refreshJobsAgain = false;
+    }
+  }
+  let jobsInitialized = false;
+  async function logout() {
+    try {
+      await json('logout');
+      clearView();
+      props.logout();
+    } catch (e) {
+      alert(e);
+    }
+  }
+  function shortcut(e: KeyboardEvent) {
+    idle();
+    if (e.key === 'Escape') {
+      if (document.querySelector('dialog[open]') || e.defaultPrevented) return;
+      if (menu()) setMenu();
+      else if (focus()) closeDialog();
+      else if (add()) setAdd(false);
+      else if (sidebar()) setSidebar(false);
+      else if (busy()) cancel();
+      else clear();
+      return;
+    }
+    if (
+      !files() ||
+      focus() ||
+      menu() ||
+      e.isComposing ||
+      (e.target instanceof Element &&
+        e.target.closest('input,textarea,select,[contenteditable],dialog'))
+    )
+      return;
+    const key = e.key.toLowerCase(),
+      hot = e.ctrlKey || e.metaKey,
+      items = selected();
+    if (hot && key === 'a') {
+      e.preventDefault();
+      selectAll();
+      return;
+    }
+    if (!local()) return;
+    if (hot && key === 'k') {
+      e.preventDefault();
+      dialog('search');
+      return;
+    }
+    if (hot && (key === 'c' || key === 'x') && items.length) {
+      e.preventDefault();
+      copyItems(items, key === 'x');
+      return;
+    }
+    if (hot && key === 'v' && clipboard() && writable()) {
+      e.preventDefault();
+      void transfer(clipboard()!, path()).catch(alert);
+      return;
+    }
+    if (key === 'f2' && items.length === 1 && can(items[0], 'delete') && can(items[0], 'write'))
+      dialog('rename', items);
+    if (key === 'delete' && items.length && removable()) dialog('trash', items);
+    if (key === 'enter' && items.length === 1 && !(e.target as Element)?.closest('button'))
+      void openEntry(items[0]);
+  }
+  function copyItems(items: Entry[], move: boolean) {
+    setClipboard({ items, directory: path(), move });
+    setMenu();
+    notify((move ? '已剪切 ' : '已复制 ') + items.length + ' 项，可在目标文件夹粘贴');
+  }
+  function externalClick(e: PointerEvent) {
+    const target = e.target as Element;
+    if (!target.closest('.context-menu')) setMenu();
+    if (!target.closest('.create-menu')) setAdd(false);
+    idle();
+  }
+  async function checkSession() {
+    if (document.hidden || life.signal.aborted) return;
+    try {
+      const current = await json<Session>('session', {}, life.signal);
+      if (life.signal.aborted) return;
+      if (current.user !== props.session.user) {
+        clearView();
+        location.reload();
+        return;
+      }
+      const stamp = (s: Session) =>
+        JSON.stringify([s.providers, s.admin, s.apps, s.rights, s.restricted]);
+      if (stamp(props.session) !== stamp(current)) {
+        props.update(current);
+        navigate('local');
+        notify('权限或插件状态已变化，已刷新');
+      }
+    } catch {
+      /* Session expiry is handled by the shared client. */
+    }
+  }
+  function hide() {
+    clearView();
+    setClipboard();
+  }
+  let interval: number | undefined;
+  onMount(async () => {
+    window.addEventListener('keydown', shortcut);
+    window.addEventListener('pagehide', hide);
+    document.addEventListener('pointerdown', externalClick);
+    document.addEventListener('visibilitychange', checkSession);
+    interval = window.setInterval(checkSession, 45000);
+    try {
+      setPrefs(await json<Preferences>('workspace/preferences', {}, life.signal));
+    } catch (e) {
+      if (!life.signal.aborted) alert(e);
+    }
+    if (life.signal.aborted) return;
+    void loadJobs();
+    const [page, ...parts] = location.hash.replace(/^#\/?/, '').split('/');
+    const app = props.session.apps.find((a) => a.enabled && a.id === parts[0]);
+    if ((page === 'settings' || page === 'page') && app) {
+      navigate(page, app.id);
+      return;
+    }
+    if (
+      (page === 'plugins' && props.session.admin) ||
+      page === 'jobs' ||
+      page === 'shares' ||
+      page === 'account' ||
+      page === 'preferences' ||
+      page === 'trash'
+    ) {
+      navigate(page as Page);
+      return;
+    }
+    if (page === 'open' || page === 'browse') {
+      try {
+        const dir = parts.filter(Boolean).map(decodeURIComponent);
+        if (page === 'open' && dir.length) showPath(dir, false);
+        else void list(dir);
+        return;
+      } catch {
+        /* Unknown deep link falls back to the root. */
+      }
+    }
     void list([]);
   });
   onCleanup(() => {
-    window.removeEventListener('pagehide', pagehide);
-    clear();
+    life.abort();
+    cancel();
+    clearInterval(interval);
+    clearTimeout(noticeTimer);
+    clearTimeout(idleTimer);
+    clearTimeout(jobTimer);
+    window.removeEventListener('keydown', shortcut);
+    window.removeEventListener('pagehide', hide);
+    document.removeEventListener('pointerdown', externalClick);
+    document.removeEventListener('visibilitychange', checkSession);
+    if (preview()?.url) URL.revokeObjectURL(preview()!.url!);
   });
-  const feedback = () => (
-    <>
-      <Show when={error()}>
-        <p role="alert">{error()}</p>
-      </Show>
-      <Show when={notice()}>
-        <p class="notice">
-          <CircleCheck size={16} />
-          {notice()}
-        </p>
-      </Show>
-    </>
-  );
-  return (
-    <div
-      class="app"
-      onPointerDown={idle}
-      onKeyDown={(e) => {
-        idle();
-        if (e.key === 'Escape') {
-          cancel();
-          setCopy(undefined);
-          closePreview();
-        }
-      }}
-    >
-      <aside>
-        <h1>
-          <img width="30" height="30" src="/files.svg" alt="" />
-          Files
-        </h1>
-        <small>位置</small>
-        <For each={props.session.providers.filter((p) => p.enabled)}>
-          {(p) => (
-            <button
-              classList={{ active: view() === p.id || (p.id === 'smb' && view() === 'settings') }}
-              onClick={() => go(p.id)}
-            >
-              {p.id === 'local' ? <HardDrive /> : <Cloud />}
-              <span>
-                {p.configurable
-                  ? connected()
-                    ? profile().share
-                    : p.profile?.share || p.label
-                  : p.label}
-              </span>
-              <Show when={p.configurable && connected()}>
-                <i />
-              </Show>
-            </button>
-          )}
-        </For>
-        <button classList={{ active: view() === 'trash' }} onClick={() => go('trash')}>
-          <Trash2 />
-          回收站
-        </button>
-        <small>管理</small>
-        <button classList={{ active: view() === 'plugins' }} onClick={() => go('plugins')}>
-          <Plug />
-          插件
-        </button>
-        <Show when={smb().enabled}>
-          <button onClick={() => go('settings')}>
-            <Settings />
-            SMB 设置
-          </button>
-        </Show>
-        <footer>
-          <span>{props.session.user}</span>
-          <button
-            aria-label="退出登录"
-            onClick={() =>
-              run(async (signal) => {
-                await json('logout', {}, signal);
-                props.logout();
-              })
-            }
-          >
-            <LogOut />
-          </button>
-        </footer>
-      </aside>
-      <main aria-busy={busy()}>
-        <header>
-          <h2>{title()}</h2>
-          <Show when={view() === 'local'}>
-            <LocalActions path={path()} busy={busy()} run={run} reload={() => list(path())} />
-          </Show>
-          <Show when={busy()}>
-            <button onClick={cancel}>取消</button>
-          </Show>
-        </header>
-        <Show when={!copy()}>{feedback()}</Show>
-        <Show when={view() === 'plugins'}>
-          <Catalog
-            providers={props.session.providers}
-            busy={busy()}
-            toggle={() => change('enable')}
-            configure={() => go('settings')}
-          />
-        </Show>
-        <Show when={view() === 'trash'}>
-          <Trash />
-        </Show>
-        <Show when={view() === 'settings'}>
-          <form
-            class="panel"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void list([], 'smb');
-            }}
-          >
-            <fieldset disabled={busy()}>
-              <div class="pair">
-                <label>
-                  服务器地址
-                  <input
-                    required
-                    placeholder="nas.example.com"
-                    value={profile().host}
-                    onInput={(e) => {
-                      setPassword('');
-                      setProfile({ ...profile(), host: e.currentTarget.value.trim() });
+
+  function MenuActions(p: { items: Entry[]; compact?: boolean }) {
+    const many = () => p.items.length > 1,
+      one = () => p.items[0];
+    const any = () => p.items.length > 0;
+    const all = (right: Right) => local() && p.items.every((e) => can(e, right));
+    const downloadOK = () =>
+      local() ? all('download') : p.items.every((e) => !e.directory && e.size <= 32 * 1024 * 1024);
+    const zipped = () => p.items.some((x) => x.directory) || (many() && !prefs().separate);
+
+    return (
+      <>
+        <Show
+          when={any()}
+          fallback={
+            <>
+              <Show when={writable()}>
+                <button onClick={() => dialog('new')}>
+                  <FilePlus2 />
+                  新建文件
+                </button>
+                <button onClick={() => dialog('mkdir')}>
+                  <FolderPlus />
+                  新建文件夹
+                </button>
+                <button onClick={() => dialog('upload')}>
+                  <Upload />
+                  上传
+                </button>
+                <Show when={clipboard()}>
+                  <button
+                    onClick={() => {
+                      setMenu();
+                      void transfer(clipboard()!, path()).catch(alert);
                     }}
-                  />
-                </label>
-                <label>
-                  端口
-                  <input
-                    type="number"
-                    min="1"
-                    max="65535"
-                    required
-                    value={profile().port}
-                    onInput={(e) => {
-                      setPassword('');
-                      setProfile({ ...profile(), port: +e.currentTarget.value });
-                    }}
-                  />
-                </label>
-              </div>
-              <For each={['share', 'user', 'domain'] as const}>
-                {(key) => (
-                  <label>
-                    {{ share: '共享名称', user: '用户名', domain: '域（可选）' }[key]}
-                    <input
-                      required={key !== 'domain'}
-                      value={profile()[key]}
-                      onInput={(e) => {
-                        setPassword('');
-                        setProfile({ ...profile(), [key]: e.currentTarget.value });
-                      }}
-                    />
-                  </label>
-                )}
-              </For>
-              <label>
-                密码
-                <input
-                  type="password"
-                  required
-                  autocomplete="off"
-                  value={password()}
-                  onInput={(e) => {
-                    setPassword(e.currentTarget.value);
-                    idle();
-                  }}
-                />
-              </label>
-              <p>只保存连接参数。切换位置、离开页面或闲置 5 分钟后清空密码。</p>
-              <div class="actions">
-                <Show when={smb().profile}>
-                  <button type="button" onClick={() => change('forget')}>
-                    移除配置
+                  >
+                    <ClipboardPaste />
+                    粘贴
                   </button>
                 </Show>
-                <button type="button" onClick={() => change('save')}>
-                  保存配置
+              </Show>
+              <button
+                onClick={() => {
+                  setMenu();
+                  reload();
+                }}
+              >
+                <RefreshCw />
+                刷新
+              </button>
+              <Show when={local()}>
+                <button onClick={() => dialog('info')}>
+                  <Info />
+                  当前位置详情
                 </button>
-                <button class="primary">连接并浏览</button>
-              </div>
-            </fieldset>
-          </form>
-        </Show>
-        <Show when={view() === 'local' || view() === 'smb'}>
-          <div class="toolbar">
+                <ext.Actions
+                  slot="background"
+                  directory={path()}
+                  items={[]}
+                  done={() => setMenu()}
+                />
+              </Show>
+            </>
+          }
+        >
+          <Show when={!many() && !p.compact}>
+            <button onClick={() => void openEntry(one())}>
+              <Folder />
+              打开
+            </button>
+          </Show>
+          <Show when={downloadOK() && (!zipped() || !props.session.restricted)}>
             <button
-              disabled={busy() || !path().length}
-              title="上一级"
-              onClick={() => list(path().slice(0, -1))}
+              onClick={() => {
+                setMenu();
+                if (zipped()) zip(p.items);
+                else p.items.forEach(download);
+              }}
             >
-              <ArrowLeft />
+              <ArrowDownToLine />
+              {zipped() ? '下载 ZIP' : '下载'}
             </button>
-            <nav>
-              <For each={[title(), ...path()]}>
-                {(part, i) => (
-                  <>
-                    <Show when={i()}>
-                      <ChevronRight />
-                    </Show>
-                    <button disabled={busy()} onClick={() => list(path().slice(0, i()))}>
-                      {part}
-                    </button>
-                  </>
-                )}
-              </For>
-            </nav>
-            <div class="search">
-              <Search />
-              <input
-                placeholder="筛选文件"
-                value={query()}
-                onInput={(e) => setQuery(e.currentTarget.value)}
-              />
-            </div>
-            <button disabled={busy()} onClick={() => list(path())} title="刷新">
-              <RefreshCw />
-            </button>
-            <Show when={connected()}>
-              <button onClick={() => go('settings')}>断开</button>
-            </Show>
-          </div>
-          <div class="row heading">
-            <span>名称 · {visible().length}</span>
-            <span>大小</span>
-            <span>操作</span>
-          </div>
-          <For
-            each={visible()}
-            fallback={
-              <p class="empty">
-                {busy() ? '正在读取…' : error() ? '' : query() ? '没有匹配的文件' : '目录为空'}
-              </p>
+          </Show>
+          <Show
+            when={
+              many() &&
+              local() &&
+              downloadOK() &&
+              !props.session.restricted &&
+              !p.items.some((x) => x.directory)
             }
           >
-            {(e) => (
-              <div class="row">
-                <button
-                  class="filename"
-                  disabled={busy() || (!e.directory && !previewable(e))}
-                  onClick={() => (e.directory ? list([...path(), e.name]) : read(e))}
-                >
-                  {e.directory ? <Folder class="folder" /> : <File />}
-                  <span>{e.name}</span>
-                </button>
-                <span>{e.directory ? '—' : size(e.size)}</span>
-                <div class="actions">
-                  <Show when={!e.directory}>
-                    <Show
-                      when={e.size >= 0 && e.size <= limit}
-                      fallback={<small>超过 32 MiB</small>}
-                    >
-                      <button
-                        disabled={busy()}
-                        title="下载"
-                        aria-label={'下载 ' + e.name}
-                        onClick={() => read(e, true)}
-                      >
-                        <ArrowDownToLine />
-                      </button>
-                      <Show when={connected() && smb().importable}>
-                        <button
-                          disabled={busy()}
-                          title="复制到本地"
-                          aria-label={'复制 ' + e.name}
-                          onClick={() => choose(e, [])}
-                        >
-                          <Copy />
-                        </button>
-                      </Show>
-                    </Show>
-                  </Show>
-                  <Show when={view() === 'local'}>
-                    <ItemActions
-                      entry={e}
-                      path={path()}
-                      busy={busy()}
-                      run={run}
-                      reload={() => list(path())}
-                      choose={(mode) => {
-                        setOperation(mode);
-                        void choose(e, []);
-                      }}
-                    />
-                  </Show>
-                </div>
-              </div>
-            )}
-          </For>
+            <button
+              onClick={() => {
+                setMenu();
+                if (zipped()) p.items.forEach(download);
+                else zip(p.items);
+              }}
+            >
+              <Archive />
+              {zipped() ? '分别下载' : '下载 ZIP'}
+            </button>
+          </Show>
+          <Show when={downloadOK() && (!local() || writable())}>
+            <button onClick={() => dialog('import', p.items)}>
+              <Copy />
+              {local() ? '复制到…' : '复制到本地'}
+            </button>
+          </Show>
+          <Show when={all('delete') && writable() && downloadOK()}>
+            <button onClick={() => dialog('move', p.items)}>
+              <Move />
+              移动到…
+            </button>
+            <Show when={!many() && !p.compact}>
+              <button onClick={() => dialog('rename', p.items)}>
+                <Pencil />
+                重命名
+              </button>
+            </Show>
+          </Show>
+          <Show when={!p.compact && local() && downloadOK()}>
+            <button onClick={() => copyItems(p.items, false)}>
+              <Copy />
+              复制
+            </button>
+            <Show when={all('delete') && writable()}>
+              <button onClick={() => copyItems(p.items, true)}>
+                <Scissors />
+                剪切
+              </button>
+            </Show>
+          </Show>
+          <Show when={local() && !many()}>
+            <Show when={one().directory}>
+              <button
+                onClick={() => {
+                  star(pathOf(one()));
+                  setMenu();
+                }}
+              >
+                <Star />
+                {isFavorite(pathOf(one())) ? '取消收藏' : '收藏'}
+              </button>
+            </Show>
+            <Show when={downloadOK() && !props.session.restricted}>
+              <button onClick={() => dialog('share', p.items)}>
+                <Share2 />
+                分享
+              </button>
+            </Show>
+            <button onClick={() => dialog('info', p.items)}>
+              <Info />
+              详细信息
+            </button>
+            <Show when={!one().directory && downloadOK() && isText(one().name)}>
+              <button onClick={() => dialog('history', p.items)}>
+                <History />
+                历史版本
+              </button>
+            </Show>
+          </Show>
+          <Show when={local() && downloadOK()}>
+            <ext.Actions
+              slot={p.compact ? ['selection', 'toolbar'] : many() ? 'selection' : 'menu'}
+              items={p.items}
+              directory={path()}
+              done={() => setMenu()}
+            />
+          </Show>
+          <Show when={all('delete') && removable()}>
+            <button class="subtle-danger" onClick={() => dialog('trash', p.items)}>
+              <Trash2 />
+              移入回收站
+            </button>
+          </Show>
         </Show>
-      </main>
-      <Show when={preview()}>
-        {(item) => (
-          <div class="overlay">
-            <section role="dialog">
-              <h3>
-                {item().name}
-                <button aria-label="关闭" onClick={closePreview}>
-                  <X />
-                </button>
-              </h3>
-              <Show when={item().url} fallback={<pre>{item().text}</pre>}>
-                <img src={item().url} alt={item().name} />
+      </>
+    );
+  }
+  function ContextMenu(p: { m: MenuState }) {
+    let el!: HTMLDivElement;
+    onMount(() => {
+      const width = el.offsetWidth,
+        height = el.offsetHeight;
+      el.style.left = Math.max(8, Math.min(window.innerWidth - width - 10, p.m.x)) + 'px';
+      el.style.top = Math.max(8, Math.min(window.innerHeight - height - 10, p.m.y)) + 'px';
+      el.querySelector('button')?.focus({ preventScroll: true });
+    });
+    return (
+      <div
+        class="context-menu"
+        role="menu"
+        ref={el}
+        onContextMenu={(e) => e.preventDefault()}
+        onKeyDown={(e) => {
+          if (!['ArrowDown', 'ArrowUp'].includes(e.key)) return;
+          e.preventDefault();
+          const buttons = Array.from(
+            el.querySelectorAll('button:not(:disabled)'),
+          ) as HTMLButtonElement[];
+          const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
+          buttons[
+            (i + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
+          ]?.focus();
+        }}
+      >
+        <MenuActions items={p.m.items} />
+      </div>
+    );
+  }
+
+  function DialogContent(p: { f: Focus }) {
+    const entry = p.f.items[0];
+    const mode = p.f.kind;
+    const [problem, setProblem] = createSignal('');
+    const openPath = () => (entry ? pathOf(entry) : path());
+    const extra = (slot: 'inspector' | 'preview') => (
+      <div class="actions">
+        <Show when={entry && local() && can(entry, 'download')}>
+          <Show when={!entry?.directory}>
+            <button title="下载" onClick={() => download(entry)}>
+              <ArrowDownToLine />
+            </button>
+          </Show>
+          <ext.Actions slot={slot} items={p.f.items} directory={path()} />
+        </Show>
+      </div>
+    );
+    const common = () => ({
+      path: openPath(),
+      onClose: closeDialog,
+      onOpen: showPath,
+      onRefresh: reload,
+      writable: writable() && !props.session.restricted,
+      actions: extra('inspector'),
+    });
+    switch (mode) {
+      case 'new':
+      case 'mkdir':
+      case 'rename':
+        return (
+          <NameInput
+            title={mode === 'new' ? '新建文件' : mode === 'mkdir' ? '新建文件夹' : '重命名'}
+            initial={mode === 'rename' ? entry?.name : mode === 'new' ? '未命名.txt' : ''}
+            close={closeDialog}
+            submit={async (name) => {
+              const next = [...path(), name];
+              if (mode === 'new') await json('documents/create', { path: next, text: '' });
+              else if (mode === 'mkdir') await json('providers/local/mkdir', { path: next });
+              else await json('providers/local/move', { path: openPath(), destination: next });
+              reload();
+            }}
+          />
+        );
+      case 'upload':
+        return (
+          <Modal title="上传文件" onClose={closeDialog}>
+            <div class="stack">
+              <p>本地文件 / {(p.f.destination || path()).join(' / ')}</p>
+              <Uploader
+                dir={p.f.destination || path()}
+                initial={p.f.uploads}
+                onComplete={() => {
+                  if (!life.signal.aborted && local()) reload();
+                }}
+              />
+            </div>
+          </Modal>
+        );
+      case 'move':
+      case 'import':
+        return (
+          <Destination
+            title={(mode === 'move' ? '移动' : '复制') + ' ' + p.f.items.length + ' 项到本地文件'}
+            initial={local() ? path() : []}
+            close={closeDialog}
+            onChoose={(dest) =>
+              transfer({ items: p.f.items, directory: path(), move: mode === 'move' }, dest)
+            }
+          />
+        );
+      case 'trash':
+        return (
+          <Modal title="移入回收站" onClose={closeDialog}>
+            <div class="stack">
+              <p>
+                {p.f.items.length > 1 ? '选中的 ' + p.f.items.length + ' 项' : entry.name}{' '}
+                将移入回收站，可稍后恢复。
+              </p>
+              <Show when={problem()}>
+                <p role="alert">{problem()}</p>
               </Show>
-            </section>
-          </div>
-        )}
-      </Show>
-      <Show when={copy()}>
-        {(item) => (
-          <div class="overlay">
-            <section role="dialog">
-              <h3>
-                {operation() === 'move' ? '移动' : '复制'} {item().name}
+              <div class="actions">
+                <button onClick={closeDialog}>取消</button>
                 <button
-                  aria-label="关闭"
-                  onClick={() => {
-                    cancel();
-                    setCopy(undefined);
+                  class="danger"
+                  onClick={async () => {
+                    try {
+                      if (p.f.items.length > 1) {
+                        await json('jobs/submit', {
+                          operation: 'trash',
+                          paths: p.f.items.map(pathOf),
+                        });
+                        notify('已加入后台任务');
+                        void loadJobs();
+                      } else {
+                        await json('providers/local/trash', { path: openPath() });
+                        reload();
+                      }
+                      closeDialog();
+                    } catch (e) {
+                      setProblem(message(e));
+                    }
                   }}
                 >
-                  <X />
+                  确认移入回收站
                 </button>
-              </h3>
-              {feedback()}
-              <p>本地文件 / {destination().join(' / ')}</p>
-              <Show when={destination().length}>
-                <button
-                  disabled={busy()}
-                  onClick={() => choose(item(), destination().slice(0, -1))}
-                >
-                  <ArrowLeft />
-                  上一级
-                </button>
+              </div>
+            </div>
+          </Modal>
+        );
+      case 'media':
+        return (
+          <Viewer
+            entry={entry}
+            entries={entries().filter((e) => can(e, 'download'))}
+            directory={path()}
+            onOpen={(e) => {
+              history.replaceState(null, '', '#/open/' + scoped(pathOf(e)));
+              dialog('media', [e]);
+            }}
+            onClose={closeDialog}
+            actions={extra('preview')}
+          />
+        );
+      case 'history':
+      case 'editor':
+        return (
+          <Editor
+            path={openPath()}
+            writable={can(entry, 'write')}
+            history={mode === 'history'}
+            onRefresh={reload}
+            onClose={closeDialog}
+            actions={extra('preview')}
+          />
+        );
+      case 'preview':
+        return (
+          <Modal title={entry.name} onClose={closeDialog}>
+            <div class="stack">
+              <Show when={preview()?.url} fallback={<pre>{preview()?.text}</pre>}>
+                <img src={preview()?.url} alt={entry.name} />
               </Show>
-              <For each={folders()}>
-                {(f) => (
+              <button class="secondary" onClick={() => download(entry)}>
+                <ArrowDownToLine />
+                下载 · {size(entry.size)}
+              </button>
+            </div>
+          </Modal>
+        );
+      default:
+        return (
+          <div
+            class="overlay"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) closeDialog();
+            }}
+          >
+            <Switch>
+              <Match when={mode === 'search'}>
+                <SearchPanel {...common()} />
+              </Match>
+              <Match when={mode === 'info'}>
+                <InfoPanel {...common()} />
+              </Match>
+              <Match when={mode === 'archive'}>
+                <ArchivePanel {...common()} />
+              </Match>
+              <Match when={mode === 'share'}>
+                <CreateShare path={openPath()} onClose={closeDialog} />
+              </Match>
+            </Switch>
+          </div>
+        );
+    }
+  }
+  function Nav(p: { page: Page; label: string; icon: JSX.Element; id?: string; count?: number }) {
+    return (
+      <button
+        classList={{ active: view() === p.page && (!p.id || p.id === plugin()) }}
+        onClick={() => navigate(p.page, p.id)}
+      >
+        {p.icon}
+        <span>{p.label}</span>
+        <Show when={p.count}>
+          <b>{p.count}</b>
+        </Show>
+      </button>
+    );
+  }
+  return (
+    <div class="app" classList={{ 'show-nav': sidebar() }}>
+      <Show when={sidebar()}>
+        <button class="shade" aria-label="关闭导航" onClick={() => setSidebar(false)} />
+      </Show>
+      <aside class="side">
+        <div class="brand">
+          <img src="/files.svg" width="31" height="31" alt="" />
+          <h1>Files</h1>
+          <button class="mobile-only" aria-label="收起侧栏" onClick={() => setSidebar(false)}>
+            <X />
+          </button>
+        </div>
+        <div class="side-scroll">
+          <small>位置</small>
+          <Nav page="local" icon={<HardDrive />} label="本地文件" />
+          <For each={enabled().filter((p) => p.manifest?.provider)}>
+            {(provider) => (
+              <For
+                each={provider.locations}
+                fallback={
+                  <button onClick={() => configure(provider.id)}>
+                    <Cloud />
+                    <span>{provider.label}</span>
+                    <Plus />
+                  </button>
+                }
+              >
+                {(location) => (
                   <button
-                    disabled={busy()}
-                    onClick={() => choose(item(), [...destination(), f.name])}
+                    classList={{ active: remote()?.location.id === location.id }}
+                    title={provider.label + ' · ' + location.label}
+                    onClick={() => void connect(provider, location)}
                   >
-                    <Folder />
-                    {f.name}
+                    <Cloud />
+                    <span>{location.label}</span>
+                    <Show when={remote()?.location.id === location.id}>
+                      <i />
+                    </Show>
                   </button>
                 )}
               </For>
-              <div class="actions">
-                <button class="primary" disabled={busy()} onClick={() => importFile(item())}>
-                  {operation() === 'move' ? '移动到这里' : '复制到这里'}
+            )}
+          </For>
+          <Show when={prefs().favorites.length}>
+            <small>收藏</small>
+            <For each={prefs().favorites}>
+              {(dir) => (
+                <button
+                  title={dir.join(' / ')}
+                  onClick={() => selectLocal(dir)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => void drop(e, dir)}
+                >
+                  <Star />
+                  <span>{dir.at(-1)}</span>
                 </button>
-              </div>
-            </section>
+              )}
+            </For>
+          </Show>
+          <small>工作区</small>
+          <Nav page="shares" label="分享" icon={<Link2 />} />
+          <Nav page="jobs" label="后台任务" icon={<ListChecks />} count={activeJobs().length} />
+          <Show when={props.session.rights.includes('delete') && !props.session.restricted}>
+            <Nav page="trash" label="回收站" icon={<Trash2 />} />
+          </Show>
+          <For each={props.session.apps.filter((a) => a.page && a.enabled)}>
+            {(app) => <Nav page="page" id={app.id} label={app.page!} icon={<Puzzle />} />}
+          </For>
+          <small>设置</small>
+          <Nav page="preferences" label="偏好设置" icon={<Settings2 />} />
+          <Show when={props.session.admin}>
+            <Nav page="plugins" label="插件" icon={<Plug />} />
+            <For each={enabled().filter((p) => p.configurable)}>
+              {(provider) => (
+                <Nav
+                  page="settings"
+                  id={provider.id}
+                  label={provider.label + ' 设置'}
+                  icon={<Settings2 />}
+                />
+              )}
+            </For>
+          </Show>
+        </div>
+        <div class="identity-bar">
+          <button
+            class="profile"
+            classList={{ active: view() === 'account' }}
+            onClick={() => navigate('account')}
+            aria-label="账号与安全"
+          >
+            <div class="avatar">{props.session.user.slice(0, 1).toUpperCase()}</div>
+            <div>
+              <span>{props.session.user}</span>
+              <small>{props.session.admin ? '管理员' : '个人账号'}</small>
+            </div>
+          </button>
+          <button title="退出登录" aria-label="退出登录" onClick={() => void logout()}>
+            <LogOut />
+          </button>
+        </div>
+      </aside>
+      <main class="workspace" ref={main}>
+        <header class="topbar">
+          <div class="page-title">
+            <button class="mobile-only" aria-label="打开侧栏" onClick={() => setSidebar(true)}>
+              <Menu />
+            </button>
+            <h2>{title()}</h2>
+            <Show when={busy()}>
+              <button onClick={cancel}>取消</button>
+            </Show>
           </div>
-        )}
+          <div class="header-actions">
+            <Show when={writable()}>
+              <div class="create-menu">
+                <button class="secondary" aria-expanded={add()} onClick={() => setAdd(!add())}>
+                  <Plus />
+                  新建
+                </button>
+                <Show when={add()}>
+                  <div class="dropdown">
+                    <button onClick={() => dialog('new')}>
+                      <FilePlus2 />
+                      新建文件
+                    </button>
+                    <button onClick={() => dialog('mkdir')}>
+                      <FolderPlus />
+                      新建文件夹
+                    </button>
+                  </div>
+                </Show>
+              </div>
+              <button class="primary" onClick={() => dialog('upload')}>
+                <Upload />
+                上传
+              </button>
+            </Show>
+            <Show when={remote()}>
+              {(r) => (
+                <button
+                  class="secondary"
+                  onClick={() => configure(r().provider.id, r().location.id)}
+                >
+                  <Settings2 />
+                  断开并设置
+                </button>
+              )}
+            </Show>
+            <Show when={view() === 'settings' || view() === 'page'}>
+              <button class="secondary" onClick={() => navigate('plugins')}>
+                <Puzzle />
+                管理插件
+              </button>
+            </Show>
+          </div>
+        </header>
+        <Show when={error()}>
+          <div class="error-line">
+            <p role="alert">{error()}</p>
+            <button aria-label="关闭提示" onClick={() => setError('')}>
+              <X />
+            </button>
+          </div>
+        </Show>
+        <Switch>
+          <Match when={files()}>
+            <Browser
+              rows={visible()}
+              all={entries()}
+              path={path()}
+              local={local()}
+              rootLabel={rootLabel()}
+              selected={selected()}
+              prefs={prefs()}
+              busy={busy()}
+              query={filter()}
+              favorite={isFavorite(path())}
+              filter={(q) => {
+                setFilter(q);
+                clear();
+              }}
+              save={save}
+              select={pick}
+              selectAll={selectAll}
+              clear={clear}
+              go={list}
+              open={openEntry}
+              context={showMenu}
+              download={download}
+              history={(e) => dialog('history', [e])}
+              star={() => star(path())}
+              search={() => dialog('search')}
+              drag={drag}
+              drop={drop}
+              toolbar={
+                <Show when={local()}>
+                  <div class="extension-bar">
+                    <Show when={clipboard() && writable()}>
+                      <button onClick={() => void transfer(clipboard()!, path()).catch(alert)}>
+                        <ClipboardPaste />
+                        粘贴 {clipboard()!.items.length} 项
+                      </button>
+                    </Show>
+                    <ext.Actions slot="toolbar" items={[]} directory={path()} />
+                  </div>
+                </Show>
+              }
+              actions={
+                <Show when={selected().length}>
+                  <MenuActions items={selected()} compact />
+                </Show>
+              }
+            />
+          </Match>
+          <Match when={view() === 'plugins' && props.session.admin}>
+            <Catalog session={props.session} update={props.update} configure={configure} />
+          </Match>
+          <Match when={view() === 'settings' && activeApp() && currentProvider()}>
+            <Show when={plugin() + '|' + initial()} keyed>
+              {(_key) => (
+                <PluginSettings
+                  app={activeApp()!}
+                  provider={currentProvider()!}
+                  session={props.session}
+                  initial={initial()}
+                  connected={connected}
+                  update={props.update}
+                  actions={
+                    <ext.Actions slot="settings" plugin={plugin()} directory={[]} items={[]} />
+                  }
+                />
+              )}
+            </Show>
+          </Match>
+          <Match when={view() === 'page' && activeApp()}>
+            <ext.Page app={activeApp()!} />
+          </Match>
+          <Match when={view() === 'preferences'}>
+            <PreferencesPanel prefs={prefs()} save={save} />
+          </Match>
+          <Match when={view() === 'account'}>
+            <Accounts session={props.session} />
+          </Match>
+          <Match when={view() === 'shares'}>
+            <Shares session={props.session} />
+          </Match>
+          <Match when={view() === 'trash'}>
+            <TrashPanel />
+          </Match>
+          <Match when={view() === 'jobs'}>
+            <Tasks
+              items={jobs()}
+              reload={loadJobs}
+              open={(out) => selectLocal(out.slice(0, -1))}
+              result={ext.showResult}
+            />
+          </Match>
+        </Switch>
+      </main>
+      <Show when={menu()} keyed>
+        {(m) => <ContextMenu m={m} />}
+      </Show>
+      <Show when={focus()} keyed>
+        {(f) => <DialogContent f={f} />}
+      </Show>
+      <ext.Dialog />
+      <Show when={notice()}>
+        <div class="toast" role="status">
+          <CircleCheck />
+          <span>{notice()}</span>
+          <button aria-label="关闭通知" onClick={() => setNotice('')}>
+            <X />
+          </button>
+        </div>
       </Show>
     </div>
   );

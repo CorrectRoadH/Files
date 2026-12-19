@@ -1,0 +1,504 @@
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
+import { ArrowLeft, Clipboard, File, Folder, Plug, X } from 'lucide-solid';
+import {
+  json,
+  message,
+  size,
+  type Action,
+  type App,
+  type Entry,
+  type PluginResult,
+  type Session,
+  type Slot,
+} from './api';
+import { CopyButton, Modal } from './ui';
+
+type Target = { app: App; items: Entry[]; directory: string[]; action?: Action };
+type Call = Target & { hook: string; input?: string; browse?: string[] };
+type Output = { job?: string; result: PluginResult };
+type Selection = { items: Entry[]; directory: string[] };
+type Active = {
+  selection?: Selection;
+  target?: Target;
+  result: PluginResult;
+  title: string;
+  preview?: boolean;
+  browse?: string[];
+};
+
+function ext(name: string, extensions?: string[]) {
+  return (
+    !extensions?.length ||
+    extensions.some((x) => name.toLowerCase().endsWith('.' + x.toLowerCase().replace(/^\./, '')))
+  );
+}
+function applies(action: Action, items: Entry[]) {
+  if (action.kind === 'background') return !items.length;
+  return (
+    items.length > 0 &&
+    (items.length === 1 || action.multiple) &&
+    items.every(
+      (x) =>
+        (action.kind === 'any' || (x.directory ? 'directory' : 'file') === action.kind) &&
+        ext(x.name, action.extensions),
+    )
+  );
+}
+function invoke(c: Call, signal?: AbortSignal) {
+  return json<Output>(
+    'plugins/invoke',
+    {
+      plugin: c.app.id,
+      revision: c.app.revision,
+      hook: c.hook,
+      action: c.action?.id || '',
+      directory: c.directory,
+      paths: c.items.map((i) => [...c.directory, i.name]),
+      versions: c.items.map((i) => i.version || ''),
+      input: c.input || '',
+      browse: c.browse || [],
+    },
+    signal,
+  );
+}
+export function ResultContent(props: {
+  result: PluginResult;
+  choose?: (input: string) => void;
+  visit?: (entry: Entry) => void;
+  busy?: boolean;
+}) {
+  const [answer, setAnswer] = createSignal('');
+  onCleanup(() => setAnswer(''));
+  return (
+    <div class="plugin-result stack">
+      <Show when={props.result.text}>
+        <pre>{props.result.text}</pre>
+      </Show>
+      <Show when={props.result.copy}>
+        {(v) => (
+          <div class="stack">
+            <pre>{v()}</pre>
+            <CopyButton value={v()} label="复制到剪贴板" />
+          </div>
+        )}
+      </Show>
+      <Show when={props.result.columns?.length}>
+        <div class="data-scroll">
+          <table>
+            <thead>
+              <tr>
+                <For each={props.result.columns}>{(col) => <th>{col}</th>}</For>
+              </tr>
+            </thead>
+            <tbody>
+              <For
+                each={props.result.rows}
+                fallback={
+                  <tr>
+                    <td colspan={props.result.columns?.length}>暂无记录</td>
+                  </tr>
+                }
+              >
+                {(row) => (
+                  <tr>
+                    <For each={row}>{(cell) => <td>{cell}</td>}</For>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </table>
+        </div>
+        <Show when={props.result.rows?.length}>
+          <div class="actions">
+            <Clipboard />
+            <CopyButton
+              value={props.result.rows!.map((row) => row.join('\t')).join('\n')}
+              label="复制结果"
+            />
+          </div>
+        </Show>
+      </Show>
+      <Show when={props.choose && props.result.prompt}>
+        <form
+          class="stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            props.choose?.(answer());
+            setAnswer('');
+          }}
+        >
+          <label>
+            {props.result.prompt}
+            <input
+              required
+              autofocus
+              autocomplete="off"
+              type={props.result.password ? 'password' : 'text'}
+              value={answer()}
+              onInput={(e) => setAnswer(e.currentTarget.value)}
+            />
+          </label>
+          <div class="actions">
+            <button class="primary" disabled={props.busy}>
+              继续
+            </button>
+          </div>
+        </form>
+      </Show>
+      <Show when={props.choose && props.result.choices?.length}>
+        <div class="actions">
+          <For each={props.result.choices}>
+            {(c) => (
+              <button
+                class="secondary"
+                disabled={props.busy}
+                onClick={() => props.choose?.(c.value)}
+              >
+                {c.label}
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+      <For each={props.result.entries}>
+        {(item) => (
+          <button disabled={!props.visit || props.busy} onClick={() => props.visit?.(item)}>
+            {item.directory ? <Folder /> : <File />}
+            <span>{item.name}</span>
+            <small>{item.directory ? '' : size(item.size)}</small>
+          </button>
+        )}
+      </For>
+    </div>
+  );
+}
+
+// Avoid flooding the host when many extensions contribute to one menu.
+const probes: (() => void)[] = [];
+let probing = 0;
+async function probe(call: Call, signal: AbortSignal) {
+  if (probing >= 3) await new Promise<void>((resume) => probes.push(resume));
+  probing++;
+  try {
+    signal.throwIfAborted();
+    return await invoke(call, signal);
+  } finally {
+    probing--;
+    probes.shift()?.();
+  }
+}
+
+export function contributions(
+  session: () => Session,
+  onJob: (id: string) => void,
+  notify: (s: string) => void,
+) {
+  const [active, setActive] = createSignal<Active>();
+  const [pending, setPending] = createSignal(false);
+  const [error, setError] = createSignal('');
+  const [revision, setRevision] = createSignal(0);
+  const apps = () => session().apps.filter((p) => p.enabled && !p.damaged);
+  let controller: AbortController | undefined;
+  let secret = '';
+  let expiry: number | undefined;
+  let underlying: Active | undefined;
+  function forget() {
+    secret = '';
+    clearTimeout(expiry);
+  }
+  function release(view?: Active) {
+    if (view?.preview && view.target)
+      void invoke({ ...view.target, hook: 'onClose' }).catch(() => {});
+  }
+  function clear() {
+    controller?.abort();
+    release(active());
+    release(underlying);
+    underlying = undefined;
+    forget();
+    setPending(false);
+    setActive();
+    setError('');
+  }
+  onCleanup(clear);
+  createEffect(() => {
+    const list = apps();
+    const view = active();
+    if (view?.target && !list.some((a) => a.revision === view.target?.app.revision)) untrack(clear);
+  });
+  async function close() {
+    const view = active();
+    if (view?.preview && view.target && !pending()) {
+      try {
+        const r = await invoke({ ...view.target, hook: 'onBeforeClose' });
+        if (active() !== view) return;
+        if (r.result.preventClose) {
+          setError(r.result.text || '请先完成当前操作');
+          return;
+        }
+      } catch {
+        /* An unavailable plugin must not trap the user. */
+      }
+    }
+    if (active() !== view) return;
+    controller?.abort();
+    release(view);
+    forget();
+    setPending(false);
+    setActive(underlying);
+    underlying = undefined;
+    setError('');
+  }
+  async function present(
+    target: Target,
+    preview = false,
+    input = '',
+    browse: string[] = [],
+    prior?: Active,
+  ) {
+    controller?.abort();
+    controller = new AbortController();
+    const { signal } = controller;
+    const title = target.action?.label || target.items[0]?.name || target.app.name;
+    if (!prior) {
+      forget();
+      if (active()?.preview) underlying = active();
+      setActive({ target, title, result: {}, preview });
+    }
+    if (prior?.result.password) {
+      secret = input;
+      clearTimeout(expiry);
+      expiry = window.setTimeout(() => {
+        if (secret) clear();
+      }, 300000);
+    }
+    setPending(true);
+    setError('');
+    try {
+      const out = await invoke(
+        { ...target, hook: preview ? 'onOpen' : 'run', input: input || secret, browse },
+        signal,
+      );
+      if (signal.aborted) return;
+      if (out.job) {
+        setActive(underlying);
+        underlying = undefined;
+        forget();
+        onJob(out.job);
+        return;
+      }
+      if (!out.result.entries?.length && !browse.length) forget();
+      setActive({
+        target,
+        title: out.result.title || title,
+        result: out.result,
+        preview,
+        browse,
+        selection:
+          !preview && target.items.length
+            ? { items: target.items, directory: target.directory }
+            : undefined,
+      });
+      setRevision((n) => n + 1);
+      return true;
+    } catch (e) {
+      if (signal.aborted) return;
+      if (preview && !prior) {
+        clear();
+        notify(target.app.name + ' 无法打开文件，使用系统预览');
+        return false;
+      }
+      setError(message(e));
+    } finally {
+      if (!signal.aborted) setPending(false);
+    }
+  }
+  async function open(entry: Entry, directory: string[], signal: AbortSignal) {
+    for (const app of apps()) {
+      if (!app.preview?.length || !ext(entry.name, app.preview)) continue;
+      const target = { app, items: [entry], directory };
+      try {
+        const result = await invoke({ ...target, hook: 'match' }, signal);
+        if (signal.aborted) return true;
+        if (result.result.matched) {
+          if ((await present(target, true)) !== false) return true;
+          if (signal.aborted) return true;
+        }
+      } catch {
+        if (!signal.aborted) notify(app.name + ' 无法加载，使用系统预览');
+      }
+    }
+    return signal.aborted;
+  }
+  function Command(props: { target: Target; done?: () => void }) {
+    const [visible, setVisible] = createSignal(true);
+    createEffect(() => {
+      const target = props.target;
+      if (target.app.probe === false) {
+        setVisible(true);
+        return;
+      }
+      const ctrl = new AbortController();
+
+      void probe({ ...target, hook: 'matches' }, ctrl.signal)
+        .then((r) => {
+          if (!ctrl.signal.aborted) setVisible(!!r.result.matched);
+        })
+        .catch(() => {
+          if (!ctrl.signal.aborted) setVisible(false);
+        });
+      onCleanup(() => ctrl.abort());
+    });
+    return (
+      <Show when={visible()}>
+        <button
+          class="contribution"
+          title={props.target.app.name}
+          onClick={() => {
+            const target = props.target;
+            props.done?.();
+            void present(target);
+          }}
+        >
+          <Plug />
+          <span>{props.target.action!.label}</span>
+        </button>
+      </Show>
+    );
+  }
+  function Actions(props: {
+    slot: Slot | Slot[];
+    items: Entry[];
+    directory: string[];
+    plugin?: string;
+    done?: () => void;
+  }) {
+    const targets = createMemo(() =>
+      apps()
+        .filter((a) => !props.plugin || props.plugin === a.id)
+        .flatMap((app) =>
+          (app.actions || [])
+            .filter(
+              (act) =>
+                act.slots.some((s) =>
+                  Array.isArray(props.slot) ? props.slot.includes(s) : props.slot === s,
+                ) && applies(act, props.items),
+            )
+            .map((action) => ({ app, action, items: props.items, directory: props.directory })),
+        ),
+    );
+    return <For each={targets()}>{(t) => <Command target={t} done={props.done} />}</For>;
+  }
+  function Page(props: { app: App }) {
+    const [data, setData] = createSignal<PluginResult>();
+    const [problem, setProblem] = createSignal('');
+    createEffect(() => {
+      const app = props.app;
+      revision();
+      setProblem('');
+      setData();
+      const ctrl = new AbortController();
+      void invoke({ app, hook: 'page', items: [], directory: [] }, ctrl.signal)
+        .then((out) => {
+          if (!ctrl.signal.aborted) setData(out.result);
+        })
+        .catch((e) => {
+          if (!ctrl.signal.aborted) setProblem(message(e));
+        });
+      onCleanup(() => ctrl.abort());
+    });
+    return (
+      <div class="stack">
+        <div class="actions">
+          <Actions slot="page" items={[]} directory={[]} plugin={props.app.id} />
+        </div>
+        <Show when={problem()}>
+          <p role="alert">{problem()}</p>
+        </Show>
+        <Show when={data()}>{(d) => <ResultContent result={d()} />}</Show>
+      </div>
+    );
+  }
+  function Dialog() {
+    return (
+      <Show when={active()}>
+        {(v) => (
+          <Modal
+            title={v().title}
+            onClose={() => void close()}
+            class={v().preview ? 'reading' : ''}
+          >
+            <Show when={pending()}>
+              <div class="progress-hint" role="status">
+                正在处理…
+                <button onClick={() => void close()}>
+                  <X />
+                  取消
+                </button>
+              </div>
+            </Show>
+            <Show when={error()}>
+              <p role="alert">{error()}</p>
+            </Show>
+            <Show when={v().browse?.length}>
+              <button
+                onClick={() => void present(v().target!, false, '', v().browse!.slice(0, -1), v())}
+              >
+                <ArrowLeft />
+                上一级
+              </button>
+            </Show>
+            <ResultContent
+              result={v().result}
+              busy={pending()}
+              choose={
+                v().target
+                  ? (value) => void present(v().target!, !!v().preview, value, [], v())
+                  : undefined
+              }
+              visit={
+                v().target
+                  ? (entry) =>
+                      void present(v().target!, false, '', [...(v().browse || []), entry.name], v())
+                  : undefined
+              }
+            />
+            <Show
+              when={
+                !pending() &&
+                !error() &&
+                !v().result.prompt &&
+                !v().result.choices?.length &&
+                v().selection
+              }
+            >
+              {(selected) => (
+                <div class="actions result-actions">
+                  <Actions
+                    slot="result"
+                    items={selected().items}
+                    directory={selected().directory}
+                  />
+                </div>
+              )}
+            </Show>
+            <Show when={v().target && v().preview}>
+              <div class="actions">
+                <Actions
+                  slot="preview"
+                  items={v().target!.items}
+                  directory={v().target!.directory}
+                />
+              </div>
+            </Show>
+          </Modal>
+        )}
+      </Show>
+    );
+  }
+  function showResult(title: string, result: PluginResult, selection?: Selection) {
+    clear();
+    setActive({ title, result, selection });
+  }
+  return { open, clear, showResult, Actions, Dialog, Page };
+}

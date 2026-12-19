@@ -248,6 +248,12 @@ func Extract(ctx context.Context, root *os.Root, parts, destination []string) er
 }
 
 func extractNative(ctx context.Context, root *os.Root, parts, destination []string) error {
+	return publishArchive(ctx, root, destination, func(consume consumeEntry) error {
+		return scan(ctx, root, parts, true, consume)
+	})
+}
+
+func publishArchive(ctx context.Context, root *os.Root, destination []string, source func(consumeEntry) error) error {
 	if len(destination) == 0 || !valid(destination) {
 		return errUnsafe
 	}
@@ -280,7 +286,7 @@ func extractNative(ctx context.Context, root *os.Root, parts, destination []stri
 		return err
 	}
 	defer stage.Close()
-	err = scan(ctx, root, parts, true, func(e ArchiveEntry, r io.Reader) error {
+	err = source(func(e ArchiveEntry, r io.Reader) error {
 		if len(destination)+strings.Count(e.Name, "/")+1 > 64 {
 			return errLimit
 		}

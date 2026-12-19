@@ -1,9 +1,45 @@
-import { createSignal, For, onCleanup, Show } from 'solid-js';
+import { createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { FolderUp, Pause, Play, Upload, X } from 'lucide-solid';
 import { json, request } from '../api';
 import './uploads.css';
 
 const CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB per resumable chunk
+
+export type Upload = { file: File; relPath: string[] };
+
+// Read dataTransfer synchronously before the browser clears it after drop.
+export async function droppedFiles(data: DataTransfer, signal: AbortSignal): Promise<Upload[]> {
+  const entries = Array.from(data.items)
+    .filter((i) => i.kind === 'file')
+    .map((i) => i.webkitGetAsEntry?.());
+  if (!entries.some(Boolean))
+    return Array.from(data.files, (file) => ({ file, relPath: parseRelPath(file) }));
+  if (entries.some((e) => !e)) throw Error('浏览器无法读取部分项目，请使用上传按钮选择文件夹');
+  const result: Upload[] = [];
+  async function walk(entry: FileSystemEntry, parents: string[]) {
+    signal.throwIfAborted();
+    const relPath = [...parents, entry.name];
+    if (relPath.length > 64 || result.length >= 10000)
+      throw Error('单次拖入最多 10000 个文件，目录深度最多 64 层');
+    if (entry.isFile) {
+      const file = await new Promise<File>((resolve, reject) =>
+        (entry as FileSystemFileEntry).file(resolve, reject),
+      );
+      result.push({ file, relPath });
+    } else if (entry.isDirectory) {
+      const reader = (entry as FileSystemDirectoryEntry).createReader();
+      for (;;) {
+        const batch = await new Promise<FileSystemEntry[]>((resolve, reject) =>
+          reader.readEntries(resolve, reject),
+        );
+        if (!batch.length) break;
+        for (const child of batch) await walk(child, relPath);
+      }
+    }
+  }
+  for (const entry of entries) if (entry) await walk(entry, []);
+  return result;
+}
 
 type UploadTask = {
   key: string;
@@ -33,6 +69,7 @@ function parseRelPath(file: File): string[] {
 export default function Uploader(props: {
   dir: string[];
   disabled?: boolean;
+  initial?: Upload[];
   onComplete: () => void;
 }) {
   let filePicker!: HTMLInputElement;
@@ -40,7 +77,21 @@ export default function Uploader(props: {
   const [tasks, setTasks] = createSignal<UploadTask[]>([]);
   const controllers = new Map<string, AbortController>();
 
+  let disposed = false;
+  let sequence = 0;
+  let refreshTimer: number | undefined;
+  onMount(() => {
+    if (props.initial?.length) enqueue(props.initial);
+  });
   onCleanup(() => {
+    disposed = true;
+    if (refreshTimer !== undefined) {
+      clearTimeout(refreshTimer);
+      props.onComplete();
+    }
+    for (const task of tasks())
+      if (task.sessionId && task.status !== 'done')
+        void json('uploads/cancel', { id: task.sessionId }).catch(() => {});
     for (const c of controllers.values()) c.abort();
     controllers.clear();
   });
@@ -49,21 +100,30 @@ export default function Uploader(props: {
     setTasks((prev) => prev.map((t) => (t.key === key ? { ...t, ...patch } : t)));
   }
 
-  function enqueue(fileList: FileList | null) {
-    if (!fileList || !fileList.length) return;
-    const incoming: UploadTask[] = Array.from(fileList).map((file, idx) => ({
-      key: `${Date.now()}-${idx}-${file.name}`,
-      file,
-      relPath: parseRelPath(file),
+  function enqueue(files: Upload[]) {
+    const incoming: UploadTask[] = files.map((f) => ({
+      ...f,
+      key: String(++sequence),
       offset: 0,
       status: 'queued',
     }));
-    setTasks((prev) => [...incoming, ...prev]);
-    for (const task of incoming) {
-      void uploadTask(task.key);
+    setTasks((prev) => [...prev, ...incoming]);
+    pump();
+  }
+  function pick(list: FileList | null) {
+    if (list) enqueue(Array.from(list, (file) => ({ file, relPath: parseRelPath(file) })));
+  }
+  function pump() {
+    if (disposed) return;
+    for (const task of tasks()) {
+      if (controllers.size >= 3) return;
+      if (task.status === 'queued' && !controllers.has(task.key)) void uploadTask(task.key);
     }
   }
-
+  function resumeTask(key: string) {
+    updateTask(key, { status: 'queued', error: undefined });
+    pump();
+  }
   async function uploadTask(key: string) {
     const current = tasks().find((t) => t.key === key);
     if (!current || current.status === 'uploading' || current.status === 'done') return;
@@ -112,7 +172,11 @@ export default function Uploader(props: {
 
       await json('uploads/complete', { id: sessionId }, controller.signal);
       updateTask(key, { offset: current.file.size, status: 'done' });
-      props.onComplete();
+      clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = undefined;
+        props.onComplete();
+      }, 250);
     } catch (e) {
       if (controller.signal.aborted) return;
       updateTask(key, {
@@ -120,19 +184,18 @@ export default function Uploader(props: {
         error: e instanceof Error ? e.message : '上传失败，可点击重试续传',
       });
     } finally {
-      controllers.delete(key);
+      if (controllers.get(key) === controller) controllers.delete(key);
+      if (!disposed) pump();
     }
   }
 
   function pauseTask(key: string) {
     controllers.get(key)?.abort();
-    controllers.delete(key);
     updateTask(key, { status: 'paused' });
   }
 
   async function cancelTask(task: UploadTask) {
     controllers.get(task.key)?.abort();
-    controllers.delete(task.key);
     if (task.sessionId && task.status !== 'done') {
       await json('uploads/cancel', { id: task.sessionId }).catch(() => {});
     }
@@ -148,7 +211,7 @@ export default function Uploader(props: {
           type="file"
           ref={filePicker}
           onChange={() => {
-            enqueue(filePicker.files);
+            pick(filePicker.files);
             filePicker.value = '';
           }}
         />
@@ -162,7 +225,7 @@ export default function Uploader(props: {
             el.setAttribute('directory', '');
           }}
           onChange={() => {
-            enqueue(folderPicker.files);
+            pick(folderPicker.files);
             folderPicker.value = '';
           }}
         />
@@ -177,6 +240,10 @@ export default function Uploader(props: {
       </div>
 
       <Show when={tasks().length > 0}>
+        <small>
+          {tasks().filter((t) => t.status === 'done').length} / {tasks().length}{' '}
+          已完成。关闭窗口会取消尚未完成的上传。
+        </small>
         <div class="up-queue" aria-live="polite">
           <For each={tasks()}>
             {(task) => {
@@ -198,7 +265,9 @@ export default function Uploader(props: {
                             ? `已暂停 (${pct()}%)`
                             : task.status === 'error'
                               ? '出错'
-                              : `${pct()}%`}
+                              : task.status === 'queued'
+                                ? '等待中'
+                                : `${pct()}%`}
                       </small>
                       <Show when={task.status === 'uploading'}>
                         <button aria-label="暂停" onClick={() => pauseTask(task.key)}>
@@ -206,7 +275,7 @@ export default function Uploader(props: {
                         </button>
                       </Show>
                       <Show when={task.status === 'paused' || task.status === 'error'}>
-                        <button aria-label="继续上传" onClick={() => void uploadTask(task.key)}>
+                        <button aria-label="继续上传" onClick={() => resumeTask(task.key)}>
                           <Play size={14} />
                         </button>
                       </Show>

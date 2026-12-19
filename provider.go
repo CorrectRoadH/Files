@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"golang.org/x/sys/unix"
 	"io"
 	"os"
+	"syscall"
 
 	"github.com/CorrectRoadH/Files/plugins"
 )
@@ -41,71 +45,126 @@ func (l Local) List(ctx context.Context, in plugins.Input) ([]plugins.Entry, err
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if !plugins.Segment(item.Name()) || (len(in.Path) == 0 && item.Name() == trashName) {
+		if !localPath([]string{item.Name()}) {
 			continue
 		}
 		info, err := dir.Lstat(item.Name())
 		if err == nil && (info.IsDir() || info.Mode().IsRegular()) {
-			entries = append(entries, plugins.Entry{Name: item.Name(), Directory: info.IsDir(), Size: info.Size()})
+			entries = append(entries, fileInfo(info))
 		}
 	}
 	return entries, nil
 }
 
-func (l Local) Read(ctx context.Context, in plugins.Input) ([]byte, error) {
-	if !plugins.ValidPath(in.Path) || len(in.Path) == 0 || in.Size < 0 || in.Size > plugins.MaxRead {
-		return nil, plugins.ErrInvalid
+func fileInfo(st os.FileInfo) plugins.Entry {
+	key := fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
+	if meta, ok := st.Sys().(*syscall.Stat_t); ok {
+		key += fmt.Sprintf(":%d:%d:%d:%d", meta.Dev, meta.Ino, meta.Ctim.Sec, meta.Ctim.Nsec)
 	}
-	dir, name, err := l.parent(in.Path)
-	if err != nil {
-		return nil, err
+	return plugins.Entry{Name: st.Name(), Directory: st.IsDir(), Size: st.Size(), Modified: st.ModTime().UnixMilli(), Version: tokenHash(key)}
+}
+func (l Local) stat(path []string) (plugins.Entry, error) {
+	dir, name, e := l.parent(path)
+	if e != nil {
+		return plugins.Entry{}, e
 	}
 	defer dir.Close()
-	stat, err := dir.Lstat(name)
-	if err != nil || !stat.Mode().IsRegular() || stat.Size() != in.Size {
+	st, e := dir.Lstat(name)
+	if e != nil || !st.IsDir() && !st.Mode().IsRegular() {
+		return plugins.Entry{}, plugins.ErrInvalid
+	}
+	return fileInfo(st), nil
+}
+func (l Local) open(path []string) (*os.File, plugins.Entry, error) {
+	dir, name, e := l.parent(path)
+	if e != nil {
+		return nil, plugins.Entry{}, e
+	}
+	defer dir.Close()
+	st, e := dir.Lstat(name)
+	if e != nil || !st.Mode().IsRegular() {
+		return nil, plugins.Entry{}, plugins.ErrInvalid
+	}
+	f, e := dir.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if e != nil {
+		return nil, plugins.Entry{}, e
+	}
+	stat, e := f.Stat()
+	if e != nil || !stat.Mode().IsRegular() || !os.SameFile(st, stat) {
+		f.Close()
+		return nil, plugins.Entry{}, plugins.ErrInvalid
+	}
+	return f, fileInfo(st), nil
+}
+
+func (l Local) Read(ctx context.Context, in plugins.Input) ([]byte, error) {
+	if in.Size < 0 || in.Size > plugins.MaxRead {
 		return nil, plugins.ErrInvalid
 	}
-	f, err := dir.Open(name)
-	if err != nil {
-		return nil, err
+	f, info, e := l.open(in.Path)
+	if e != nil {
+		return nil, e
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !os.SameFile(info, stat) {
+	if info.Size != in.Size {
 		return nil, plugins.ErrInvalid
 	}
-	data, err := io.ReadAll(io.LimitReader(f, in.Size+1))
-	if err != nil || int64(len(data)) != in.Size {
+	data, e := io.ReadAll(io.LimitReader(f, in.Size+1))
+	if e != nil || int64(len(data)) != in.Size {
 		return nil, plugins.ErrInvalid
 	}
 	return data, ctx.Err()
 }
 
 func (l Local) Import(ctx context.Context, destination []string, name string, data []byte) error {
-	if !plugins.Segment(name) || len(destination) >= 64 || !localPath(append(destination, name)) {
+	return l.publish(ctx, destination, name, bytes.NewReader(data), int64(len(data)))
+}
+
+type guardedReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (g guardedReader) Read(p []byte) (int, error) {
+	if e := g.ctx.Err(); e != nil {
+		return 0, e
+	}
+	return g.r.Read(p)
+}
+func (l Local) publish(ctx context.Context, destination []string, name string, input io.Reader, size int64) error {
+	if !localPath(appendCopy(destination, name)) {
 		return plugins.ErrInvalid
 	}
-	dir, err := l.directory(destination)
-	if err != nil {
-		return err
+	dir, e := l.directory(destination)
+	if e != nil {
+		return e
 	}
 	defer dir.Close()
-	temp := ".files-" + randomID()
-	f, err := dir.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
+	tmp := ".files-" + randomID()
+	f, e := dir.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
+		return e
 	}
-	defer dir.Remove(temp)
-	_, err = f.Write(data)
+	defer dir.Remove(tmp)
+	n, e := io.Copy(f, guardedReader{ctx, input})
+	if e == nil {
+		e = f.Sync()
+	}
 	closeErr := f.Close()
-	if err != nil {
-		return err
+	if e != nil {
+		return e
 	}
 	if closeErr != nil {
 		return closeErr
 	}
+	if size >= 0 && n != size {
+		return plugins.ErrInvalid
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return dir.Link(temp, name)
+	return dir.Link(tmp, name)
+}
+func appendCopy(path []string, name string) []string {
+	return append(append([]string{}, path...), name)
 }

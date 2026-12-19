@@ -5,43 +5,37 @@ import (
 	"errors"
 	"strings"
 	"unicode"
+	"unicode/utf8"
+
+	"github.com/CorrectRoadH/Files/plugins/sdk"
 )
 
-const MaxRead = 32 << 20
+const MaxRead = sdk.MaxRead
 
 var ErrInvalid = errors.New("invalid provider input")
 
-type Entry struct {
-	Name      string `json:"name"`
-	Directory bool   `json:"directory"`
-	Size      int64  `json:"size"`
-}
+type Entry = sdk.Entry
+type Input = sdk.Input
+type Profile = map[string]string
 
-type Profile struct {
-	Host   string `json:"host"`
-	Port   int    `json:"port"`
-	Share  string `json:"share"`
-	User   string `json:"user"`
-	Domain string `json:"domain"`
+type Location struct {
+	ID          string  `json:"id"`
+	Label       string  `json:"label"`
+	Profile     Profile `json:"profile"`
+	SavedSecret bool    `json:"savedSecret"`
 }
-
-type Input struct {
-	ID          string   `json:"id"`
-	Path        []string `json:"path"`
-	Destination []string `json:"destination"`
-	Size        int64    `json:"size"`
-	Profile     Profile  `json:"profile"`
-	Password    string   `json:"password"`
-	Enabled     bool     `json:"enabled"`
-}
-
 type Capability struct {
-	Profile      *Profile `json:"profile,omitempty"`
-	ID           string   `json:"id"`
-	Label        string   `json:"label"`
-	Configurable bool     `json:"configurable"`
-	Enabled      bool     `json:"enabled"`
-	Importable   bool     `json:"importable"`
+	Locations    []Location    `json:"locations,omitempty"`
+	Profile      Profile       `json:"profile,omitempty"`
+	ID           string        `json:"id"`
+	Label        string        `json:"label"`
+	Configurable bool          `json:"configurable"`
+	Enabled      bool          `json:"enabled"`
+	Importable   bool          `json:"importable"`
+	Writable     bool          `json:"writable"`
+	SavedSecret  bool          `json:"savedSecret"`
+	Manifest     *sdk.Manifest `json:"manifest,omitempty"`
+	Revision     string        `json:"revision,omitempty"`
 }
 
 type Provider interface {
@@ -50,14 +44,9 @@ type Provider interface {
 	Read(context.Context, Input) ([]byte, error)
 }
 
-type Configurable interface {
-	Configure(context.Context, Store, Profile) error
-}
-
 func Segment(s string) bool {
-	return len(s) > 0 && len(s) <= 255 && s != "." && s != ".." && !strings.ContainsAny(s, "/\\") && strings.IndexFunc(s, unicode.IsControl) < 0
+	return len(s) > 0 && len(s) <= 255 && utf8.ValidString(s) && s != "." && s != ".." && !strings.ContainsAny(s, "/\\") && strings.IndexFunc(s, unicode.IsControl) < 0
 }
-
 func ValidPath(parts []string) bool {
 	if len(parts) > 64 {
 		return false
@@ -68,11 +57,4 @@ func ValidPath(parts []string) bool {
 		}
 	}
 	return true
-}
-
-// Store is bound by the host. An adapter cannot select a different user or plugin.
-type Store interface {
-	Get(context.Context, string, any) (bool, error)
-	Set(context.Context, string, any) error
-	Delete(context.Context, string) error
 }

@@ -1,97 +1,632 @@
-import { createSignal, For, onMount, onCleanup, Show } from 'solid-js';
-import { Cloud, RefreshCw } from 'lucide-solid';
-import { json, type Provider } from './api';
-type Listing = {
-  id: string;
-  name: string;
-  description: string;
-  version: string;
-  installed: string;
-  update: boolean;
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import {
+  Check,
+  CircleAlert,
+  Download,
+  Globe,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings2,
+  Trash2,
+} from 'lucide-solid';
+import { json, message, type App, type Package, type Session } from './api';
+import { AppIcon, Modal } from './ui';
+
+type Listing = Package & { installed?: string; update?: boolean; conflict?: boolean };
+type Source = {
+  url: string;
+  official: boolean;
+  checked?: number;
+  error?: string;
+  packages: Listing[];
 };
+type Retained = { id: string; source: string; revision: string };
+type Tab = '插件市场' | '已安装' | '来源';
+
+const grants: Record<string, string> = {
+  'files.read': '读取选中文件',
+  'files.metadata': '查看项目大小和元数据',
+  store: '持久保存偏好',
+  collections: '管理插件记录',
+  events: '订阅文件与任务事件',
+  secrets: '使用独立加密存储',
+  cache: '临时缓存数据',
+  vault: '验证卷并读取卷信息',
+  services: '将所选项目交给管理员授权的本机服务',
+};
+export const grantLabel = (key: string) =>
+  grants[key] ||
+  (key.startsWith('storage.') ? '访问 ' + key.slice(8).toUpperCase() + ' 服务器' : key);
+function shortSource(url: string) {
+  try {
+    const u = new URL(url);
+    return u.host === 'raw.githubusercontent.com'
+      ? u.pathname.split('/').slice(1, 3).join('/')
+      : u.host;
+  } catch {
+    return url;
+  }
+}
+
 export default function Catalog(props: {
-  providers: Provider[];
-  busy: boolean;
-  toggle: () => void;
-  configure: () => void;
+  session: Session;
+  update: (s: Session) => void;
+  configure: (id: string) => void;
 }) {
-  const [items, setItems] = createSignal<Listing[]>([]);
+  const [tab, setTab] = createSignal<Tab>('插件市场');
+  const [sources, setSources] = createSignal<Source[]>([]);
+  const [filter, setFilter] = createSignal('');
+  const [newSource, setNewSource] = createSignal('');
   const [checking, setChecking] = createSignal(false);
-  const [status, setStatus] = createSignal('');
-  const controller = new AbortController();
-  onCleanup(() => controller.abort());
-  async function load(refresh = false) {
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal('');
+  const [notice, setNotice] = createSignal('');
+  const [install, setInstall] = createSignal<Listing>();
+  const [remove, setRemove] = createSignal<App>();
+  const [retained, setRetained] = createSignal<Retained[]>([]);
+  const [purge, setPurge] = createSignal<Retained>();
+  const [erase, setErase] = createSignal(false);
+  const [forget, setForget] = createSignal<Source>();
+  const [token, setToken] = createSignal('');
+  const [privateSource, setPrivateSource] = createSignal<Source>();
+  const ctrl = new AbortController();
+  const apps = () => props.session.apps;
+  const all = createMemo(() => sources().flatMap((s) => s.packages || []));
+  const match = (item: Package) =>
+    [item.name, item.description, item.id]
+      .join(' ')
+      .toLowerCase()
+      .includes(filter().trim().toLowerCase());
+  const installed = (id: string) => apps().find((a) => a.id === id);
+  const available = (a: App) => all().find((p) => p.id === a.id && p.source === a.source);
+  const updates = () => apps().filter((a) => available(a)?.update).length;
+  function close() {
+    if (busy()) return;
+    setInstall();
+    setRemove();
+    setForget();
+    setPurge();
+    setPrivateSource();
+    setToken('');
+    setErase(false);
+    setError('');
+  }
+  let check: AbortController | undefined;
+  async function refresh(online: boolean, only?: string, credential = '') {
+    check?.abort();
+    check = new AbortController();
+    const { signal } = check;
     setChecking(true);
-    setStatus('');
+    setError('');
     try {
-      const result = await json<Listing[]>(
-        refresh ? 'check-updates' : 'catalog',
-        {},
-        controller.signal
+      const [urls, kept] = await Promise.all([
+        json<string[]>('plugins/sources', {}, signal),
+        json<Retained[]>('plugins/retained', {}, signal),
+      ]);
+      if (signal.aborted) return;
+      setRetained(kept);
+      const next: Source[] = urls.map(
+        (url, i) =>
+          sources().find((s) => s.url === url) ?? { url, official: i === 0, packages: [] },
       );
-      setItems(result);
-      if (refresh)
-        setStatus(
-          result.some((p) => p.update || !p.installed)
-            ? '有新版本可用，请更新 Files。'
-            : '已检查，插件均为最新版本。'
-        );
+      setSources([...next]);
+      async function load(i: number, fetchRemote: boolean) {
+        const previous = next[i],
+          url = previous.url;
+        if (signal.aborted || (only && only !== url)) return;
+        try {
+          const source = await json<Source>(
+            'plugins/' + (fetchRemote ? 'check-updates' : 'catalog'),
+            { source: url, token: only === url && fetchRemote ? credential : '' },
+            signal,
+          );
+          if (!fetchRemote) source.error = previous.error;
+          next[i] = source;
+        } catch (e) {
+          next[i] = { ...previous, error: message(e) };
+        }
+        if (!signal.aborted) setSources([...next]);
+      }
+      async function round(fetchRemote: boolean) {
+        let cursor = 0;
+        async function worker() {
+          while (!signal.aborted && cursor < urls.length) await load(cursor++, fetchRemote);
+        }
+        await Promise.all(Array.from({ length: Math.min(urls.length, 3) }, worker));
+      }
+      await round(false);
+      if (online && !signal.aborted) await round(true);
     } catch (e) {
-      if (!controller.signal.aborted) setStatus((e as Error).message);
+      if (!signal.aborted) setError(message(e));
     } finally {
-      setChecking(false);
+      if (!signal.aborted) setChecking(false);
     }
   }
-  onMount(() => void load());
+  async function mutate(action: string, payload: object, note: string) {
+    if (busy()) return;
+    check?.abort();
+    setChecking(false);
+    setBusy(true);
+    setNotice('');
+    setError('');
+    try {
+      const next = await json<Session>('plugins/' + action, payload, ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      props.update(next);
+      setBusy(false);
+      close();
+      setNotice(note);
+      if (action === 'add-source') {
+        setNewSource('');
+        await refresh(true);
+      } else await refresh(false);
+    } catch (e) {
+      if (!ctrl.signal.aborted) setError(message(e));
+    } finally {
+      setToken('');
+      setBusy(false);
+    }
+  }
+  onMount(() => void refresh(true));
+  onCleanup(() => {
+    setToken('');
+    check?.abort();
+    ctrl.abort();
+  });
+  function confirmItem(p: Listing) {
+    setInstall(p);
+    setError('');
+    setNotice('');
+  }
+  const errors = () => (
+    <Show when={error()}>
+      <p role="alert">{error()}</p>
+    </Show>
+  );
+  const privateToken = () => (
+    <label>
+      一次性访问令牌（私有仓库可填）
+      <input
+        type="password"
+        autocomplete="off"
+        value={token()}
+        onInput={(e) => setToken(e.currentTarget.value)}
+      />
+    </label>
+  );
   return (
-    <>
-      <div class="toolbar">
-        <a
-          href="https://github.com/CorrectRoadH/Files/tree/main/plugins"
-          target="_blank"
-          rel="noreferrer"
+    <div class="market">
+      <div class="market-bar">
+        <div class="tabs" role="tablist">
+          <For each={['插件市场', '已安装', '来源'] as Tab[]}>
+            {(name) => (
+              <button
+                role="tab"
+                aria-selected={tab() === name}
+                classList={{ active: tab() === name }}
+                onClick={() => {
+                  setTab(name);
+                  setFilter('');
+                  setNotice('');
+                  setError('');
+                }}
+              >
+                {name}
+                <Show when={name === '已安装'}>
+                  <b>{apps().length}</b>
+                </Show>
+              </button>
+            )}
+          </For>
+        </div>
+        <button
+          class="secondary"
+          disabled={busy() || checking()}
+          onClick={() => void refresh(true)}
         >
-          Files 官方目录 ↗
-        </a>
-        <button disabled={checking()} onClick={() => load(true)}>
-          <RefreshCw />
-          {checking() ? '检查中…' : '检查更新'}
+          <RefreshCw classList={{ spin: checking() }} />
+          {checking() ? '正在检查' : '检查更新'}
         </button>
       </div>
-      <p role="status">{status()}</p>
-      <For each={items()}>
-        {(item) => {
-          const provider = () => props.providers.find((p) => p.id === item.id);
-          return (
-            <div class="panel">
-              <h3>
-                <Cloud />
-                {item.name}
-                <em>
-                  {provider() ? (provider()?.enabled ? '已启用' : '已停用') : '需要新版 Files'}
-                </em>
-              </h3>
-              <p>{item.description}</p>
-              <span>
-                v{item.installed || item.version} {item.update ? ' → v' + item.version : ''}
-              </span>
-              <Show when={provider()?.configurable}>
+      <Show when={!install() && !remove() && !forget() && !privateSource() && !purge()}>
+        {errors()}
+      </Show>
+      <Show when={notice()}>
+        <p class="notice">
+          <Check />
+          {notice()}
+        </p>
+      </Show>
+      <For each={sources().filter((s) => s.error)}>
+        {(s) => (
+          <p class="warning">
+            <CircleAlert />
+            {shortSource(s.url)} · {s.error}
+            {s.checked ? '，显示上次同步的目录' : ''}
+          </p>
+        )}
+      </For>
+      <Show when={tab() !== '来源'}>
+        <div class="market-sub">
+          <label class="search">
+            <Search />
+            <input
+              type="search"
+              aria-label="搜索插件"
+              placeholder="搜索插件"
+              value={filter()}
+              onInput={(e) => setFilter(e.currentTarget.value)}
+            />
+          </label>
+          <small>
+            {tab() === '已安装' ? apps().length + ' 个已安装' : all().length + ' 个可用插件'}
+            {updates() ? ' · ' + updates() + ' 个可更新' : ''}
+          </small>
+        </div>
+      </Show>
+      <Show when={tab() === '插件市场'}>
+        <div class="market-grid">
+          <For
+            each={all().filter(match)}
+            fallback={<p class="empty">{checking() ? '正在读取目录…' : '没有匹配的插件'}</p>}
+          >
+            {(p) => {
+              const own = () => installed(p.id);
+              return (
+                <article class="market-card">
+                  <div class="app-heading">
+                    <AppIcon app={p} />
+                    <div>
+                      <h3>{p.name}</h3>
+                      <small>
+                        {shortSource(p.source)} · v{p.version}
+                      </small>
+                    </div>
+                  </div>
+                  <p>{p.description}</p>
+                  <div class="card-actions">
+                    <small>
+                      {p.provider
+                        ? '远程存储'
+                        : p.preview?.length
+                          ? '预览'
+                          : p.page
+                            ? '页面'
+                            : '文件工具'}
+                    </small>
+                    <Show
+                      when={own()?.source === p.source && !p.update && !own()?.damaged}
+                      fallback={
+                        <button
+                          class="primary"
+                          disabled={busy() || p.conflict || (!!own() && own()?.source !== p.source)}
+                          onClick={() => confirmItem(p)}
+                        >
+                          <Download />
+                          {p.conflict && !own()
+                            ? '需先清除原来源数据'
+                            : own()?.source !== p.source && own()
+                              ? '其他来源已安装'
+                              : own()?.damaged
+                                ? '修复'
+                                : p.update
+                                  ? '更新'
+                                  : '安装'}
+                        </button>
+                      }
+                    >
+                      <button
+                        class="secondary"
+                        onClick={() => (own()?.enabled ? props.configure(p.id) : setTab('已安装'))}
+                      >
+                        <Show when={own()?.enabled} fallback="已停用">
+                          <Settings2 />
+                          设置
+                        </Show>
+                      </button>
+                    </Show>
+                  </div>
+                </article>
+              );
+            }}
+          </For>
+        </div>
+      </Show>
+      <Show when={tab() === '已安装'}>
+        <div class="installed-list">
+          <For
+            each={apps().filter(match)}
+            fallback={
+              <div class="empty">
+                <p>{filter() ? '没有匹配的插件' : '还没有安装插件'}</p>
+                <button onClick={() => setTab('插件市场')}>浏览插件市场</button>
+              </div>
+            }
+          >
+            {(a) => (
+              <article class="installed-card">
+                <div class="app-heading">
+                  <AppIcon app={a} />
+                  <div>
+                    <h3>{a.name}</h3>
+                    <Show when={a.permissions?.includes('services')}>
+                      <details>
+                        <summary>服务授权标识</summary>
+                        <code>{a.revision}</code>
+                      </details>
+                    </Show>
+                    <small>
+                      v{a.version} · {shortSource(a.source)} ·{' '}
+                      {a.damaged ? '文件损坏' : a.enabled ? '已启用' : '已停用'}
+                    </small>
+                  </div>
+                </div>
                 <div class="actions">
-                  <button disabled={props.busy} onClick={props.toggle}>
-                    {provider()?.enabled ? '停用' : '启用'}
-                  </button>
-                  <Show when={provider()?.enabled}>
-                    <button class="primary" onClick={props.configure}>
-                      配置连接
+                  <Show when={available(a)?.update && available(a)}>
+                    {(p) => (
+                      <button disabled={busy()} class="primary" onClick={() => confirmItem(p())}>
+                        {a.damaged ? '修复' : '更新至 ' + p().version}
+                      </button>
+                    )}
+                  </Show>
+                  <Show when={a.enabled}>
+                    <button onClick={() => props.configure(a.id)}>
+                      <Settings2 />
+                      设置
                     </button>
                   </Show>
+                  <button
+                    class="secondary"
+                    disabled={busy() || a.damaged}
+                    onClick={() =>
+                      void mutate(
+                        'enable',
+                        { id: a.id, revision: a.revision, enabled: !a.enabled },
+                        a.name + (a.enabled ? ' 已停用' : ' 已启用'),
+                      )
+                    }
+                  >
+                    {a.enabled ? '停用' : '启用'}
+                  </button>
+                  <button
+                    title="卸载"
+                    aria-label={'卸载 ' + a.name}
+                    disabled={busy()}
+                    onClick={() => setRemove(a)}
+                  >
+                    <Trash2 />
+                  </button>
+                </div>
+              </article>
+            )}
+          </For>
+        </div>
+      </Show>
+      <Show when={tab() === '已安装' && retained().length}>
+        <div class="stack">
+          <h3>已卸载插件保留的数据</h3>
+          <For each={retained().filter((r) => r.id.includes(filter().trim()))}>
+            {(r) => (
+              <article class="installed-card">
+                <div>
+                  <strong>{r.id}</strong>
+                  <small>{shortSource(r.source)} · 从原来源重新安装可继续使用</small>
+                </div>
+                <button class="subtle-danger" disabled={busy()} onClick={() => setPurge(r)}>
+                  清除数据
+                </button>
+              </article>
+            )}
+          </For>
+        </div>
+      </Show>
+      <Show when={purge()}>
+        {(r) => (
+          <Modal title="永久清除插件数据" onClose={close}>
+            <div class="stack">
+              <p>将永久删除 {r().id} 的设置、连接、已保存的凭据和插件记录。此操作无法撤销。</p>
+              <code>{r().source}</code>
+              {errors()}
+              <div class="actions">
+                <button onClick={close}>取消</button>
+                <button
+                  class="danger"
+                  disabled={busy()}
+                  onClick={() => void mutate('erase-retained', r(), '已清除保留的数据')}
+                >
+                  永久清除
+                </button>
+              </div>
+            </div>
+          </Modal>
+        )}
+      </Show>
+      <Show when={tab() === '来源'}>
+        <form
+          class="source-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void mutate('add-source', { source: newSource().trim() }, '已添加来源');
+          }}
+        >
+          <label>
+            添加 GitHub 仓库或受信任的目录地址
+            <input
+              required
+              placeholder="owner/repository 或 https://…/catalog.json"
+              value={newSource()}
+              onInput={(e) => setNewSource(e.currentTarget.value)}
+            />
+          </label>
+          <button class="primary" disabled={busy() || checking()}>
+            <Plus />
+            添加来源
+          </button>
+        </form>
+        <For each={sources()}>
+          {(s) => (
+            <article class="source-line">
+              <Globe />
+              <div>
+                <h3>{s.official ? '官方源' : shortSource(s.url)}</h3>
+                <code>{s.url}</code>
+                <small>
+                  {s.packages?.length ?? 0} 个插件 ·{' '}
+                  {s.checked ? new Date(s.checked * 1000).toLocaleString() : '尚未同步'}
+                </small>
+              </div>
+              <Show when={!s.official}>
+                <div class="actions">
+                  <button disabled={checking() || busy()} onClick={() => setPrivateSource(s)}>
+                    凭令牌刷新
+                  </button>
+                  <button disabled={busy()} onClick={() => setForget(s)}>
+                    移除
+                  </button>
                 </div>
               </Show>
+            </article>
+          )}
+        </For>
+      </Show>
+      <Show when={install()}>
+        {(p) => (
+          <Modal title={(p().installed ? '更新' : '安装') + ' ' + p().name} onClose={close}>
+            <div class="stack">
+              <p>{p().description}</p>
+              <div class="technical">
+                <small>下载地址</small>
+                <code>{new URL(p().file, p().source).href}</code>
+                <small>版本</small>
+                <code>
+                  {p().installed ? p().installed + ' → ' : ''}
+                  {p().version} · Files SDK v{p().api}
+                </code>
+                <small>SHA-256</small>
+                <code>{p().sha256}</code>
+              </div>
+              <div>
+                <small>申请的权限</small>
+                <div class="badges">
+                  <For each={p().permissions} fallback={<span>无额外权限</span>}>
+                    {(v) => (
+                      <span>
+                        {installed(p().id) && !installed(p().id)?.permissions?.includes(v)
+                          ? '新增 · '
+                          : ''}
+                        {grantLabel(v)}
+                      </span>
+                    )}
+                  </For>
+                </div>
+              </div>
+              <Show when={!sources().find((s) => s.url === p().source)?.official}>
+                {privateToken()}
+              </Show>
+              <small>请只安装信任的来源。确认后将下载并校验此版本的脚本。</small>
+              {errors()}
+              <div class="actions">
+                <button disabled={busy()} onClick={close}>
+                  取消
+                </button>
+                <button
+                  class="primary"
+                  disabled={busy()}
+                  onClick={() =>
+                    void mutate(
+                      'install',
+                      { id: p().id, source: p().source, revision: p().revision, token: token() },
+                      p().name + ' 已安装 · v' + p().version,
+                    )
+                  }
+                >
+                  <Download />
+                  {busy() ? '正在校验…' : p().installed ? '确认更新' : '下载并安装'}
+                </button>
+              </div>
             </div>
-          );
-        }}
-      </For>
-      <p>内置插件随 Files 更新。检查更新只获取版本和说明。</p>
-    </>
+          </Modal>
+        )}
+      </Show>
+      <Show when={remove()}>
+        {(a) => (
+          <Modal title={'卸载 ' + a().name} onClose={close}>
+            <div class="stack">
+              <p>将停止插件任务，移除代码和全部入口。默认保留数据，供同一来源重新安装时使用。</p>
+              <label class="inline">
+                <input
+                  type="checkbox"
+                  checked={erase()}
+                  onChange={(e) => setErase(e.currentTarget.checked)}
+                />
+                同时永久清除该插件的设置、连接和数据
+              </label>
+              {errors()}
+              <div class="actions">
+                <button onClick={close}>取消</button>
+                <button
+                  class="danger"
+                  disabled={busy()}
+                  onClick={() =>
+                    void mutate(
+                      'remove',
+                      { id: a().id, revision: a().revision, erase: erase() },
+                      a().name + ' 已卸载',
+                    )
+                  }
+                >
+                  确认卸载
+                </button>
+              </div>
+            </div>
+          </Modal>
+        )}
+      </Show>
+      <Show when={forget()}>
+        {(s) => (
+          <Modal title="移除插件来源" onClose={close}>
+            <div class="stack">
+              <p>已安装的插件将保留，重新添加此来源后可继续检查更新。</p>
+              <code>{s().url}</code>
+              {errors()}
+              <div class="actions">
+                <button onClick={close}>取消</button>
+                <button
+                  class="danger"
+                  disabled={busy()}
+                  onClick={() => void mutate('remove-source', { source: s().url }, '已移除来源')}
+                >
+                  确认移除
+                </button>
+              </div>
+            </div>
+          </Modal>
+        )}
+      </Show>
+      <Show when={privateSource()}>
+        {(s) => (
+          <Modal title="凭令牌刷新" onClose={close}>
+            <div class="stack">
+              <code>{s().url}</code>
+              {privateToken()}
+              <div class="actions">
+                <button onClick={close}>取消</button>
+                <button
+                  class="primary"
+                  disabled={checking()}
+                  onClick={() => {
+                    void refresh(true, s().url, token());
+                    close();
+                  }}
+                >
+                  刷新目录
+                </button>
+              </div>
+            </div>
+          </Modal>
+        )}
+      </Show>
+    </div>
   );
 }

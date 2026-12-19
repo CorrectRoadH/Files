@@ -360,3 +360,50 @@ func TestSevenZipListingAndEncryptedZipGuard(t *testing.T) {
 		t.Fatalf("expected ErrPasswordRequired, got %v", err)
 	}
 }
+
+func TestEncryptedArchiveRoundTrip(t *testing.T) {
+	tool, err := findSevenZip()
+	if err != nil {
+		t.Skip("7z unavailable")
+	}
+	r := fixture(t)
+	check(t, r.Mkdir("中文", 0700))
+	check(t, r.WriteFile("中文/a.txt", []byte("example text"), 0600))
+	check(t, r.WriteFile("中文/b.txt", []byte("second"), 0600))
+	const password = "test-archive-pass"
+	cmd := exec.CommandContext(t.Context(), tool, "a", "-mhe=on", "-p", "protected.7z", "中文")
+	cmd.Dir = r.Name()
+	cmd.Stdin = strings.NewReader(password + "\n" + password + "\n")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatal(err, string(b))
+	}
+	src := []string{"protected.7z"}
+	if _, err := ArchiveWithPassword(t.Context(), r, src, ""); !errors.Is(err, ErrPasswordRequired) {
+		t.Fatal("missing prompt", err)
+	}
+	entries, err := ArchiveWithPassword(t.Context(), r, src, password)
+	check(t, err)
+	if len(entries) != 3 || !entries[0].Directory {
+		t.Fatal(entries)
+	}
+	dst := []string{"unpacked"}
+	if err := ExtractWithPassword(t.Context(), r, src, dst, "incorrect"); !errors.Is(err, ErrPasswordRequired) {
+		t.Fatal("wrong password accepted", err)
+	}
+	if _, err := r.Stat("unpacked"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("partial tree", err)
+	}
+	check(t, ExtractWithPassword(t.Context(), r, src, dst, password))
+	for _, name := range []string{"中文/a.txt", "中文/b.txt"} {
+		want, err := r.ReadFile(name)
+		check(t, err)
+		got, err := r.ReadFile("unpacked/" + name)
+		check(t, err)
+		if !bytes.Equal(got, want) {
+			t.Fatal(name)
+		}
+	}
+	if err := ExtractWithPassword(t.Context(), r, src, dst, password); !errors.Is(err, os.ErrExist) {
+		t.Fatal("overwrote output", err)
+	}
+}

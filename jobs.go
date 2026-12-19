@@ -1,0 +1,420 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/CorrectRoadH/Files/plugins"
+	"github.com/CorrectRoadH/Files/plugins/sdk"
+)
+
+const jobsSchema = `CREATE TABLE IF NOT EXISTS files_jobs (
+ id TEXT NOT NULL PRIMARY KEY, username TEXT NOT NULL REFERENCES files_accounts(username) ON DELETE CASCADE,
+ created BIGINT NOT NULL, data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS files_jobs_owner ON files_jobs(username,created);`
+
+type report func(int, string)
+type job struct {
+	ID       string      `json:"id"`
+	Label    string      `json:"label"`
+	Status   string      `json:"status"`
+	Created  int64       `json:"created"`
+	Progress int         `json:"progress"`
+	Message  string      `json:"message"`
+	Result   *sdk.Result `json:"result,omitempty"`
+	Output   []string    `json:"output,omitempty"`
+	Retry    bool        `json:"retry"`
+	Plugin   string      `json:"plugin,omitempty"`
+}
+type jobRequest struct {
+	Invocation  *invocation `json:"invocation,omitempty"`
+	Operation   string      `json:"operation,omitempty"`
+	Paths       [][]string  `json:"paths,omitempty"`
+	Destination []string    `json:"destination,omitempty"`
+	Versions    []string    `json:"versions,omitempty"`
+	Root        []string    `json:"root"`
+	Completed   int         `json:"completed"`
+}
+type jobRecord struct {
+	Job     job        `json:"job"`
+	Request jobRequest `json:"request"`
+}
+type currentJob struct {
+	user, plugin string
+	cancel       context.CancelFunc
+}
+type jobQueue struct {
+	mu      sync.Mutex
+	slots   chan struct{}
+	running map[string]currentJob
+	db      *sql.DB
+}
+
+func newJobQueue(db *sql.DB) *jobQueue {
+	return &jobQueue{db: db, slots: make(chan struct{}, 3), running: make(map[string]currentJob)}
+}
+func (q *jobQueue) revoke(user, plugin string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, c := range q.running {
+		if c.user == user && c.plugin == plugin {
+			c.cancel()
+		}
+	}
+}
+func (q *jobQueue) save(ctx context.Context, user string, rec jobRecord, create bool) error {
+	b, e := json.Marshal(rec)
+	if e != nil || len(b) > 1<<20 {
+		return plugins.ErrInvalid
+	}
+	if create {
+		_, e = q.db.ExecContext(ctx, "INSERT INTO files_jobs VALUES($1,$2,$3,$4)", rec.Job.ID, user, rec.Job.Created, string(b))
+	} else {
+		_, e = q.db.ExecContext(ctx, "UPDATE files_jobs SET data=$1 WHERE id=$2 AND username=$3", string(b), rec.Job.ID, user)
+	}
+	return e
+}
+
+func (q *jobQueue) records(ctx context.Context, a account) ([]jobRecord, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	rows, e := q.db.QueryContext(ctx, "SELECT data FROM files_jobs WHERE username=$1 ORDER BY created DESC,id DESC LIMIT 80", a.Username)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []jobRecord{}
+	for rows.Next() {
+		var raw string
+		var r jobRecord
+		if e = rows.Scan(&raw); e != nil {
+			return nil, e
+		}
+		if json.Unmarshal([]byte(raw), &r) != nil || !slices.Equal(a.Root, r.Request.Root) {
+			continue
+		}
+		if r.Job.Plugin != "" && !a.adminBrowser() {
+			continue
+		}
+		if !a.allow(r.Request.Destination, "read") || slices.ContainsFunc(r.Request.Paths, func(path []string) bool { return !a.allow(path, "read") }) {
+			continue
+		}
+		if _, live := q.running[r.Job.ID]; !live && (r.Job.Status == "queued" || r.Job.Status == "running") {
+			// Replaying a partially committed mutation after an unclean shutdown
+			// could target a new file. Let the owner inspect and retry explicitly.
+			r.Job.Status = "interrupted"
+			r.Job.Message = "服务中断，请核对已完成的项目"
+			r.Job.Retry = true
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+func (s *server) queuePlugin(a account, in invocation, label string) (string, error) {
+	return s.enqueue(a, label, jobRequest{Invocation: &in, Root: a.Root})
+}
+func (s *server) enqueue(a account, label string, input jobRequest) (string, error) {
+	q := s.jobs
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	n := 0
+	for _, c := range q.running {
+		if c.user == a.Username {
+			n++
+		}
+	}
+	if n >= 12 || len(q.running) >= 64 {
+		return "", plugins.ErrQuota
+	}
+	j := job{ID: randomID(), Label: label, Created: time.Now().UnixMilli(), Status: "queued"}
+	if input.Invocation != nil {
+		if !a.adminBrowser() || input.Invocation.Input != "" {
+			return "", plugins.ErrDenied
+		}
+		j.Plugin = input.Invocation.Plugin
+	}
+	rec := jobRecord{Job: j, Request: input}
+	if e := q.save(s.ctx, a.Username, rec, true); e != nil {
+		return "", e
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Minute)
+	q.running[j.ID] = currentJob{a.Username, j.Plugin, cancel}
+	s.workers.Add(1)
+	go func() {
+		defer s.workers.Done()
+		defer cancel()
+		s.process(ctx, a.Username, &rec)
+	}()
+	return j.ID, nil
+}
+
+// The caller holds q.mu, so jobs cannot enter or leave the live set while
+// selecting old records. A long-running job may predate many finished jobs.
+func (q *jobQueue) pruneLocked(user string) {
+	rows, err := q.db.Query("SELECT id FROM files_jobs WHERE username=$1 ORDER BY created DESC,id DESC LIMIT 1000 OFFSET 64", user)
+	if err != nil {
+		return
+	}
+	var stale []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return
+		}
+		if _, live := q.running[id]; !live {
+			stale = append(stale, id)
+		}
+	}
+	rows.Close()
+	for _, id := range stale {
+		_, _ = q.db.Exec("DELETE FROM files_jobs WHERE username=$1 AND id=$2", user, id)
+	}
+}
+
+func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
+	q, j, input := s.jobs, &rec.Job, &rec.Request
+	defer func() {
+		q.mu.Lock()
+		delete(q.running, j.ID)
+		q.pruneLocked(user)
+		q.mu.Unlock()
+	}()
+	var last time.Time
+	progress := func(percent int, msg string) {
+		if percent < 0 || percent > 100 || len(msg) > 512 {
+			return
+		}
+		j.Progress, j.Message = percent, msg
+		if time.Since(last) > 200*time.Millisecond {
+			_ = q.save(ctx, user, *rec, false)
+			last = time.Now()
+		}
+	}
+	run := func() error {
+		select {
+		case q.slots <- struct{}{}:
+			defer func() { <-q.slots }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		j.Status = "running"
+		if e := q.save(ctx, user, *rec, false); e != nil {
+			return e
+		}
+		if input.Invocation != nil {
+			p, e := s.auth.Lookup(ctx, user)
+			if e != nil || !p.Admin || !slices.Equal(input.Root, p.Root) {
+				return plugins.ErrDenied
+			}
+			a, e := s.scope(p)
+			if e != nil {
+				return e
+			}
+			defer a.local.root.Close()
+			out, e := s.execute(ctx, a, *input.Invocation, progress)
+			if e != nil {
+				return e
+			}
+			raw, _ := json.Marshal(out.Result)
+			if len(raw) > 256<<10 || out.Result.Password || out.Result.Prompt != "" {
+				return plugins.ErrInvalid
+			}
+			j.Result = &out.Result
+			return nil
+		}
+		for i := input.Completed; i < len(input.Paths); i++ {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			p, e := s.auth.Lookup(ctx, user)
+			if e != nil || !slices.Equal(input.Root, p.Root) {
+				return plugins.ErrDenied
+			}
+			a, e := s.scope(p)
+			if e != nil {
+				return e
+			}
+			path := input.Paths[i]
+			if !a.allow(path, "read") {
+				a.local.root.Close()
+				return plugins.ErrDenied
+			}
+			s.mutations.Lock()
+			item, e := a.local.stat(path)
+			if e == nil && (i >= len(input.Versions) || item.Version != input.Versions[i]) {
+				e = plugins.ErrStale
+			}
+			dest := input.Destination
+			if input.Operation == "move" {
+				dest = appendCopy(dest, item.Name)
+			}
+			if e == nil {
+				e = s.mutate(ctx, a, input.Operation, path, dest)
+			}
+			s.mutations.Unlock()
+			a.local.root.Close()
+			if e != nil {
+				return e
+			}
+			input.Completed = i + 1
+			if input.Operation != "trash" {
+				j.Output = appendCopy(input.Destination, item.Name)
+			}
+			progress(100*(i+1)/len(input.Paths), item.Name)
+			if e = q.save(context.Background(), user, *rec, false); e != nil {
+				return e
+			}
+		}
+		return nil
+	}
+	e := run()
+	event := "jobCompleted"
+	j.Status, j.Progress, j.Message = "done", 100, "已完成"
+	if e != nil {
+		j.Status, j.Message, j.Retry, event = "failed", "操作失败，请检查文件和权限", true, "jobFailed"
+		if len(input.Paths) > 0 {
+			j.Progress = input.Completed * 100 / len(input.Paths)
+		} else {
+			j.Progress = 0
+		}
+		switch {
+		case errors.Is(e, context.Canceled) || ctx.Err() != nil:
+			j.Status = "cancelled"
+			j.Message = "已取消，已完成的项目保留"
+		case errors.Is(e, fs.ErrExist):
+			j.Message = "目标有同名项目，未覆盖"
+		case errors.Is(e, plugins.ErrStale):
+			j.Message = "文件或插件版本已改变，请重新选择"
+			j.Retry = false
+		}
+	}
+	_ = q.save(context.Background(), user, *rec, false)
+	if p, err := s.auth.Lookup(s.ctx, user); err == nil && p.Admin {
+		s.emit(user, event, map[string]any{"type": event, "job": j.ID, "action": j.Label})
+	}
+}
+func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
+	if a.Token {
+		deny(w)
+		return
+	}
+	var in struct {
+		ID          string
+		Operation   string
+		Paths       [][]string
+		Destination []string
+	}
+	if !decode(r, &in) {
+		badInput(w)
+		return
+	}
+	op := r.PathValue("action")
+	q := s.jobs
+	if op == "submit" {
+		labels := map[string]string{"move": "移动", "import": "复制", "trash": "移入回收站"}
+		if labels[in.Operation] == "" || len(in.Paths) == 0 || len(in.Paths) > 500 || !a.allow(in.Destination, "read") {
+			badInput(w)
+			return
+		}
+		req := jobRequest{Operation: in.Operation, Paths: in.Paths, Destination: in.Destination, Root: a.Root}
+		for i, path := range in.Paths {
+			if !a.allow(path, "read") || len(path) == 0 {
+				deny(w)
+				return
+			}
+			for _, other := range in.Paths[:i] {
+				n := min(len(path), len(other))
+				if slices.Equal(path[:n], other[:n]) {
+					badInput(w)
+					return
+				}
+			}
+			st, e := a.local.stat(path)
+			if e != nil {
+				badInput(w)
+				return
+			}
+			req.Versions = append(req.Versions, st.Version)
+		}
+		id, e := s.enqueue(a, labels[in.Operation]+" · "+in.Paths[0][len(in.Paths[0])-1], req)
+		if e != nil {
+			pluginFailure(w, e)
+			return
+		}
+		send(w, 202, map[string]string{"id": id})
+		return
+	}
+	records, e := q.records(r.Context(), a)
+	if e != nil {
+		result(w, nil, e)
+		return
+	}
+	list := []job{}
+	for _, rec := range records {
+		j := rec.Job
+		if op == "list" {
+			if len(list) < 40 || j.Status == "running" || j.Status == "queued" {
+				list = append(list, j)
+			}
+			continue
+		}
+		if in.ID != j.ID {
+			continue
+		}
+		switch op {
+		case "result":
+			if j.Result == nil || rec.Request.Invocation == nil || !a.adminBrowser() {
+				deny(w)
+				return
+			}
+			// The historical result remains available even if its inputs moved.
+			// Only offer follow-up commands for the exact original selection.
+			inv := rec.Request.Invocation
+			items, _ := a.selection(*inv)
+			send(w, 200, map[string]any{"result": j.Result, "items": items, "directory": inv.Directory})
+			return
+		case "cancel":
+			q.mu.Lock()
+			if c, ok := q.running[in.ID]; ok && c.user == a.Username {
+				c.cancel()
+			}
+			q.mu.Unlock()
+			send(w, 200, true)
+			return
+		case "retry":
+			if !j.Retry {
+				badInput(w)
+				return
+			}
+			id, e := s.enqueue(a, j.Label, rec.Request)
+			if e != nil {
+				pluginFailure(w, e)
+				return
+			}
+			send(w, 202, map[string]string{"id": id})
+			return
+		case "dismiss":
+			if j.Status == "running" || j.Status == "queued" {
+				badInput(w)
+				return
+			}
+			_, e = s.db.ExecContext(r.Context(), "DELETE FROM files_jobs WHERE id=$1 AND username=$2", in.ID, a.Username)
+			result(w, true, e)
+			return
+		}
+	}
+	if op == "list" {
+		send(w, 200, list)
+		return
+	}
+	fail(w, 404, "任务不存在")
+}

@@ -9,6 +9,8 @@
   ffmpeg,
   poppler-utils,
   rclone,
+  _7zz,
+  cryptsetup,
 }:
 stdenv.mkDerivation {
   pname = "files";
@@ -26,7 +28,8 @@ stdenv.mkDerivation {
 
   installPhase = ''
     runHook preInstall
-    ar p "$src" data.tar.xz | tar -xJ ./usr/lib/files/files ./usr/bin/files
+    archive="$(ar t "$src" | grep -m1 '^data\.tar\.')"
+    ar p "$src" "$archive" | tar -xf - ./usr/lib/files/files ./usr/bin/files
     mkdir -p "$out/lib/files" "$out/bin"
     mv usr/lib/files/files "$out/lib/files/files"
     mv usr/bin/files "$out/bin/files"
@@ -40,7 +43,7 @@ stdenv.mkDerivation {
       --replace-fail '/usr/lib/files/files' "$out/lib/files/files"
 
     wrapProgram "$out/bin/files" \
-      --prefix PATH : "${lib.makeBinPath [ ffmpeg poppler-utils rclone ]}"
+      --prefix PATH : "${lib.makeBinPath [ ffmpeg poppler-utils rclone _7zz cryptsetup ]}"
     runHook postInstall
   '';
 

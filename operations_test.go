@@ -93,7 +93,7 @@ func TestUploadRequiresSessionAndRefusesOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := testLocal(t)
-	h := newServer(db, l, plugins.SMB{}).handler()
+	h := testServer(t, db, l).handler()
 	for _, tc := range []struct {
 		cookie bool
 		status int

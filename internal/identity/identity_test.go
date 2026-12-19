@@ -34,6 +34,7 @@ func setup(t *testing.T) *fixture {
 	t.Setenv("FILES_ROOT", root)
 	t.Setenv("FILES_PUBLIC_URL", "")
 	t.Setenv("FILES_PORT", "8317")
+	t.Setenv("FILES_HOST", "")
 	t.Setenv("FILES_MASTER_KEY", "")
 	t.Setenv("FILES_OIDC_ISSUER", "")
 	db, err := sql.Open("sqlite3", ":memory:")
@@ -73,6 +74,7 @@ func (f *fixture) post(path string, v any, status int, cookies ...*http.Cookie) 
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Requested-With", "XMLHttpRequest")
 	r.Header.Set("Origin", f.origin)
+	r.RemoteAddr = "127.0.0.1:55123"
 	for _, c := range cookies {
 		r.AddCookie(c)
 	}
@@ -281,6 +283,53 @@ func TestPublicIP(t *testing.T) {
 		if c.Secure != strings.HasPrefix(origin, "https://") {
 			t.Fatal("wrong cookie transport")
 		}
+	}
+}
+
+func TestSetupBoundary(t *testing.T) {
+	f := setup(t)
+	if _, err := f.db.Exec("DELETE FROM files_accounts"); err != nil {
+		t.Fatal(err)
+	}
+	for _, remote := range []string{"192.0.2.1:55123", "127.0.0.1:55123"} {
+		r := httptest.NewRequest("POST", f.origin+"/api/account/setup", strings.NewReader(encode(object{"user": "owner", "password": password})))
+		r.RemoteAddr = remote
+		r.Header.Set("Origin", f.origin)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Requested-With", "XMLHttpRequest")
+		if strings.HasPrefix(remote, "127.") {
+			r.Header.Set("X-Forwarded-For", "192.0.2.1")
+		}
+		w := httptest.NewRecorder()
+		f.mux.ServeHTTP(w, r)
+		if w.Code != 403 {
+			t.Fatal(remote, w.Code)
+		}
+	}
+	if err := f.Initialize(t.Context(), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FILES_HOST", "0.0.0.0")
+	if err := f.Initialize(t.Context(), "", ""); err == nil {
+		t.Fatal("unauthenticated remote setup")
+	}
+	f.post("account/setup", object{"user": "owner", "password": password}, 403)
+	t.Setenv("FILES_HOST", "127.0.0.1")
+	t.Setenv("FILES_PUBLIC_URL", "https://files.example.com")
+	if err := f.Initialize(t.Context(), "", ""); err == nil {
+		t.Fatal("unauthenticated proxied setup")
+	}
+	if err := f.Initialize(t.Context(), "owner", password); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := f.Lookup(t.Context(), "owner"); err != nil || !p.Admin {
+		t.Fatal(p, err)
+	}
+	if err := f.Initialize(t.Context(), "other", password); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Lookup(t.Context(), "other"); err == nil {
+		t.Fatal("repeated setup")
 	}
 }
 

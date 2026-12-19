@@ -10,7 +10,16 @@
 - **在线编辑与历史版本**：直接在浏览器编辑 UTF-8 文本并保留最近 30 个历史版本，可随时对比与回退。
 - **安全分享**：创建公开链接或指定站内用户分享，独立控制密码、有效期、下载与上传权限，随时撤销。
 - **多用户与安全登录**：按用户与用户组分目录控制读取、下载、写入与删除权限；支持双重验证（TOTP 与一次性恢复码）、通行密钥（Passkey）、单点登录（OIDC）、可撤销 API 令牌与活动审计。
-- **按需扩展**：内置插件目录，可按需安装扩展应用，接入 SMB / S3 / WebDAV 等远程位置或更多文件工具。
+- **按需扩展**。从 GitHub 在线目录安装 SMB、S3、WebDAV、EPUB 阅读器、查重、文件备注等插件。安装后独立更新。
+
+## 连接 NAS 与安装插件
+
+1. 管理员打开「插件」，Files 读取 [官方目录](https://raw.githubusercontent.com/CorrectRoadH/Files/main/plugins/catalog.json)。初始安装只有本地文件系统。浏览市场和检查更新只请求目录 JSON。
+2. 找到「SMB 共享」，点击「安装」，核对下载地址、版本、权限和 SHA-256，再点击「下载并安装」。服务端需要安装支持 SMB 的 rclone。
+3. 打开「SMB 共享 设置」，填写服务器、端口、共享名、用户名和密码，点击「连接并浏览」。连接会立即出现在左侧「位置」。可添加多条连接。远程位置支持只读浏览、预览、下载和导入本地，单文件上限 32 MiB。
+4. 重新打开市场或选择「检查更新」。在「已安装」中确认新版本即可更新，保留配置、数据和停用状态。停用会撤下入口，卸载时可选择是否清除数据。
+
+市场和插件仅供管理员浏览器会话使用。临时密码离开位置或闲置 5 分钟会清除，配置 `FILES_MASTER_KEY` 后可选择加密保存。更多源、钩子、设置页和持久化示例见 [插件开发指南](plugins/README.md)。
 
 ---
 
@@ -26,6 +35,7 @@
 
 ```sh
 mkdir -p files/data && cd files
+sudo chown 10001:10001 data    # 仅用于刚创建的空目录
 curl -fsSLO https://raw.githubusercontent.com/CorrectRoadH/Files/main/deploy/compose.yaml
 ```
 
@@ -66,14 +76,16 @@ sudo apt install ./files_*_"$(dpkg --print-architecture)".deb
 如需媒体缩略图/字幕、PDF 首页预览与正文搜索、SMB 或 VeraCrypt 扩展支持，建议一并安装推荐组件：
 
 ```sh
-sudo apt install ffmpeg poppler-utils rclone cryptsetup
+sudo apt install ffmpeg poppler-utils rclone cryptsetup 7zip
 ```
 
 2. **以当前用户直接启动**（默认使用 `~/Files` 与 `~/.local/state/files/files.sqlite`）：
 
 ```sh
-FILES_ADMIN=admin FILES_PASSWORD="请替换为至少12位的强密码" files
+files
 ```
+
+仅限直接监听回环地址且未配置公开 URL 时，可在 <http://localhost:8317> 设置首个管理员。对外提供服务前先完成初始化，或使用环境变量指定初始管理员。
 
 3. **或以 `systemd` 系统服务运行**（自动创建 `files` 用户、`/var/lib/files/data` 与 `/var/lib/files/db`）：
 
@@ -156,7 +168,7 @@ Files 默认只监听本机回环地址，不直接裸露到公网。
 openssl rand -base64 32
 ```
 
-该密钥只存在于环境变量中、不会写入数据库，请妥善备份，丢失将导致已绑定的验证器无法解密。
+主密钥还保护已保存的远程凭据和插件机密。请在数据库外单独备份，迁移时保留同一密钥。
 
 ### 切换到 PostgreSQL
 

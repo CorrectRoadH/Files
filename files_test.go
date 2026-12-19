@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -34,7 +35,7 @@ func checkStore(t *testing.T, db *sql.DB) {
 	t.Helper()
 	ctx := t.Context()
 	a := scopedStore{db, "a", "smb"}
-	if err := a.Set(ctx, "profile", plugins.Profile{Share: "中文"}); err != nil {
+	if err := a.Set(ctx, "profile", plugins.Profile{"share": "中文"}); err != nil {
 		t.Fatal(err)
 	}
 	var p plugins.Profile
@@ -49,7 +50,7 @@ func checkStore(t *testing.T, db *sql.DB) {
 	if err := a.Set(ctx, "big", strings.Repeat("a", 16385)); err == nil {
 		t.Fatal("accepted oversize record")
 	}
-	if ok, err := a.Get(ctx, "profile", &p); !ok || err != nil || p.Share != "中文" {
+	if ok, err := a.Get(ctx, "profile", &p); !ok || err != nil || p["share"] != "中文" {
 		t.Fatal("record mismatch", err)
 	}
 	if err := a.Delete(ctx, "profile"); err != nil {
@@ -72,6 +73,8 @@ func TestPostgresMigration(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO files_sessions VALUES ('key','a',111); INSERT INTO files_plugin_data VALUES ('a','smb','profile','{}')"); err != nil {
 		t.Fatal(err)
 	}
+	rev := seedPlugin(t, db, "inspector")
+	seedData(t, db, "inspector", rev, false)
 	db.Close()
 	source, err := openSource(ctx, src)
 	if err != nil {
@@ -122,6 +125,7 @@ func TestPostgresMigration(t *testing.T) {
 		t.Fatal("migrated sessions", err)
 	}
 	checkStore(t, target)
+	seedData(t, target, "inspector", rev, true)
 }
 
 func TestLocal(t *testing.T) {
@@ -156,9 +160,48 @@ func TestLocal(t *testing.T) {
 	}
 }
 
+func testServer(t *testing.T, db *sql.DB, l Local) *server {
+	t.Helper()
+	t.Setenv("FILES_ROOT", l.root.Name())
+	app, e := newServer(db, l)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(app.close)
+	return app
+}
+func seedPlugin(t *testing.T, db *sql.DB, id string) string {
+	t.Helper()
+	b, e := os.ReadFile("plugins/catalog.json")
+	if e != nil {
+		t.Fatal(e)
+	}
+	var doc struct{ Plugins []plugins.Package }
+	if e = json.Unmarshal(b, &doc); e != nil {
+		t.Fatal(e)
+	}
+	for _, p := range doc.Plugins {
+		if p.ID != id {
+			continue
+		}
+		code, e := os.ReadFile("plugins/" + p.File)
+		if e != nil {
+			t.Fatal(e)
+		}
+		raw, _ := json.Marshal(p)
+		revision := p.Revision(plugins.Official)
+		if _, e = db.Exec("INSERT INTO files_extensions VALUES('a',$1,$2,$3,$4,1,$5)", p.ID, plugins.Official, string(raw), string(code), revision); e != nil {
+			t.Fatal(e)
+		}
+		return revision
+	}
+	t.Fatal("no test package", id)
+	return ""
+}
+
 func TestSessionAndPlugin(t *testing.T) {
 	db, _ := newTestDB(t)
-	h := newServer(db, Local{}, plugins.SMB{}).handler()
+	h := testServer(t, db, testLocal(t)).handler()
 	if _, err := db.Exec("INSERT INTO files_sessions VALUES ($1,'a',9999999999)", tokenHash("test")); err != nil {
 		t.Fatal(err)
 	}
@@ -178,12 +221,22 @@ func TestSessionAndPlugin(t *testing.T) {
 		return rec.Body.String()
 	}
 	post("session", "{}", false, 401)
-	resp := post("providers/smb/save", `{"profile":{"host":"nas","user":"u","share":"Books","port":445},"password":"do-not-save"}`, true, 200)
+	if session := post("session", "{}", true, 200); strings.Contains(session, "smb") || !strings.Contains(session, `"apps":[]`) {
+		t.Fatal("bundled app", session)
+	}
+	rev := seedPlugin(t, db, "smb")
+	resp := post("providers/smb/save", `{"revision":"`+rev+`","profile":{"host":"nas","user":"u","share":"Books","port":"445"},"secrets":{"password":"do-not-save"}}`, true, 200)
 	if !strings.Contains(resp, "Books") || strings.Contains(resp, "do-not-save") {
 		t.Fatal(resp)
 	}
-	post("providers/smb/enable", `{"enabled":false}`, true, 200)
-	post("providers/smb/list", "{}", true, 403)
+	if session := post("session", "{}", true, 200); !strings.Contains(session, "Books") || strings.Contains(session, "do-not-save") {
+		t.Fatal(session)
+	}
+	resp = post("plugins/enable", `{"id":"smb","revision":"`+rev+`","enabled":false}`, true, 200)
+	if strings.Contains(resp, "Books") {
+		t.Fatal("disabled connection surfaced", resp)
+	}
+	post("providers/smb/list", `{"revision":"`+rev+`"}`, true, 409)
 	post("providers/local/read", `{"path":[".."]}`, true, 400)
 	post("logout", "{}", true, 200)
 	post("session", "{}", true, 401)
@@ -193,21 +246,21 @@ func TestSMB(t *testing.T) {
 	if os.Getenv("FILES_TEST_SMB") != "1" {
 		t.Skip("requires isolated fixture")
 	}
-	s := plugins.SMB{Binary: os.Getenv("RCLONE_BIN")}
-	i := plugins.Input{Profile: plugins.Profile{Host: "127.0.0.1", Port: 21445, Share: "Books", User: os.Getenv("FILES_TEST_SMB_USER")}, Password: os.Getenv("FILES_TEST_SMB_PASSWORD"), Path: []string{"中文"}}
-	entries, err := s.List(t.Context(), i)
+	s := plugins.Transport{Binary: os.Getenv("RCLONE_BIN")}
+	i := plugins.Input{Profile: plugins.Profile{"host": "127.0.0.1", "port": "21445", "share": "Books", "user": os.Getenv("FILES_TEST_SMB_USER"), "domain": "WORKGROUP"}, Secrets: plugins.Profile{"password": os.Getenv("FILES_TEST_SMB_PASSWORD")}, Path: []string{"中文"}}
+	entries, err := s.List(t.Context(), "smb", i)
 	if err != nil || len(entries) != 1 {
 		t.Fatal(entries, err)
 	}
 	i.Path = append(i.Path, entries[0].Name)
 	i.Size = entries[0].Size
-	data, err := s.Read(t.Context(), i)
+	data, err := s.Read(t.Context(), "smb", i)
 	if err != nil || string(data) != "Hello from Samba\n" {
 		t.Fatal(string(data), err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err = s.Read(ctx, i); err == nil {
+	if _, err = s.Read(ctx, "smb", i); err == nil {
 		t.Fatal("ignored cancellation")
 	}
 }
@@ -216,7 +269,8 @@ func TestSafeDefaults(t *testing.T) {
 	if _, err := openDB(t.Context(), "sqlite", "relative.db"); err == nil {
 		t.Fatal("relative path accepted")
 	}
-	h := newServer(nil, Local{}, plugins.SMB{}).handler()
+	db, _ := newTestDB(t)
+	h := testServer(t, db, testLocal(t)).handler()
 	for _, origin := range []string{"", "https://untrusted.example"} {
 		r := httptest.NewRequest("POST", "http://localhost/api/login", strings.NewReader("{}"))
 		r.Header.Set("Content-Type", "application/json")

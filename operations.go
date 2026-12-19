@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -22,7 +22,15 @@ const trashName = ".files-trash"
 var trashID = regexp.MustCompile("^[0-9a-f]{64}$")
 
 func localPath(p []string) bool {
-	return plugins.ValidPath(p) && (len(p) == 0 || p[0] != trashName)
+	if !plugins.ValidPath(p) {
+		return false
+	}
+	for _, part := range p {
+		if strings.HasPrefix(part, ".files-") {
+			return false
+		}
+	}
+	return true
 }
 
 // Pin each directory before the next lookup, refusing symlinks even when they
@@ -247,26 +255,4 @@ func result(w http.ResponseWriter, v any, err error) {
 	default:
 		send(w, 200, v)
 	}
-}
-
-func (s *server) upload(w http.ResponseWriter, r *http.Request) {
-	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
-	default:
-		fail(w, 429, "请稍后重试")
-		return
-	}
-	dir := r.URL.Query()["dir"]
-	name := r.URL.Query().Get("name")
-	if !localPath(dir) || !plugins.Segment(name) {
-		fail(w, 400, "无效文件名")
-		return
-	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, plugins.MaxRead))
-	if err != nil {
-		fail(w, 413, "上传失败，文件上限 32 MiB")
-		return
-	}
-	result(w, true, s.local.Import(r.Context(), dir, name, data))
 }

@@ -23,6 +23,10 @@ services:
       FILES_PUBLIC_URL: ${FILES_PUBLIC_URL:-}
       # 开启 TOTP 双重验证等加密功能时配置（openssl rand -base64 32）
       FILES_MASTER_KEY: ${FILES_MASTER_KEY:-}
+      FILES_PLUGIN_ORIGINS: ${FILES_PLUGIN_ORIGINS:-}
+      FILES_OIDC_ISSUER: ${FILES_OIDC_ISSUER:-}
+      FILES_OIDC_CLIENT_ID: ${FILES_OIDC_CLIENT_ID:-}
+      FILES_OIDC_CLIENT_SECRET: ${FILES_OIDC_CLIENT_SECRET:-}
     volumes:
       # 业务文件根目录（保留目录 .files-trash 位于其中，请一并备份）
       - ${FILES_DATA_DIR:-./data}:/data

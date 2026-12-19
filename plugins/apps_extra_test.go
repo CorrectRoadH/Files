@@ -1,0 +1,191 @@
+package plugins
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/CorrectRoadH/Files/plugins/sdk"
+)
+
+func loadCatalogPackage(t *testing.T, id string) (*Program, Package) {
+	t.Helper()
+	list, err := parse([]byte(read(t, "catalog.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range list {
+		if p.ID == id {
+			prog, err := compile(t.Context(), p, read(t, p.File))
+			if err != nil {
+				t.Fatalf("compile %s: %v", id, err)
+			}
+			return prog, p
+		}
+	}
+	t.Fatalf("package %s not found in catalog.json", id)
+	return nil, Package{}
+}
+
+func TestDuplicatesPlugin(t *testing.T) {
+	prog, _ := loadCatalogPackage(t, "duplicates")
+	ctx := t.Context()
+	items := []sdk.Item{
+		{Entry: Entry{Name: "a.bin", Size: 100}},
+		{Entry: Entry{Name: "b.bin", Size: 100}},
+		{Entry: Entry{Name: "unique.bin", Size: 200}},
+	}
+	r, err := prog.Call(ctx, sdk.Request{Hook: "matches", Items: items}, nil)
+	if err != nil || !r.Matched {
+		t.Fatalf("matches: %+v %v", r, err)
+	}
+	hashed := 0
+	r, err = prog.Call(ctx, sdk.Request{Hook: "run", Action: "scan", Items: items}, func(_ context.Context, method string, args []json.RawMessage) (any, error) {
+		switch method {
+		case "jobs.report":
+			return nil, nil
+		case "files.hash":
+			hashed++
+			var idx int
+			_ = json.Unmarshal(args[0], &idx)
+			if idx == 0 || idx == 1 {
+				return "deadbeef000011112222333344445555", nil
+			}
+			t.Fatalf("unexpected hash of unique-size file idx=%d", idx)
+		}
+		return nil, nil
+	})
+	if err != nil || hashed != 2 || len(r.Rows) != 3 || !strings.Contains(r.Rows[2][1], "1 组重复") {
+		t.Fatalf("duplicates run: hashed=%d res=%+v err=%v", hashed, r, err)
+	}
+}
+
+func TestDiskUsagePlugin(t *testing.T) {
+	prog, _ := loadCatalogPackage(t, "disk-usage")
+	ctx := t.Context()
+
+	// Rank selected folder + file.
+	r, err := prog.Call(ctx, sdk.Request{
+		Hook:   "run",
+		Action: "rank",
+		Items: []sdk.Item{
+			{Entry: Entry{Name: "photos", Directory: true}},
+			{Entry: Entry{Name: "notes.txt", Size: 500}},
+		},
+	}, func(_ context.Context, method string, args []json.RawMessage) (any, error) {
+		switch method {
+		case "jobs.report":
+			return nil, nil
+		case "files.stat":
+			return map[string]any{"size": 1500, "files": 3, "folders": 1, "modified": "2026-12-19T00:00:00Z"}, nil
+		}
+		return nil, nil
+	})
+	if err != nil || len(r.Rows) != 3 || r.Rows[0][0] != "photos" || !strings.Contains(r.Rows[0][4], "75.0%") {
+		t.Fatalf("rank: %+v %v", r, err)
+	}
+
+	// Directory extension breakdown.
+	r, err = prog.Call(ctx, sdk.Request{
+		Hook:   "run",
+		Action: "dir-types",
+		Items:  []sdk.Item{{Entry: Entry{Name: "media", Directory: true}}},
+	}, func(_ context.Context, method string, _ []json.RawMessage) (any, error) {
+		if method == "files.list" {
+			return []Entry{
+				{Name: "a.mp4", Size: 800},
+				{Name: "b.mp4", Size: 200},
+				{Name: "cover.png", Size: 100},
+				{Name: "sub", Directory: true},
+			}, nil
+		}
+		return nil, nil
+	})
+	if err != nil || len(r.Rows) != 3 || r.Rows[0][0] != ".mp4" || r.Rows[0][1] != "2" {
+		t.Fatalf("dir-types: %+v %v", r, err)
+	}
+}
+
+func TestTextToolsPlugin(t *testing.T) {
+	prog, _ := loadCatalogPackage(t, "text-tools")
+	ctx := t.Context()
+
+	// CSV table preview.
+	r, err := prog.Call(ctx, sdk.Request{
+		Hook:   "run",
+		Action: "structure",
+		Items:  []sdk.Item{{Entry: Entry{Name: "data.csv", Size: 64}}},
+	}, func(_ context.Context, method string, _ []json.RawMessage) (any, error) {
+		if method == "files.text" {
+			return "姓名,金额,备注\n\"张,三\",120,OK\n李四,80,完成\n", nil
+		}
+		return nil, nil
+	})
+	if err != nil || len(r.Columns) != 3 || len(r.Rows) != 2 || r.Rows[0][0] != "张,三" {
+		t.Fatalf("csv structure: %+v %v", r, err)
+	}
+
+	// Diff two files.
+	r, err = prog.Call(ctx, sdk.Request{
+		Hook:   "run",
+		Action: "diff",
+		Items: []sdk.Item{
+			{Entry: Entry{Name: "v1.txt", Size: 20}},
+			{Entry: Entry{Name: "v2.txt", Size: 20}},
+		},
+	}, func(_ context.Context, method string, args []json.RawMessage) (any, error) {
+		if method == "files.text" {
+			var idx int
+			_ = json.Unmarshal(args[0], &idx)
+			if idx == 0 {
+				return "line1\nold\nline3", nil
+			}
+			return "line1\nnew\nline3", nil
+		}
+		return nil, nil
+	})
+	if err != nil || len(r.Rows) != 2 || r.Rows[0][0] != "-" || r.Rows[1][0] != "+" {
+		t.Fatalf("diff: %+v %v", r, err)
+	}
+}
+
+func TestFileNotesPlugin(t *testing.T) {
+	m := fixture(t)
+	ctx := t.Context()
+	prog, pkg := loadCatalogPackage(t, "file-notes")
+	if _, err := m.db.Exec(`INSERT INTO files_extensions VALUES('a','file-notes','t','d','s',1,'r1')`); err != nil {
+		t.Fatal(err)
+	}
+	data := m.Data("a", pkg.ID, "r1")
+
+	item := sdk.Item{Entry: Entry{Name: "invoice.pdf"}, Path: []string{"2026", "invoice.pdf"}}
+	// Prompt when input empty.
+	r, err := prog.Call(ctx, sdk.Request{Hook: "run", Action: "edit", Items: []sdk.Item{item}}, data.Call)
+	if err != nil || r.Prompt == "" {
+		t.Fatalf("expected prompt, got %+v %v", r, err)
+	}
+	// Save note with tags.
+	r, err = prog.Call(ctx, sdk.Request{Hook: "run", Action: "edit", Items: []sdk.Item{item}, Input: "机票报销 #财务 #2026"}, data.Call)
+	if err != nil || !strings.Contains(r.Text, "#财务") {
+		t.Fatalf("save note: %+v %v", r, err)
+	}
+	// Move event migrates note automatically.
+	_, err = prog.Call(ctx, sdk.Request{
+		Hook:  "onEvent",
+		Event: json.RawMessage(`{"type":"moved","path":["2026","invoice.pdf"],"destination":["archive","invoice.pdf"]}`),
+	}, data.Call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Filter by tag finds moved path.
+	r, err = prog.Call(ctx, sdk.Request{Hook: "run", Action: "filter", Input: "#财务"}, data.Call)
+	if err != nil || len(r.Rows) != 1 || r.Rows[0][0] != "archive/invoice.pdf" {
+		t.Fatalf("filter after move: %+v %v", r, err)
+	}
+	// Page lists note.
+	r, err = prog.Call(ctx, sdk.Request{Hook: "page"}, data.Call)
+	if err != nil || len(r.Rows) != 1 || r.Rows[0][0] != "archive/invoice.pdf" {
+		t.Fatalf("page: %+v %v", r, err)
+	}
+}

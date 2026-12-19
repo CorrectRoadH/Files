@@ -5,6 +5,8 @@ deploy
 docs
 nix
 packaging
+plugins/catalog.json
+plugins/apps
 web/dist
 web/node_modules
 *.sqlite

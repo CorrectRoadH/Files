@@ -1,71 +1,90 @@
 import { render } from 'solid-js/web';
 import { createSignal, onMount, onCleanup, Show } from 'solid-js';
-import { ArrowRight } from 'lucide-solid';
-import { json, type Session } from './api';
+import { json, message, type Session } from './api';
+import Login from './identity/Login';
+import { Shared } from './sharing/Shares';
 import Workspace from './Workspace';
 import './style.css';
 
+const sharedToken = () => /^#\/share\/([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
+
 function App() {
   const [session, setSession] = createSignal<Session>();
+  const [token, setToken] = createSignal(sharedToken());
+  const [showLogin, setShowLogin] = createSignal(false);
+  const [ready, setReady] = createSignal(false);
   const [error, setError] = createSignal('');
-  const [busy, setBusy] = createSignal(true);
   const clear = () => {
     setSession(undefined);
     setError('');
+    if (!sharedToken() && ready()) history.replaceState(null, '', location.pathname);
   };
-  onMount(async () => {
-    window.addEventListener('expired', clear);
+  function route() {
+    setToken(sharedToken());
+    setShowLogin(false);
+  }
+  async function resume() {
     try {
-      setSession(await json<Session>('session'));
+      const next = await json<Session>('session');
+      if (session() && session()?.user !== next.user) clear();
+      setSession(next);
     } catch (e) {
-      if (!(e instanceof Error && e.message === '请登录')) setError(String(e));
+      if (message(e) !== '请登录') setError(message(e));
     } finally {
-      setBusy(false);
-    }
-  });
-  onCleanup(() => window.removeEventListener('expired', clear));
-  async function login(event: SubmitEvent) {
-    event.preventDefault();
-    const form = event.currentTarget as HTMLFormElement;
-    const data = new FormData(form);
-    setError('');
-    setBusy(true);
-    try {
-      setSession(await json<Session>('login', Object.fromEntries(data)));
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
+      setReady(true);
     }
   }
+  function restore(e: PageTransitionEvent) {
+    if (e.persisted) location.reload();
+  }
+  onMount(() => {
+    window.addEventListener('expired', clear);
+    window.addEventListener('hashchange', route);
+    window.addEventListener('pageshow', restore);
+    void resume();
+  });
+  onCleanup(() => {
+    window.removeEventListener('expired', clear);
+    window.removeEventListener('hashchange', route);
+    window.removeEventListener('pageshow', restore);
+  });
   return (
     <Show
-      when={session()}
+      when={ready()}
       fallback={
-        <main class="login">
-          <form onSubmit={login}>
-            <h1>
-              <img width="30" height="30" src="/files.svg" alt="" /> Files
-            </h1>
-            <label>
-              账号
-              <input required name="user" autocomplete="username" />
-            </label>
-            <label>
-              密码
-              <input required type="password" name="password" autocomplete="current-password" />
-            </label>
-            <Show when={error()}>
-              <p role="alert">{error()}</p>
-            </Show>
-            <button class="primary" disabled={busy()}>
-              登录 <ArrowRight size={17} />
-            </button>
-          </form>
+        <main class="login" aria-busy="true">
+          正在打开 Files…
         </main>
       }
     >
-      {(current) => <Workspace session={current()} update={setSession} logout={clear} />}
+      <Show
+        when={token() && !showLogin()}
+        fallback={
+          <Show
+            when={session()}
+            fallback={
+              <>
+                <Show when={error()}>
+                  <p role="alert">{error()}</p>
+                </Show>
+                <Login
+                  onLogin={(s) => {
+                    setError('');
+                    setSession(s);
+                    setShowLogin(false);
+                  }}
+                />
+              </>
+            }
+          >
+            {(current) => <Workspace session={current()} update={setSession} logout={clear} />}
+          </Show>
+        }
+      >
+        <Show when={token()} keyed>
+          {(id) => <Shared token={id} session={session()} onLogin={() => setShowLogin(true)} />}
+        </Show>
+      </Show>
     </Show>
   );
 }

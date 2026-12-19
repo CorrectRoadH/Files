@@ -2,11 +2,55 @@ package uploads
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"strings"
 	"testing"
 )
+
+type gatedReader struct {
+	start  chan struct{}
+	resume chan struct{}
+	r      io.Reader
+}
+
+func (r *gatedReader) Read(b []byte) (int, error) {
+	if r.start != nil {
+		close(r.start)
+		r.start = nil
+		<-r.resume
+	}
+	return r.r.Read(b)
+}
+func TestConcurrentAppend(t *testing.T) {
+	m, e := New("")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer m.Close()
+	s, e := m.Create("u", nil, nil, []string{"test"}, 4)
+	if e != nil {
+		t.Fatal(e)
+	}
+	start, resume := make(chan struct{}), make(chan struct{})
+	// Hold the first write in its body reader while sending a duplicate offset.
+	body := gatedReader{start, resume, strings.NewReader("abcd")}
+	done := make(chan error, 1)
+	go func() { _, err := m.Append(t.Context(), "u", nil, s.ID, 0, &body); done <- err }()
+	<-start
+	_, err := m.Append(t.Context(), "u", nil, s.ID, 0, strings.NewReader("bad!"))
+	close(resume)
+	if e := <-done; e != nil {
+		t.Fatal(e)
+	}
+	if !errors.Is(err, ErrOffsetMismatch) {
+		t.Fatal(err)
+	}
+	if b, e := os.ReadFile(s.tempFile); e != nil || string(b) != "abcd" {
+		t.Fatal("duplicate overwrote a chunk", e)
+	}
+}
 
 func TestResumableAndFolderUpload(t *testing.T) {
 	ctx := t.Context()

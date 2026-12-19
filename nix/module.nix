@@ -81,8 +81,8 @@ in
 
     extraPackages = lib.mkOption {
       type = lib.types.listOf lib.types.package;
-      default = with pkgs; [ ffmpeg poppler-utils rclone ];
-      defaultText = lib.literalExpression "with pkgs; [ ffmpeg poppler-utils rclone ]";
+      default = with pkgs; [ ffmpeg poppler-utils rclone _7zz cryptsetup ];
+      defaultText = lib.literalExpression "with pkgs; [ ffmpeg poppler-utils rclone _7zz cryptsetup ]";
       description = "附加到服务 PATH 中的辅助工具（媒体预览、PDF 正文检索、远程共享）。";
     };
 

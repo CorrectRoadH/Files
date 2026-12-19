@@ -13,41 +13,84 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
-	"time"
+	"os"
+	"strings"
+	"sync"
 
+	"github.com/CorrectRoadH/Files/internal/documents"
+	"github.com/CorrectRoadH/Files/internal/identity"
+	"github.com/CorrectRoadH/Files/internal/sharing"
+	"github.com/CorrectRoadH/Files/internal/uploads"
 	"github.com/CorrectRoadH/Files/plugins"
-	"golang.org/x/crypto/bcrypt"
 )
 
 //go:embed web/dist
 var assets embed.FS
 
 type server struct {
-	db         *sql.DB
-	local      Local
-	providers  []plugins.Provider
-	slots      chan struct{}
-	loginSlots chan struct{}
+	uploads   *uploads.Manager
+	stage     string
+	db        *sql.DB
+	local     Local
+	auth      *identity.Service
+	shares    *sharing.Service
+	docs      documents.Service
+	apps      *plugins.Manager
+	adapters  map[string]adapter
+	transport plugins.Transport
+	jobs      *jobQueue
+	slots     chan struct{}
+	mutations sync.Mutex
+	ctx       context.Context
+	cancel    context.CancelFunc
+	workers   sync.WaitGroup
 }
 
-func newServer(db *sql.DB, l Local, providers ...plugins.Provider) *server {
-	return &server{db, l, append([]plugins.Provider{l}, providers...), make(chan struct{}, 4), make(chan struct{}, 2)}
+func newServer(db *sql.DB, l Local) (*server, error) {
+	adapters, e := configuredServices(l)
+	if e != nil {
+		return nil, e
+	}
+	auth, e := identity.New(db)
+	if e != nil {
+		return nil, e
+	}
+	shares, e := sharing.New(db, auth, l.root)
+	if e != nil {
+		return nil, e
+	}
+	stage, e := os.MkdirTemp("", "files-uploads-*")
+	if e != nil {
+		return nil, e
+	}
+	uploader, e := uploads.New(stage)
+	if e != nil {
+		os.Remove(stage)
+		return nil, e
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &server{adapters: adapters, uploads: uploader, stage: stage, db: db, local: l, auth: auth, shares: shares, apps: plugins.NewManager(db, os.Getenv("FILES_PLUGIN_ORIGINS")), transport: plugins.Transport{Binary: os.Getenv("RCLONE_BIN")}, jobs: newJobQueue(db), slots: make(chan struct{}, 8), ctx: ctx, cancel: cancel}, nil
+}
+func (s *server) close() {
+	s.cancel()
+	s.apps.Close()
+	s.workers.Wait()
+	s.uploads.Close()
+	os.Remove(s.stage)
 }
 
-func randomID() string { var b [32]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
-
+func randomID() string            { var b [32]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
 func tokenHash(raw string) string { h := sha256.Sum256([]byte(raw)); return hex.EncodeToString(h[:]) }
-
 func send(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
 }
-
 func fail(w http.ResponseWriter, status int, msg string) {
 	send(w, status, map[string]string{"error": msg})
 }
-
+func deny(w http.ResponseWriter)     { fail(w, 403, "没有此操作的权限") }
+func badInput(w http.ResponseWriter) { fail(w, 400, "路径或参数无效") }
 func decode(r *http.Request, out any) bool {
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
@@ -64,230 +107,218 @@ func (s *server) handler() http.Handler {
 		}
 		send(w, 200, map[string]string{"status": "ready"})
 	})
+	s.auth.Register(mux)
+	s.shares.Register(mux)
 	mux.HandleFunc("POST /api/{action}", s.api)
 	mux.HandleFunc("POST /api/providers/{id}/{action}", s.api)
+	for _, group := range []string{"plugins", "library", "documents", "jobs", "workspace", "uploads"} {
+		mux.HandleFunc("POST /api/"+group+"/{action}", s.api)
+	}
+	mux.HandleFunc("GET /api/media/{action}", s.media)
 	static, _ := fs.Sub(assets, "web/dist")
 	mux.Handle("GET /", http.FileServerFS(static))
 	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
 		w.Header().Set("Cache-Control", "no-store")
 		mux.ServeHTTP(w, r)
 	}))
 }
 
+type account struct {
+	identity.Principal
+	local Local
+}
+
+func (s *server) scope(p identity.Principal) (account, error) {
+	if !p.Admin && len(p.Root) == 0 || !localPath(p.Root) {
+		return account{}, plugins.ErrDenied
+	}
+	root, e := s.local.directory(p.Root)
+	if e != nil {
+		return account{}, e
+	}
+	return account{p, Local{root}}, nil
+}
+func (a account) allow(path []string, action string) bool {
+	if !localPath(path) || !a.Allow(path, action) {
+		return false
+	}
+	for i := 0; i <= len(path); i++ {
+		if !a.Allow(path[:i], "read") {
+			return false
+		}
+	}
+	return true
+}
+func (a account) rights(path []string) []string {
+	out := []string{}
+	for _, right := range []string{"read", "download", "write", "delete"} {
+		if a.allow(path, right) {
+			out = append(out, right)
+		}
+	}
+	return out
+}
+func (a account) adminBrowser() bool { return a.Admin && !a.Token }
+func (s *server) authenticate(w http.ResponseWriter, r *http.Request) (account, bool) {
+	p, e := s.auth.Authenticate(r)
+	if e != nil {
+		fail(w, 401, "请登录")
+		return account{}, false
+	}
+	a, e := s.scope(p)
+	if e != nil {
+		deny(w)
+		return account{}, false
+	}
+	return a, true
+}
+
 func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	isUpload := r.PathValue("id") == "local" && r.PathValue("action") == "upload"
-	if (isUpload && media != "application/octet-stream") || (!isUpload && media != "application/json") || r.Header.Get("X-Requested-With") != "XMLHttpRequest" {
-		fail(w, 403, "请求被拒绝")
-		return
-	}
-	if !isUpload {
-		r.Body = http.MaxBytesReader(w, r.Body, 65536)
-	}
-	ctx := r.Context()
 	action, id := r.PathValue("action"), r.PathValue("id")
-	if action == "login" && id == "" {
-		s.login(w, r)
+	upload := id == "local" && action == "upload" || r.URL.Path == "/api/uploads/chunk"
+	if upload && media != "application/octet-stream" || !upload && media != "application/json" || r.Header.Get("X-Requested-With") != "XMLHttpRequest" {
+		deny(w)
 		return
 	}
-	cookie, err := r.Cookie("files_session")
-	var user string
-	if err != nil || s.db.QueryRowContext(ctx, "SELECT username FROM files_sessions WHERE token=$1 AND expires>$2", tokenHash(cookie.Value), time.Now().Unix()).Scan(&user) != nil {
-		fail(w, 401, "请登录")
-		return
+	if !upload && !strings.HasPrefix(r.URL.Path, "/api/documents/") {
+		r.Body = http.MaxBytesReader(w, r.Body, 512<<10)
 	}
-	if isUpload {
-		s.upload(w, r)
-		return
-	}
-	if id == "" {
-		switch action {
-		case "catalog", "check-updates":
-			items, err := plugins.Catalog(ctx, action == "check-updates")
-			if err != nil {
-				fail(w, 502, "无法获取官方目录，保留当前插件列表")
-				return
-			}
-			send(w, 200, items)
-		case "session":
-			s.session(ctx, w, user)
-		case "logout":
-			if _, err := s.db.ExecContext(ctx, "DELETE FROM files_sessions WHERE token=$1", tokenHash(cookie.Value)); err != nil {
-				fail(w, 500, "退出失败")
-				return
-			}
-			http.SetCookie(w, &http.Cookie{Name: "files_session", Path: "/", HttpOnly: true, MaxAge: -1})
-			send(w, 200, true)
-		default:
-			fail(w, 404, "接口不存在")
-		}
-		return
-	}
-	for _, p := range s.providers {
-		if p.Info().ID == id {
-			s.provider(w, r, user, p, action)
-			return
-		}
-	}
-	fail(w, 404, "找不到插件")
-}
-
-func (s *server) login(w http.ResponseWriter, r *http.Request) {
-	select {
-	case s.loginSlots <- struct{}{}:
-		defer func() { <-s.loginSlots }()
-	default:
-		fail(w, 429, "请稍后重试")
-		return
-	}
-	var auth struct{ User, Password string }
-	var hash string
 	ctx := r.Context()
-	if !decode(r, &auth) || len(auth.Password) > 72 || s.db.QueryRowContext(ctx, "SELECT password_hash FROM files_accounts WHERE username=$1", auth.User).Scan(&hash) != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(auth.Password)) != nil {
-		fail(w, 401, "账号或密码错误")
-		return
-	}
-	token := randomID()
-	now := time.Now().Unix()
-	s.db.ExecContext(ctx, "DELETE FROM files_sessions WHERE expires<=$1", now)
-	if _, err := s.db.ExecContext(ctx, "INSERT INTO files_sessions VALUES($1,$2,$3)", tokenHash(token), auth.User, now+28800); err != nil {
-		fail(w, 500, "登录失败")
-		return
-	}
-	http.SetCookie(w, &http.Cookie{Name: "files_session", Value: token, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, Path: "/", MaxAge: 28800})
-	s.session(ctx, w, auth.User)
-}
-
-func (s *server) session(ctx context.Context, w http.ResponseWriter, user string) {
-	var caps []plugins.Capability
-	result := map[string]any{"user": user}
-	for _, p := range s.providers {
-		c := p.Info()
-		if c.Configurable {
-			store := scopedStore{s.db, user, c.ID}
-			if _, err := store.Get(ctx, "enabled", &c.Enabled); err != nil {
-				fail(w, 500, "无法加载插件")
+	if r.URL.Path == "/api/login" {
+		if user, ok := s.auth.Login(w, r); ok {
+			p, e := s.auth.Lookup(ctx, user)
+			if e != nil {
+				deny(w)
 				return
 			}
-			if c.Enabled {
-				var profile plugins.Profile
-				if ok, err := store.Get(ctx, "profile", &profile); err != nil {
-					fail(w, 500, "无法加载配置")
-					return
-				} else if ok {
-					c.Profile = &profile
-				}
-			}
+			s.session(ctx, w, p)
 		}
-		caps = append(caps, c)
-	}
-	result["providers"] = caps
-	send(w, 200, result)
-}
-
-func (s *server) provider(w http.ResponseWriter, r *http.Request, user string, p plugins.Provider, action string) {
-	var in plugins.Input
-	if !decode(r, &in) || !plugins.ValidPath(in.Path) || !plugins.ValidPath(in.Destination) {
-		fail(w, 400, "路径或参数无效")
 		return
 	}
-	c := p.Info()
-	ctx := r.Context()
-	if adapter, ok := p.(plugins.Configurable); ok {
-		store := scopedStore{s.db, user, c.ID}
-		if action == "enable" {
-			if store.Set(ctx, "enabled", in.Enabled) != nil {
-				fail(w, 500, "无法变更状态")
-				return
-			}
-			s.session(ctx, w, user)
+	a, ok := s.authenticate(w, r)
+	if !ok {
+		return
+	}
+	defer a.local.root.Close()
+	switch r.URL.Path {
+	case "/api/session":
+		s.session(ctx, w, a.Principal)
+		return
+	case "/api/logout":
+		c, e := r.Cookie("files_session")
+		if a.Token || e != nil {
+			deny(w)
 			return
 		}
-		if _, err := store.Get(ctx, "enabled", &c.Enabled); err != nil || !c.Enabled {
-			fail(w, 403, "插件已停用")
+		if _, e = s.db.ExecContext(ctx, "DELETE FROM files_sessions WHERE token=$1", tokenHash(c.Value)); e != nil {
+			fail(w, 500, "退出失败")
 			return
 		}
-		if action == "save" || action == "forget" {
-			var err error
-			if action == "save" {
-				err = adapter.Configure(ctx, store, in.Profile)
-			} else {
-				err = store.Delete(ctx, "profile")
-			}
-			if err != nil {
-				fail(w, 400, "请检查连接配置")
-				return
-			}
-			s.session(ctx, w, user)
-			return
-		}
+		http.SetCookie(w, &http.Cookie{Name: "files_session", Path: "/", HttpOnly: true, MaxAge: -1})
+		send(w, 200, true)
+		return
 	}
 	select {
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
 	default:
-		fail(w, 429, "请稍后重试")
+		fail(w, 429, "请求较多，请稍后重试")
 		return
 	}
-	if c.ID == "local" {
-		switch action {
-		case "mkdir":
-			result(w, true, s.local.Mkdir(in.Path))
+	switch r.Pattern {
+	case "POST /api/documents/{action}":
+		if action == "create" || action == "save" || action == "restore" {
+			s.mutations.Lock()
+			defer s.mutations.Unlock()
+		}
+		if path := s.docs.Handle(w, r, a.local.root, a.allow); len(path) > 0 {
+			event := "updated"
+			if action == "create" {
+				event = "created"
+			}
+			s.fileEvent(a, event, path, nil)
+		}
+	case "POST /api/library/{action}":
+		s.library(w, r, a)
+	case "POST /api/uploads/{action}":
+		s.chunks(w, r, a)
+	case "POST /api/workspace/{action}":
+		s.workspace(w, r, a)
+	case "POST /api/jobs/{action}":
+		s.jobAPI(w, r, a)
+	case "POST /api/plugins/{action}":
+		if !a.adminBrowser() {
+			deny(w)
 			return
-		case "move":
-			result(w, true, s.local.Move(in.Path, in.Destination))
+		}
+		s.pluginAPI(w, r, a)
+	case "POST /api/providers/{id}/{action}":
+		if upload {
+			s.upload(w, r, a)
 			return
-		case "trash":
-			result(w, true, s.local.Trash(in.Path))
+		}
+		var in plugins.Input
+		if !decode(r, &in) || !plugins.ValidPath(in.Path) || !localPath(in.Destination) {
+			badInput(w)
 			return
-		case "trash-list":
-			items, err := s.local.TrashList(ctx)
-			result(w, items, err)
+		}
+		if id == "local" {
+			s.localAPI(w, r, a, in)
 			return
-		case "restore":
-			result(w, true, s.local.Restore(in.ID))
+		}
+		if !a.adminBrowser() {
+			deny(w)
 			return
+		}
+		s.remoteAPI(w, r, a, id, in)
+	default:
+		fail(w, 404, "接口不存在")
+	}
+}
+
+func (s *server) session(ctx context.Context, w http.ResponseWriter, p identity.Principal) {
+	a := account{Principal: p}
+	cap := s.local.Info()
+	cap.Writable = a.allow(nil, "write")
+	caps := []plugins.Capability{cap}
+	apps := []plugins.Installed{}
+	if a.adminBrowser() {
+		var e error
+		apps, e = s.apps.Installed(ctx, p.Username)
+		if e != nil {
+			fail(w, 500, "无法加载插件")
+			return
+		}
+		for _, app := range apps {
+			if !app.Enabled {
+				continue
+			}
+			locations, e := s.apps.Data(p.Username, app.ID, app.Revision).Locations(ctx)
+			if e != nil {
+				fail(w, 500, "无法读取插件配置")
+				return
+			}
+			caps = append(caps, plugins.Capability{ID: app.ID, Label: app.Name, Manifest: &app.Manifest, Enabled: true, Configurable: len(app.Fields) > 0 || app.Provider, Locations: locations, Importable: app.Provider, Revision: app.Revision})
 		}
 	}
-	switch action {
-	case "list":
-		entries, err := p.List(ctx, in)
-		if err != nil {
-			fail(w, 422, "无法打开目录，请检查路径、连接和权限")
-			return
-		}
-		send(w, 200, entries)
-	case "read", "import":
-		if len(in.Path) == 0 || in.Size < 0 || in.Size > plugins.MaxRead || action == "import" && !c.Importable && c.ID != "local" {
-			fail(w, 400, "文件无效或超过 32 MiB")
-			return
-		}
-		data, err := p.Read(ctx, in)
-		if err != nil || int64(len(data)) != in.Size {
-			fail(w, 422, "文件读取失败，请刷新目录")
-			return
-		}
-		name := in.Path[len(in.Path)-1]
-		if action == "import" {
-			err = s.local.Import(ctx, in.Destination, name, data)
-			if errors.Is(err, fs.ErrExist) {
-				fail(w, 409, "同名文件已存在，未覆盖")
-				return
-			}
-			if err != nil {
-				fail(w, 422, "无法写入目标目录")
-				return
-			}
-			send(w, 200, true)
-			return
-		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-		w.Write(data)
+	send(w, 200, map[string]any{"user": p.Username, "admin": a.adminBrowser(), "providers": caps, "apps": apps, "canRemember": a.adminBrowser() && plugins.CanRemember(), "rights": a.rights(nil), "restricted": a.Conservative()})
+}
+
+func pluginFailure(w http.ResponseWriter, e error) {
+	switch {
+	case errors.Is(e, plugins.ErrStale):
+		fail(w, 409, e.Error())
+	case errors.Is(e, plugins.ErrDenied):
+		deny(w)
+	case errors.Is(e, plugins.ErrUnavailable), errors.Is(e, plugins.ErrQuota), errors.Is(e, plugins.ErrSecret):
+		fail(w, 422, e.Error())
+	case errors.Is(e, context.Canceled), errors.Is(e, context.DeadlineExceeded):
+		fail(w, 408, "插件请求已取消或超时")
 	default:
-		fail(w, 404, "未知操作")
+		fail(w, 422, "插件操作失败，请检查来源、版本、输入和权限")
 	}
 }

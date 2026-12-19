@@ -4,19 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 var (
@@ -114,16 +109,12 @@ func listWithSevenZip(ctx context.Context, root *os.Root, parts []string, passwo
 func runSevenZipList(ctx context.Context, tool string, f *os.File, password string) ([]ArchiveEntry, error) {
 	subCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	fdPath := fmt.Sprintf("/proc/self/fd/%d", f.Fd())
-	args := []string{"l", "-slt", "-ba", "-y", "-p" + password, "--", fdPath}
-	cmd := exec.CommandContext(subCtx, tool, args...)
-	cmd.Env = []string{"LC_ALL=C"}
-	cmd.Dir = "/"
+	cmd := exec.CommandContext(subCtx, tool, "l", "-slt", "-ba", "-y", "-sccUTF-8", "--", "/proc/self/fd/3")
+	archiveCommand(cmd, f, password)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &limitedWriter{w: &stdout, limit: 8 << 20}
 	cmd.Stderr = &limitedWriter{w: &stderr, limit: 64 << 10}
 	err := cmd.Run()
-	runtime.KeepAlive(f)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -181,7 +172,7 @@ func parseSevenZipListing(raw []byte) ([]ArchiveEntry, bool, error) {
 		if b.encrypted {
 			encrypted = true
 		}
-		if b.hasLink || strings.HasPrefix(b.mode, "l") {
+		if b.hasLink || strings.HasPrefix(b.mode, "l") || (!b.folder && !b.hasSize) {
 			return errUnsafe
 		}
 		clean := strings.TrimPrefix(b.path, "./")
@@ -217,6 +208,9 @@ func parseSevenZipListing(raw []byte) ([]ArchiveEntry, bool, error) {
 		hasField = true
 		switch k {
 		case "Path":
+			if cur.path != "" {
+				return nil, false, errUnsafe
+			}
 			cur.path = v
 		case "Size":
 			if v != "" {
@@ -231,6 +225,16 @@ func parseSevenZipListing(raw []byte) ([]ArchiveEntry, bool, error) {
 			cur.folder = v == "+"
 		case "Encrypted":
 			cur.encrypted = v == "+"
+		case "Attributes":
+			fields := strings.Fields(v)
+			if len(fields) > 0 && strings.HasPrefix(fields[0], "D") {
+				cur.folder = true
+			}
+			for _, f := range fields {
+				if strings.HasPrefix(f, "l") {
+					cur.hasLink = true
+				}
+			}
 		case "Mode":
 			cur.mode = v
 		case "Symbolic Link", "Hard Link":
@@ -269,92 +273,65 @@ func extractWithSevenZip(ctx context.Context, root *os.Root, parts, destination 
 	if err != nil {
 		return err
 	}
-	for _, e := range entries {
-		if len(destination)+strings.Count(e.Name, "/")+1 > 64 {
-			return errLimit
-		}
-	}
-
-	parent, err := open(ctx, root, destination[:len(destination)-1])
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	fd := int(parent.Fd())
-	target := destination[len(destination)-1]
-	var st unix.Stat_t
-	if err := unix.Fstatat(fd, target, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil {
-		return os.ErrExist
-	} else if !errors.Is(err, unix.ENOENT) {
-		return err
-	}
-
-	base, err := os.OpenRoot(fmt.Sprintf("/proc/self/fd/%d", fd))
-	if err != nil {
-		return err
-	}
-	defer base.Close()
-	tmp := ".files-" + rand.Text()
-	if err := base.Mkdir(tmp, 0700); err != nil {
-		return err
-	}
-	defer base.RemoveAll(tmp)
-	stage, err := base.OpenRoot(tmp)
-	if err != nil {
-		return err
-	}
-	defer stage.Close()
-
-	stageDir, err := stage.Open(".")
-	if err != nil {
-		return err
-	}
-	defer stageDir.Close()
+	// Only Go chooses paths and creates files. The external decoder gets a
+	// read-only descriptor, outputs one literal entry at a time on stdout
+	// and cannot create links or choose a destination in the user's tree.
 	subCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	fdPath := fmt.Sprintf("/proc/self/fd/%d", srcFile.Fd())
-	outPath := fmt.Sprintf("/proc/self/fd/%d", stageDir.Fd())
-	cmd := exec.CommandContext(subCtx, tool, "x", "-y", "-bd", "-snl", "-snh", "-p"+password, "-o"+outPath, "--", fdPath)
-	cmd.Env = []string{"LC_ALL=C"}
-	cmd.Dir = "/"
-	var stderr bytes.Buffer
-	cmd.Stderr = &limitedWriter{w: &stderr, limit: 64 << 10}
-	err = cmd.Run()
-	runtime.KeepAlive(srcFile)
-	runtime.KeepAlive(stageDir)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err != nil {
-		if looksLikePasswordError(stderr.String()) {
-			return ErrPasswordRequired
-		}
-		return errUnsafe
-	}
-	// Post-verify extracted tree contains only safe regular files/dirs within limits.
-	remaining := maxEntries
-	var total int64
-	if err := walk(ctx, stageDir, nil, &remaining, nil, func(p []string, _ *os.File, i os.FileInfo) error {
-		if !valid(p) {
-			return errUnsafe
-		}
-		if !i.IsDir() {
-			if !i.Mode().IsRegular() {
+	return publishArchive(subCtx, root, destination, func(consume consumeEntry) error {
+		for _, entry := range entries {
+			if err := subCtx.Err(); err != nil {
+				return err
+			}
+			if entry.Directory {
+				if err := consume(entry, nil); err != nil {
+					return err
+				}
+				continue
+			}
+			if strings.HasPrefix(entry.Name, "@") {
 				return errUnsafe
 			}
-			total += i.Size()
-			if total > maxExpanded {
-				return errLimit
+			cmd := exec.CommandContext(subCtx, tool, "x", "-so", "-spd", "-y", "-bsp0", "-sccUTF-8", "--", "/proc/self/fd/3", entry.Name)
+			archiveCommand(cmd, srcFile, password)
+			var stderr bytes.Buffer
+			cmd.Stderr = &limitedWriter{w: &stderr, limit: 64 << 10}
+			stream, err := cmd.StdoutPipe()
+			if err != nil {
+				return err
+			}
+			if err = cmd.Start(); err != nil {
+				return err
+			}
+			readErr := consume(entry, stream)
+			stream.Close()
+			if readErr != nil {
+				cancel()
+			}
+			runErr := cmd.Wait()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if runErr != nil && looksLikePasswordError(stderr.String()) {
+				return ErrPasswordRequired
+			}
+			if readErr != nil {
+				return readErr
+			}
+			if runErr != nil {
+				return errUnsafe
 			}
 		}
 		return nil
-	}); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return unix.Renameat2(fd, tmp, fd, target, unix.RENAME_NOREPLACE)
+	})
+}
+
+func archiveCommand(cmd *exec.Cmd, f *os.File, password string) {
+	cmd.ExtraFiles = []*os.File{f}
+	cmd.Stdin = strings.NewReader(password + "\n")
+	cmd.Env = []string{"LC_ALL=C.UTF-8"}
+	cmd.Dir = "/"
+	cmd.WaitDelay = time.Second
 }
 
 type limitedWriter struct {

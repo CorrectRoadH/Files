@@ -18,8 +18,7 @@
             pname = "files-web";
             version = self.shortRev or "dev";
             src = ./web;
-            # 首次构建或更新 web/package-lock.json 后，请按 nix build 提示回填实际 SRI 哈希
-            npmDepsHash = pkgs.lib.fakeHash;
+            npmDepsHash = "sha256-Suo1oK8JBv+OYt7fC/hTxbJDX5kAuv7p1DuOGpGwC6o=";
             installPhase = ''
               runHook preInstall
               cp -r dist "$out"
@@ -30,16 +29,17 @@
             pname = "files";
             version = self.shortRev or "dev";
             src = self;
-            # 首次构建或更新 go.mod / go.sum 后，请按 nix build 提示回填实际 SRI 哈希
-            vendorHash = pkgs.lib.fakeHash;
+            vendorHash = "sha256-vNahlssKoS23kOVqdYB/mzXFVd9tzWQpTzExDbbP1MU=";
             env.CGO_ENABLED = 1;
+            nativeBuildInputs = [ pkgs.makeWrapper ];
             subPackages = [ "." ];
             preBuild = ''
               rm -rf web/dist
               cp -r ${web} web/dist
             '';
             postInstall = ''
-              mv "$out/bin/Files" "$out/bin/files" 2>/dev/null || true
+              if [ -f "$out/bin/Files" ]; then mv "$out/bin/Files" "$out/bin/files"; fi
+              wrapProgram "$out/bin/files" --prefix PATH : "${pkgs.lib.makeBinPath (with pkgs; [ ffmpeg poppler-utils rclone _7zz cryptsetup ])}"
             '';
             meta = with pkgs.lib; {
               description = "Self-hosted Linux file manager";

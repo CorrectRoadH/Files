@@ -1,0 +1,81 @@
+/** Files SDK v1. Available in every hook, with a fresh realm for each call. */
+declare namespace Files {
+  type JSONValue = null | string | boolean | number | JSONValue[] | { [key: string]: JSONValue };
+  type Path = string[];
+  type Right = 'read' | 'write' | 'download' | 'delete';
+  type Entry = { name: string; directory: boolean; size: number; version?: string; modified?: number };
+  type Item = Entry & { path: Path; rights?: Right[] };
+  type Choice = { label: string; value: string };
+  type Result = {
+    title?: string; text?: string; copy?: string;
+    prompt?: string; password?: boolean; choices?: Choice[];
+    columns?: string[]; rows?: string[][]; entries?: Entry[];
+    preventClose?: boolean;
+  };
+  type Page = { prefix?: string; limit?: number; offset?: number };
+  type Change = { key: string; value: JSONValue } | { key: string; delete: true };
+  type Document<T> = { key: string; value: T };
+  type Event = { type: string; path?: Path; destination?: Path; job?: string; action?: string };
+  interface Context {
+    readonly protocol: 1;
+    readonly plugin: { id: string; version: string; permissions: string[] };
+    readonly user: string;
+    readonly locale: string;
+    readonly hook: string;
+    readonly directory: Path;
+    readonly target: Item | null;
+    readonly items: Item[];
+    readonly kind: 'file' | 'directory' | 'background';
+    readonly isShare: false;
+    readonly action: string;
+    readonly input: string;
+    readonly browse: Path;
+    readonly profile: Record<string, string>;
+    readonly event?: Event;
+    store: {
+      get<T = JSONValue>(key: string): T | null;
+      set(key: string, value: JSONValue): boolean;
+      delete(key: string): boolean;
+      keys(page?: Page): string[];
+      batch(changes: Change[]): boolean;
+      compareAndSet(key: string, expected: JSONValue, value: JSONValue): boolean;
+    };
+    collections: {
+      get<T = JSONValue>(collection: string, key: string): T | null;
+      set(collection: string, key: string, value: JSONValue): boolean;
+      delete(collection: string, key: string): boolean;
+      list<T = JSONValue>(collection: string, page?: Page): Document<T>[];
+    };
+    cache: {
+      get<T = JSONValue>(key: string): T | null;
+      set(key: string, value: JSONValue, seconds: number): boolean;
+      delete(key: string): boolean;
+    };
+    secrets: {
+      get<T = string>(key: string): T | null;
+      set(key: string, value: JSONValue): boolean;
+      delete(key: string): boolean;
+    };
+    jobs: { report(percent: number, label: string): void; cancelled(): boolean };
+    /** Every index addresses ctx.items. No absolute paths are accepted. */
+    files: {
+      text(index: number): string;
+      hash(index: number): string;
+      stat(index: number): { size: number; files: number; folders: number; modified: string };
+      list(index: number): Entry[];
+      archive(index: number): Entry[];
+      ebook(index: number, chapter?: number): Result;
+    };
+    /** Reads are delivered to the host, never copied into JavaScript. */
+    storage: { list(): Entry[]; read(): void };
+    vault: { inspect(index: number): string };
+    /** Requires an operator binding for this account and exact installed revision. */
+    services: { request(index: number): Result };
+    ui: {
+      message(text: string, title?: string): Result;
+      table(columns: string[], rows: string[][], title?: string): Result;
+      prompt(text: string, password?: boolean, choices?: Choice[]): Result;
+      copy(value: string, text?: string): Result;
+    };
+  }
+}

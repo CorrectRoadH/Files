@@ -45,16 +45,19 @@ type Session struct {
 	Offset    int64     `json:"offset"`
 	ExpiresAt time.Time `json:"expiresAt"`
 	tempFile  string
+	busy      bool
 }
 
 type Manager struct {
 	mu       sync.Mutex
 	stageDir string
+	ownStage bool
 	sessions map[string]*Session
 }
 
 func New(stageDir string) (*Manager, error) {
-	if stageDir == "" {
+	own := stageDir == ""
+	if own {
 		dir, err := os.MkdirTemp("", "files-uploads-*")
 		if err != nil {
 			return nil, err
@@ -64,7 +67,7 @@ func New(stageDir string) (*Manager, error) {
 		return nil, err
 	}
 	return &Manager{
-		stageDir: stageDir,
+		stageDir: stageDir, ownStage: own,
 		sessions: make(map[string]*Session),
 	}, nil
 }
@@ -75,6 +78,9 @@ func (m *Manager) Close() {
 	for id, s := range m.sessions {
 		_ = os.Remove(s.tempFile)
 		delete(m.sessions, id)
+	}
+	if m.ownStage {
+		_ = os.Remove(m.stageDir)
 	}
 }
 
@@ -98,7 +104,7 @@ func validPath(parts []string) bool {
 
 func (m *Manager) pruneLocked(now time.Time) {
 	for id, s := range m.sessions {
-		if now.After(s.ExpiresAt) {
+		if !s.busy && now.After(s.ExpiresAt) {
 			_ = os.Remove(s.tempFile)
 			delete(m.sessions, id)
 		}
@@ -166,10 +172,12 @@ func (m *Manager) Append(ctx context.Context, user string, rootScope []string, i
 		m.mu.Unlock()
 		return Session{}, ErrNotFound
 	}
-	if offset != s.Offset {
+	if s.busy || offset != s.Offset {
 		m.mu.Unlock()
 		return Session{}, ErrOffsetMismatch
 	}
+	s.busy = true
+	defer m.release(s)
 	remaining := s.Size - s.Offset
 	tmpPath := s.tempFile
 	m.mu.Unlock()
@@ -184,6 +192,7 @@ func (m *Manager) Append(ctx context.Context, user string, rootScope []string, i
 	}
 	n, err := io.Copy(f, io.LimitReader(&ctxReader{ctx: ctx, r: body}, remaining+1))
 	if err != nil {
+		_ = f.Truncate(offset)
 		return Session{}, err
 	}
 	if n > remaining {
@@ -203,6 +212,12 @@ func (m *Manager) Append(ctx context.Context, user string, rootScope []string, i
 	s.Offset += n
 	s.ExpiresAt = time.Now().Add(SessionTTL)
 	return *s, nil
+}
+
+func (m *Manager) release(s *Session) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s.busy = false
 }
 
 // Cancel aborts an in-progress session and removes its temporary file.
@@ -231,10 +246,12 @@ func (m *Manager) Complete(ctx context.Context, user string, rootScope []string,
 		m.mu.Unlock()
 		return nil, ErrNotFound
 	}
-	if s.Offset != s.Size {
+	if s.busy || s.Offset != s.Size {
 		m.mu.Unlock()
 		return nil, ErrIncomplete
 	}
+	s.busy = true
+	defer m.release(s)
 	snap := *s
 	m.mu.Unlock()
 
@@ -297,16 +314,20 @@ func (m *Manager) Complete(ctx context.Context, user string, rootScope []string,
 		return nil, err
 	}
 	defer dirFD.Close()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessions[id] != s {
+		return nil, ErrNotFound
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := unix.Renameat2(int(dirFD.Fd()), tmpName, int(dirFD.Fd()), name, unix.RENAME_NOREPLACE); err != nil {
 		return nil, err
 	}
 
-	m.mu.Lock()
-	if cur, exists := m.sessions[id]; exists && cur.tempFile == snap.tempFile {
-		_ = os.Remove(cur.tempFile)
-		delete(m.sessions, id)
-	}
-	m.mu.Unlock()
+	_ = os.Remove(s.tempFile)
+	delete(m.sessions, id)
 	return fullPath, nil
 }
 

@@ -1,11 +1,545 @@
 {
-  "schema": 1,
+  "schema": 2,
   "plugins": [
     {
+      "api": 1,
       "id": "smb",
       "name": "SMB 共享",
-      "description": "通过 rclone 只读浏览网络共享，预览、下载或复制文件到本地。",
-      "version": "1.0.0"
+      "description": "连接 NAS、Windows 或 Samba 共享。可添加多个位置，浏览、预览、下载与导入文件。需安装 rclone。",
+      "version": "1.0.0",
+      "file": "apps/smb/1.0.0.ts",
+      "sha256": "5f6a9daa50d7dd1578d585a6f2bf1a703543aa7fa447d5a0b0d8ec6c72a21618",
+      "permissions": [
+        "storage.smb"
+      ],
+      "provider": true,
+      "labelKey": "share",
+      "fields": [
+        {
+          "key": "host",
+          "label": "服务器地址",
+          "type": "text",
+          "required": true,
+          "hint": "NAS 主机名或 IP 地址"
+        },
+        {
+          "key": "port",
+          "label": "端口",
+          "type": "number",
+          "required": true,
+          "default": "445"
+        },
+        {
+          "key": "share",
+          "label": "共享名称",
+          "type": "text",
+          "required": true
+        },
+        {
+          "key": "user",
+          "label": "用户名",
+          "type": "text",
+          "required": true
+        },
+        {
+          "key": "domain",
+          "label": "域",
+          "type": "text",
+          "required": false,
+          "default": "WORKGROUP"
+        },
+        {
+          "key": "password",
+          "label": "密码",
+          "type": "password",
+          "required": true
+        }
+      ]
+    },
+    {
+      "api": 1,
+      "id": "webdav",
+      "name": "WebDAV",
+      "description": "将 WebDAV 目录加入侧栏，浏览、预览和导入远程文件。需安装 rclone。",
+      "version": "1.0.0",
+      "file": "apps/webdav/1.0.0.ts",
+      "sha256": "5f6a9daa50d7dd1578d585a6f2bf1a703543aa7fa447d5a0b0d8ec6c72a21618",
+      "permissions": [
+        "storage.webdav"
+      ],
+      "provider": true,
+      "labelKey": "url",
+      "fields": [
+        {
+          "key": "url",
+          "label": "服务地址",
+          "type": "url",
+          "required": true,
+          "hint": "HTTPS 服务地址，或本机回环地址"
+        },
+        {
+          "key": "user",
+          "label": "用户名",
+          "type": "text",
+          "required": true
+        },
+        {
+          "key": "password",
+          "label": "密码",
+          "type": "password",
+          "required": true
+        }
+      ]
+    },
+    {
+      "api": 1,
+      "id": "s3",
+      "name": "S3 对象存储",
+      "description": "浏览 S3 兼容存储桶并导入对象。需安装 rclone。",
+      "version": "1.0.0",
+      "file": "apps/s3/1.0.0.ts",
+      "sha256": "5f6a9daa50d7dd1578d585a6f2bf1a703543aa7fa447d5a0b0d8ec6c72a21618",
+      "permissions": [
+        "storage.s3"
+      ],
+      "provider": true,
+      "labelKey": "bucket",
+      "fields": [
+        {
+          "key": "endpoint",
+          "label": "服务地址",
+          "type": "url",
+          "required": true
+        },
+        {
+          "key": "bucket",
+          "label": "存储桶",
+          "type": "text",
+          "required": true
+        },
+        {
+          "key": "region",
+          "label": "区域",
+          "type": "text",
+          "required": true,
+          "default": "us-east-1"
+        },
+        {
+          "key": "accessKey",
+          "label": "访问密钥 ID",
+          "type": "text",
+          "required": true
+        },
+        {
+          "key": "password",
+          "label": "访问密钥",
+          "type": "password",
+          "required": true
+        }
+      ]
+    },
+    {
+      "api": 1,
+      "id": "checksum",
+      "name": "SHA-256 校验",
+      "description": "对一个或多个文件进行流式校验。大文件自动进入任务列表。",
+      "version": "1.0.0",
+      "file": "apps/checksum/1.0.0.ts",
+      "sha256": "e62fd1e75737bc251a9d249cf2fc0f7c857faa58784c55a718b7bfbe9f46758c",
+      "permissions": [
+        "files.read"
+      ],
+      "actions": [
+        {
+          "id": "hash",
+          "label": "计算 SHA-256",
+          "kind": "file",
+          "slots": [
+            "menu",
+            "selection",
+            "inspector",
+            "preview",
+            "result"
+          ],
+          "multiple": true
+        }
+      ]
+    },
+    {
+      "api": 1,
+      "id": "selection-size",
+      "name": "所选项目大小",
+      "description": "递归统计所选文件和文件夹的字节总数。",
+      "version": "1.0.0",
+      "file": "apps/selection-size/1.0.0.ts",
+      "sha256": "9f9cef548a153eaa8b0af9f11787cbf185989d449ad89957328f958abaafb342",
+      "permissions": [
+        "files.metadata"
+      ],
+      "actions": [
+        {
+          "id": "size",
+          "label": "统计大小",
+          "kind": "any",
+          "slots": [
+            "menu",
+            "selection",
+            "toolbar",
+            "inspector"
+          ],
+          "multiple": true
+        }
+      ]
+    },
+    {
+      "api": 1,
+      "id": "clipboard",
+      "name": "复制名称与路径",
+      "description": "将名称或逻辑路径复制到剪贴板。",
+      "version": "1.0.0",
+      "file": "apps/clipboard/1.0.0.ts",
+      "sha256": "a8c97e10b689d19cbb16d330a4ca6149463371e7266173e3396cb4fa986b4aaa",
+      "permissions": [],
+      "actions": [
+        {
+          "id": "name",
+          "label": "复制名称",
+          "kind": "any",
+          "slots": [
+            "menu",
+            "selection"
+          ],
+          "multiple": true
+        },
+        {
+          "id": "path",
+          "label": "复制路径",
+          "kind": "any",
+          "slots": [
+            "menu",
+            "selection"
+          ],
+          "multiple": true
+        },
+        {
+          "id": "folder",
+          "label": "复制当前路径",
+          "kind": "background",
+          "slots": [
+            "background",
+            "toolbar"
+          ],
+          "multiple": true
+        }
+      ]
+    },
+    {
+      "api": 1,
+      "id": "inspector",
+      "name": "文件活动",
+      "description": "查看最近的文件变化与任务，可单独设置显示条数。",
+      "version": "1.0.0",
+      "file": "apps/inspector/1.0.0.ts",
+      "sha256": "e9beda1930a6c3590052a612f1f084da40a514f2f2a9f1b74b51cc6be6c6a367",
+      "permissions": [
+        "collections",
+        "events"
+      ],
+      "page": "文件活动",
+      "fields": [
+        {
+          "key": "limit",
+          "label": "显示记录数",
+          "type": "number",
+          "required": true,
+          "default": "20",
+          "hint": "1 到 80 条"
+        }
+      ],
+      "actions": [
+        {
+          "id": "version",
+          "label": "查看文件版本标识",
+          "kind": "any",
+          "slots": [
+            "inspector"
+          ],
+          "multiple": true
+        },
+        {
+          "id": "recent",
+          "label": "最近文件活动",
+          "kind": "background",
+          "slots": [
+            "toolbar"
+          ],
+          "multiple": true
+        },
+        {
+          "id": "clear",
+          "label": "清空活动记录",
+          "kind": "background",
+          "slots": [
+            "settings",
+            "page"
+          ],
+          "multiple": true
+        }
+      ],
+      "events": [
+        "created",
+        "updated",
+        "moved",
+        "trashed",
+        "restored",
+        "jobCompleted",
+        "jobFailed"
+      ]
+    },
+    {
+      "api": 1,
+      "id": "ebook",
+      "name": "EPUB 阅读器",
+      "description": "按顺序阅读 EPUB 章节，记住每本书的阅读进度。",
+      "version": "1.0.0",
+      "file": "apps/ebook/1.0.0.ts",
+      "sha256": "5e9be5580485c786a2f6ea6c7b1bb3ae3f368d1c2787fcf9c3ad653b88fb4e11",
+      "permissions": [
+        "files.read",
+        "store"
+      ],
+      "preview": [
+        "epub"
+      ]
+    },
+    {
+      "api": 1,
+      "id": "veracrypt",
+      "name": "VeraCrypt 卷信息",
+      "description": "在输入卷密码后只读检查标准卷，不挂载。需要 cryptsetup。",
+      "version": "1.0.0",
+      "file": "apps/veracrypt/1.0.0.ts",
+      "sha256": "832a3f3ae02af1c9bd0f4580b7f969e25a4a4787b7340186edbc82e10c1e491e",
+      "permissions": [
+        "vault"
+      ],
+      "actions": [
+        {
+          "id": "inspect",
+          "label": "查看卷信息",
+          "kind": "file",
+          "slots": [
+            "menu",
+            "inspector"
+          ],
+          "multiple": false,
+          "extensions": [
+            "hc"
+          ]
+        }
+      ]
+    },
+    {
+      "api": 1,
+      "id": "duplicates",
+      "name": "重复文件查找",
+      "description": "对选中的多个文件先按大小快筛，再以 SHA-256 精确分组，列出重复项与可释放空间。",
+      "version": "1.0.0",
+      "file": "apps/duplicates/1.0.0.ts",
+      "sha256": "228c1195a9fc10fc641010e14ad6038b07de1669cc1fa0d2caea88a42ee8fb50",
+      "permissions": [
+        "files.read"
+      ],
+      "actions": [
+        {
+          "id": "scan",
+          "label": "查找重复文件",
+          "kind": "file",
+          "slots": [
+            "menu",
+            "selection",
+            "toolbar"
+          ],
+          "multiple": true
+        }
+      ]
+    },
+    {
+      "api": 1,
+      "id": "disk-usage",
+      "name": "空间占用分析",
+      "description": "可视化分析所选目录/文件的空间占比排行、目录文件类型分布以及压缩包内部构成。",
+      "version": "1.0.0",
+      "file": "apps/disk-usage/1.0.0.ts",
+      "sha256": "841a90892c76acf811755b05cfbbfffc3da0522b5c0a540bd1f3ff52ff24282a",
+      "permissions": [
+        "files.read",
+        "files.metadata"
+      ],
+      "fields": [
+        {
+          "key": "top",
+          "label": "默认显示前 N 项",
+          "type": "number",
+          "required": false,
+          "default": "30",
+          "hint": "5 到 200 之间"
+        }
+      ],
+      "actions": [
+        {
+          "id": "rank",
+          "label": "空间占用排行",
+          "kind": "any",
+          "slots": [
+            "menu",
+            "selection",
+            "toolbar",
+            "inspector"
+          ],
+          "multiple": true
+        },
+        {
+          "id": "dir-types",
+          "label": "按类型统计目录",
+          "kind": "directory",
+          "slots": [
+            "menu",
+            "inspector"
+          ],
+          "multiple": false
+        },
+        {
+          "id": "archive-report",
+          "label": "分析压缩包构成",
+          "kind": "file",
+          "slots": [
+            "menu",
+            "inspector"
+          ],
+          "multiple": false,
+          "extensions": [
+            "zip",
+            "tar",
+            "gz",
+            "tgz"
+          ]
+        }
+      ]
+    },
+    {
+      "api": 1,
+      "id": "text-tools",
+      "name": "文本分析与对比",
+      "description": "统计字数/行数与阅读耗时；支持 JSON 校验美化、CSV/TSV 表格预览、Markdown 大纲与双文件逐行对比。",
+      "version": "1.0.0",
+      "file": "apps/text-tools/1.0.0.ts",
+      "sha256": "dac6b9eca6c7b339f650f32ceb4e666f885528ae0295661d087640366b65d209",
+      "permissions": [
+        "files.read"
+      ],
+      "actions": [
+        {
+          "id": "stats",
+          "label": "字数与行数统计",
+          "kind": "file",
+          "slots": [
+            "menu",
+            "selection",
+            "inspector",
+            "preview"
+          ],
+          "multiple": true
+        },
+        {
+          "id": "structure",
+          "label": "结构化查看 (JSON/CSV/MD)",
+          "kind": "file",
+          "slots": [
+            "menu",
+            "inspector",
+            "preview"
+          ],
+          "multiple": false,
+          "extensions": [
+            "json",
+            "csv",
+            "tsv",
+            "md",
+            "markdown"
+          ]
+        },
+        {
+          "id": "diff",
+          "label": "对比两个文本文件",
+          "kind": "file",
+          "slots": [
+            "menu",
+            "selection"
+          ],
+          "multiple": true
+        }
+      ]
+    },
+    {
+      "api": 1,
+      "id": "file-notes",
+      "name": "文件备注与标签",
+      "description": "不改动原文件即可为任意文件或目录添加备注与 #标签，支持全局检索并在移动/删除时自动同步。",
+      "version": "1.0.0",
+      "file": "apps/file-notes/1.0.0.ts",
+      "sha256": "1feed1f21b5d8196c0b313144ed575248773624aa027fd635ced7b946d1bb669",
+      "permissions": [
+        "collections",
+        "events"
+      ],
+      "page": "文件备注",
+      "fields": [
+        {
+          "key": "limit",
+          "label": "列表显示条数",
+          "type": "number",
+          "required": false,
+          "default": "50",
+          "hint": "1 到 200 条"
+        }
+      ],
+      "actions": [
+        {
+          "id": "edit",
+          "label": "编辑备注 / 标签",
+          "kind": "any",
+          "slots": [
+            "menu",
+            "inspector"
+          ],
+          "multiple": false
+        },
+        {
+          "id": "view",
+          "label": "查看备注",
+          "kind": "any",
+          "slots": [
+            "menu",
+            "inspector"
+          ],
+          "multiple": false
+        },
+        {
+          "id": "filter",
+          "label": "按标签筛选备注",
+          "kind": "background",
+          "slots": [
+            "toolbar",
+            "page"
+          ],
+          "multiple": false
+        }
+      ],
+      "events": [
+        "moved",
+        "trashed"
+      ]
     }
   ]
 }

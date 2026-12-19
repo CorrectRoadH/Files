@@ -10,11 +10,16 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
+
+	"github.com/CorrectRoadH/Files/internal/identity"
+	"github.com/CorrectRoadH/Files/internal/sharing"
+	"github.com/CorrectRoadH/Files/plugins"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/mattn/go-sqlite3"
-	"golang.org/x/crypto/bcrypt"
 )
 
 const schema = `
@@ -59,7 +64,7 @@ func openDB(ctx context.Context, driver, dsn string) (*sql.DB, error) {
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err == nil {
-		if _, err = tx.ExecContext(ctx, schema); err == nil {
+		if _, err = tx.ExecContext(ctx, schema+identity.Schema()+sharing.Schema()+plugins.Schema+jobsSchema); err == nil {
 			err = tx.Commit()
 		} else {
 			tx.Rollback()
@@ -73,22 +78,6 @@ func openDB(ctx context.Context, driver, dsn string) (*sql.DB, error) {
 }
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,64}$`)
-
-func bootstrap(ctx context.Context, db *sql.DB, user, password string) error {
-	var n int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM files_accounts").Scan(&n); err != nil || n > 0 {
-		return err
-	}
-	if !identifier.MatchString(user) || len(password) < 12 || len(password) > 72 {
-		return errors.New("first run needs FILES_ADMIN and FILES_PASSWORD (12–72 bytes)")
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
-	if err != nil {
-		return err
-	}
-	_, err = db.ExecContext(ctx, "INSERT INTO files_accounts VALUES ($1,$2)", user, string(hash))
-	return err
-}
 
 type scopedStore struct {
 	db           *sql.DB
@@ -162,42 +151,93 @@ func migrate(ctx context.Context, src, dst *sql.DB, backup string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "LOCK TABLE files_accounts,files_plugin_data IN ACCESS EXCLUSIVE MODE"); err != nil {
+	tables := map[string][]string{
+		"files_accounts":    {"username", "password_hash"},
+		"files_plugin_data": {"username", "plugin", "name", "value"},
+		"files_jobs":        {"id", "username", "created", "data"},
+	}
+	order := []string{"files_accounts", "files_plugin_data", "files_jobs"}
+	var companions []string
+	for _, group := range []map[string][]string{identity.MigrationTables(), sharing.MigrationTables(), plugins.MigrationTables()} {
+		for name, cols := range group {
+			tables[name] = cols
+			companions = append(companions, name)
+		}
+	}
+	sort.Strings(companions)
+	order = append(order, companions...)
+	// All identifiers come from the host's static schema, never from the source file.
+	if _, err = tx.ExecContext(ctx, "LOCK TABLE "+strings.Join(order, ",")+",files_sessions IN ACCESS EXCLUSIVE MODE"); err != nil {
 		return err
 	}
 	var n int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM files_accounts").Scan(&n); err != nil || n != 0 {
-		return errors.New("destination must be empty")
+	for _, name := range append(order, "files_sessions") {
+		if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM "+name).Scan(&n); err != nil || n != 0 {
+			return errors.New("destination must be empty")
+		}
 	}
-	for _, table := range []struct {
-		query, insert, check string
-		columns              int
-	}{
-		{"SELECT username,password_hash FROM files_accounts", "INSERT INTO files_accounts VALUES($1,$2)", "SELECT count(*) FROM files_accounts WHERE username=$1 AND password_hash=$2", 2},
-		{"SELECT username,plugin,name,value FROM files_plugin_data", "INSERT INTO files_plugin_data VALUES($1,$2,$3,$4)", "SELECT count(*) FROM files_plugin_data WHERE username=$1 AND plugin=$2 AND name=$3 AND value=$4", 4},
-	} {
-		rows, err := snapshot.QueryContext(ctx, table.query)
-		if err != nil {
+	var identityTables int
+	if err = snapshot.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('files_identity','files_identity_init')").Scan(&identityTables); err != nil || identityTables == 1 {
+		return errors.New("incomplete account metadata")
+	}
+	if identityTables == 2 {
+		if err = snapshot.QueryRowContext(ctx, "SELECT count(*) FROM files_identity").Scan(&n); err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			args := make([]any, table.columns)
-			for i := range args {
-				args[i] = new(string)
-			}
-			if err = rows.Scan(args...); err != nil {
-				return err
-			}
-			if _, err = tx.ExecContext(ctx, table.insert, args...); err != nil {
-				return err
-			}
-			if err = tx.QueryRowContext(ctx, table.check, args...).Scan(&n); err != nil || n != 1 {
-				return fmt.Errorf("verification failed for %s", table.query)
+		if n > 0 {
+			if err = snapshot.QueryRowContext(ctx, "SELECT count(*) FROM files_identity_init WHERE id='bootstrap'").Scan(&n); err != nil || n != 1 {
+				return errors.New("missing account initialization state")
 			}
 		}
+	}
+	for _, name := range order {
+		if err = snapshot.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", name).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 && name != "files_accounts" && name != "files_plugin_data" {
+			if _, required := identity.MigrationTables()[name]; required && identityTables > 0 {
+				return errors.New("incomplete identity schema")
+			}
+			continue
+		}
+		cols := tables[name]
+		params, check := []string{}, []string{}
+		for i, col := range cols {
+			tag := "$" + strconv.Itoa(i+1)
+			params = append(params, tag)
+			check = append(check, col+"="+tag)
+		}
+		fields := strings.Join(cols, ",")
+		rows, e := snapshot.QueryContext(ctx, "SELECT "+fields+" FROM "+name)
+		if e != nil {
+			return e
+		}
+		count := 0
+		for rows.Next() {
+			args, ptrs := make([]any, len(cols)), make([]any, len(cols))
+			for i := range args {
+				ptrs[i] = &args[i]
+			}
+			if err = rows.Scan(ptrs...); err != nil {
+				rows.Close()
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, "INSERT INTO "+name+"("+fields+") VALUES("+strings.Join(params, ",")+")", args...); err != nil {
+				rows.Close()
+				return fmt.Errorf("copying %s failed: %w", name, err)
+			}
+			if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM "+name+" WHERE "+strings.Join(check, " AND "), args...).Scan(&n); err != nil || n != 1 {
+				rows.Close()
+				return fmt.Errorf("verification failed for %s", name)
+			}
+			count++
+		}
+		rows.Close()
 		if err = rows.Err(); err != nil {
 			return err
+		}
+		if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM "+name).Scan(&n); err != nil || n != count {
+			return fmt.Errorf("row count mismatch for %s", name)
 		}
 	}
 	return tx.Commit()
