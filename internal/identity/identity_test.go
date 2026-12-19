@@ -283,3 +283,26 @@ func TestPublicIP(t *testing.T) {
 		}
 	}
 }
+
+func TestInitialSetup(t *testing.T) {
+	f := setup(t)
+	if _, err := f.db.Exec("DELETE FROM files_accounts"); err != nil {
+		t.Fatal(err)
+	}
+	w := f.post("account/options", object{}, 200)
+	if !strings.Contains(w.Body.String(), `"requiresSetup":true`) {
+		t.Fatalf("expected requiresSetup=true, got %s", w.Body.String())
+	}
+	f.post("account/setup", object{"user": "owner", "password": "short"}, 400)
+	w = f.post("account/setup", object{"user": "owner", "password": password}, 200)
+	cookies := w.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatal("expected session cookie after setup")
+	}
+	f.post("admin/list", object{}, 200, cookies[0])
+	f.post("account/setup", object{"user": "attacker", "password": password}, 403)
+	w = f.post("account/options", object{}, 200)
+	if !strings.Contains(w.Body.String(), `"requiresSetup":false`) {
+		t.Fatalf("expected requiresSetup=false, got %s", w.Body.String())
+	}
+}

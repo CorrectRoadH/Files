@@ -146,6 +146,12 @@ func Inspect(ctx context.Context, file *os.File, name string) (Info, error) {
 }
 
 func Thumbnail(ctx context.Context, file *os.File, name string) ([]byte, error) {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".pdf":
+		return pdfThumbnail(ctx, file)
+	case ".epub":
+		return epubThumbnail(ctx, file)
+	}
 	return run(ctx, file, format(name), "ffmpeg", 1<<20, "-map", "0:v:0", "-frames:v", "1",
 		"-vf", "scale=384:384:force_original_aspect_ratio=decrease", "-threads", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1")
 }

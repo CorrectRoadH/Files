@@ -1,11 +1,14 @@
 package media
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
 	"image"
+	"image/color"
 	"image/png"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -106,5 +109,48 @@ func TestTools(t *testing.T) {
 	}
 	if off, _ := file.Seek(0, 1); off != 10 {
 		t.Fatal("changed caller offset", off)
+	}
+}
+
+func TestEPUBCoverThumbnail(t *testing.T) {
+	var cover bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 600, 900))
+	for y := range 900 {
+		for x := range 600 {
+			img.Set(x, y, color.RGBA{R: 40, G: 120, B: 200, A: 255})
+		}
+	}
+	if err := png.Encode(&cover, img); err != nil {
+		t.Fatal(err)
+	}
+	var epub bytes.Buffer
+	zw := zip.NewWriter(&epub)
+	add := func(name string, data []byte) {
+		t.Helper()
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.Copy(w, bytes.NewReader(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("META-INF/container.xml", []byte(`<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`))
+	add("OEBPS/content.opf", []byte(`<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest><item id="cover" href="images/cover.png" media-type="image/png" properties="cover-image"/></manifest></package>`))
+	add("OEBPS/images/cover.png", cover.Bytes())
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f := fixture(t, "")
+	if _, err := f.Write(epub.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	thumb, err := Thumbnail(t.Context(), f, "book.epub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(thumb))
+	if err != nil || cfg.Width != 256 || cfg.Height != 384 {
+		t.Fatalf("unexpected epub thumbnail size %+v err=%v", cfg, err)
 	}
 }

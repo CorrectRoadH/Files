@@ -138,7 +138,7 @@ function Thumbnail(props: { item: Entry; directory: string[] }) {
   const [failed, setFailed] = createSignal(false);
   return (
     <Show
-      when={(type === 'image' || type === 'video') && !failed()}
+      when={(type === 'image' || type === 'video' || type === 'pdf') && !failed()}
       fallback={
         type === 'audio' ? (
           <Music2 />

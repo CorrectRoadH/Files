@@ -70,7 +70,44 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch {
 	case !admin && op == "options":
-		out = object{"oidc": oidcEnabled()}
+		var count int
+		_ = s.db.QueryRowContext(ctx, "SELECT count(*) FROM files_accounts").Scan(&count)
+		out = object{"oidc": oidcEnabled(), "requiresSetup": count == 0}
+	case !admin && op == "setup":
+		if !validName(in.User) || len(in.Password) < 12 || len(in.Password) > 72 {
+			err = invalid
+			break
+		}
+		var hash string
+		hash, err = passwordHash(in.Password)
+		if err != nil {
+			break
+		}
+		token := random()
+		err = s.write(ctx, func(tx *sql.Tx) error {
+			var count int
+			if e := tx.QueryRowContext(ctx, "SELECT count(*) FROM files_accounts").Scan(&count); e != nil {
+				return e
+			}
+			if count > 0 {
+				return forbidden
+			}
+			if _, e := tx.ExecContext(ctx, "INSERT INTO files_accounts VALUES($1,$2)", in.User, hash); e != nil {
+				return e
+			}
+			if _, e := tx.ExecContext(ctx, "INSERT INTO files_identity VALUES($1,$2,'{}')", in.User, encode(policy{Admin: true})); e != nil {
+				return e
+			}
+			now := time.Now().Unix()
+			if _, e := tx.ExecContext(ctx, "INSERT INTO files_sessions VALUES($1,$2,$3)", digest(token), in.User, now+28800); e != nil {
+				return e
+			}
+			return audit(ctx, tx, in.User, "初始化管理员")
+		})
+		if err == nil {
+			http.SetCookie(w, &http.Cookie{Name: "files_session", Value: token, Path: "/", HttpOnly: true, Secure: s.secure || r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: 28800})
+			out = object{"user": in.User}
+		}
 	case !admin && op == "oidc":
 		out, err = s.startOIDC(w, r)
 	case !admin && op == "login-key":
