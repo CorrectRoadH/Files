@@ -49,6 +49,15 @@ function size(bytes: number) {
   const i = Math.max(0, Math.min(4, Math.floor(Math.log(bytes || 1) / Math.log(1024))));
   return (bytes / 1024 ** i).toFixed(i ? 1 : 0) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i];
 }
+function formatDuration(totalSeconds: number) {
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return hours + ':' + String(minutes).padStart(2, '0') + ':' + String(seconds).padStart(2, '0');
+  }
+  return minutes + ':' + String(seconds).padStart(2, '0');
+}
 function describe(info: Info) {
   const video = info.streams.find((s) => s.width && !s.disposition.attached_pic);
   const codecs = info.streams
@@ -58,7 +67,7 @@ function describe(info: Info) {
   return [
     video && video.width + ' × ' + video.height,
     ...new Set(codecs),
-    seconds > 0 && Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'),
+    seconds > 0 && formatDuration(seconds),
   ]
     .filter(Boolean)
     .join(' · ');
@@ -104,6 +113,7 @@ function Preview(props: Props & { src: string; move: (delta: number) => void }) 
           <Match when={type === 'audio' || type === 'video'}>
             <Player
               audio={type === 'audio'}
+              name={props.entry.name}
               entries={props.entries}
               info={info()}
               src={props.src}
@@ -171,6 +181,9 @@ export default function Viewer(props: Props) {
       ref={dialog}
       class="mv-viewer"
       aria-label="文件预览"
+      onClick={(e) => {
+        if (e.target === dialog) props.onClose();
+      }}
       on:cancel={(e) => {
         e.preventDefault();
         props.onClose();

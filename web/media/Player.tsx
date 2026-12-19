@@ -28,11 +28,12 @@ function label(stream: Stream) {
 export default function Player(props: {
   src: string;
   audio: boolean;
+  name?: string;
   entries: Entry[];
   info?: Info;
   subtitle: (track: number, file?: string) => string;
 }) {
-  let player!: HTMLMediaElement & { audioTracks?: AudioList };
+  let player: (HTMLMediaElement & { audioTracks?: AudioList }) | undefined;
   const [native, setNative] = createSignal<AudioList>();
   const [selected, setSelected] = createSignal(0);
   const [subtitle, setSubtitle] = createSignal('');
@@ -51,15 +52,25 @@ export default function Player(props: {
       );
     return audioStreams().map(label);
   });
-  const captions = createMemo(() => [
-    ...(props.info?.streams ?? [])
-      .filter((s) => s.codec_type === 'subtitle')
-      .map((s) => ({ src: props.subtitle(s.index), name: '内嵌 · ' + label(s) })),
-    ...props.entries
+  const captions = createMemo(() => {
+    const stem = props.name ? props.name.replace(/\.[^.]+$/, '').toLowerCase() : '';
+    const external = props.entries
       .filter((e) => !e.directory && /\.(srt|ass|ssa|vtt)$/i.test(e.name))
-      .map((e) => ({ src: props.subtitle(-1, e.name), name: e.name })),
-  ]);
+      .sort((a, b) => {
+        const aMatch = stem && a.name.toLowerCase().startsWith(stem) ? 0 : 1;
+        const bMatch = stem && b.name.toLowerCase().startsWith(stem) ? 0 : 1;
+        return aMatch - bMatch || a.name.localeCompare(b.name, 'zh', { numeric: true });
+      })
+      .map((e) => ({ src: props.subtitle(-1, e.name), name: e.name }));
+    return [
+      ...(props.info?.streams ?? [])
+        .filter((s) => s.codec_type === 'subtitle')
+        .map((s) => ({ src: props.subtitle(s.index), name: '内嵌 · ' + label(s) })),
+      ...external,
+    ];
+  });
   function ready() {
+    if (!player) return;
     const list = player.audioTracks;
     setNative(list);
     setSelected(
@@ -72,12 +83,13 @@ export default function Player(props: {
     );
   }
   function choose(index: number) {
-    const list = player.audioTracks;
+    const list = player?.audioTracks;
     if (!list?.[index]) return;
     Array.from(list).forEach((track, i) => (track.enabled = i === index));
     setSelected(index);
   }
   onCleanup(() => {
+    if (!player) return;
     player.pause();
     player.removeAttribute('src');
     player.load();
@@ -140,17 +152,12 @@ export default function Player(props: {
             音轨
             <select
               disabled={(native()?.length ?? 0) < 2}
-              onChange={(e) => choose(e.currentTarget.selectedIndex)}
+              value={String(selected())}
+              onChange={(e) => choose(Number(e.currentTarget.value))}
             >
               <For each={tracks()}>
                 {(name, i) => (
-                  <option
-                    selected={
-                      native()?.length
-                        ? selected() === i()
-                        : !!audioStreams()[i()]?.disposition.default
-                    }
-                  >
+                  <option value={String(i())}>
                     {i() + 1} · {name}
                   </option>
                 )}

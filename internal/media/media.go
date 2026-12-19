@@ -58,24 +58,26 @@ var captions = map[string]string{".vtt": "webvtt", ".srt": "srt", ".ass": "ass",
 func format(name string) string { return formats[strings.ToLower(filepath.Ext(name))] }
 
 type output struct {
-	buf    bytes.Buffer
-	limit  int
-	cancel context.CancelFunc
+	buf      bytes.Buffer
+	limit    int
+	overflow bool
+	cancel   context.CancelFunc
 }
 
 func (o *output) Write(p []byte) (int, error) {
 	if len(p) > o.limit-o.buf.Len() {
+		o.overflow = true
 		o.cancel()
 		return 0, errMedia
 	}
 	return o.buf.Write(p)
 }
 
-func run(ctx context.Context, file *os.File, demuxer, tool string, limit int, args ...string) ([]byte, error) {
+func run(parent context.Context, file *os.File, demuxer, tool string, limit int, args ...string) ([]byte, error) {
 	if file == nil || demuxer == "" {
 		return nil, errMedia
 	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	select {
 	case slots <- struct{}{}:
@@ -105,6 +107,12 @@ func run(ctx context.Context, file *os.File, demuxer, tool string, limit int, ar
 	out := &output{limit: limit, cancel: cancel}
 	cmd.Stdout = out
 	err = cmd.Run()
+	if out.overflow {
+		return nil, errMedia
+	}
+	if parent.Err() != nil {
+		return nil, parent.Err()
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

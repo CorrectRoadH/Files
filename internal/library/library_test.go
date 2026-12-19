@@ -208,6 +208,9 @@ func TestTar(t *testing.T) {
 				out = gz
 			}
 			tw := tar.NewWriter(out)
+			if strings.HasPrefix(name, "ok") {
+				check(t, tw.WriteHeader(&tar.Header{Name: ".", Typeflag: tar.TypeDir, Mode: 0700}))
+			}
 			h := &tar.Header{Name: "./dir/hello", Typeflag: tar.TypeReg, Mode: 0600, Size: 3}
 			switch name {
 			case "bad.tar":

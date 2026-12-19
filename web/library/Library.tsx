@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show, type JSX } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { File, Folder, Search, X } from 'lucide-solid';
 import { json, request } from '../api';
 import './library.css';
@@ -73,11 +73,20 @@ function Row(props: { entry: Entry }) {
   </>;
 }
 
+function handleEscape(e: KeyboardEvent, onClose: () => void) {
+  if (e.key === 'Escape' && !e.isComposing) {
+    e.stopPropagation();
+    onClose();
+  }
+}
+
 export function SearchPanel(props: Props) {
+  let input!: HTMLInputElement;
   const [query, setQuery] = createSignal('');
   const [content, setContent] = createSignal(false);
   const [hits, setHits] = createSignal<Hit[]>();
   const op = operation();
+  onMount(() => input.focus());
   function submit(e: SubmitEvent) {
     e.preventDefault();
     if (!query().trim() || op.busy()) return;
@@ -86,10 +95,11 @@ export function SearchPanel(props: Props) {
       path: props.path, query: query().trim(), content: content(),
     }, signal), rows => setHits(rows));
   }
-  return <section class="panel library" role="dialog" aria-modal="true" aria-label="搜索">
+  return <section class="panel library" role="dialog" aria-modal="true" aria-label="搜索"
+    onKeyDown={e => handleEscape(e, props.onClose)}>
     <Title title="搜索" panel={props}/>
     <form onSubmit={submit}>
-      <input autofocus type="search" aria-label="搜索词" placeholder="文件名或通配符，如 *.pdf"
+      <input ref={input} type="search" aria-label="搜索词" placeholder="文件名或通配符，如 *.pdf"
         value={query()} onInput={e => setQuery(e.currentTarget.value)}/>
       <Show when={!op.busy()} fallback={<button type="button" onClick={op.cancel}>取消搜索</button>}>
         <button class="primary" disabled={!query().trim()}><Search size={16}/>搜索</button>
@@ -97,7 +107,7 @@ export function SearchPanel(props: Props) {
       <label><input type="checkbox" checked={content()} onChange={e => setContent(e.currentTarget.checked)}/>同时搜索文件内容</label>
     </form>
     <Show when={content()}><small>正文按字面匹配。每个文件最多读取 4 MiB 文本，办公文档和 PDF 最大 32 MiB。每次最多检索 64 个 PDF，需服务器支持。正文读取总预算为 256 MiB，超出后仅匹配文件名。</small></Show>
-    <p role="alert">{op.error()}</p>
+    <Show when={op.error()}><p role="alert">{op.error()}</p></Show>
     <Show when={hits()}>{rows => <>
       <p role="status">{rows().length === 500 ? '仅显示前 500 项' : '找到 ' + rows().length + ' 项'}</p>
       <div class="library-list"><For each={rows()}>{hit =>
@@ -124,7 +134,8 @@ export function InfoPanel(props: Props) {
     });
   }
   createEffect(() => { setDetails(undefined); load(false); });
-  return <section class="panel library" role="dialog" aria-modal="true" aria-label="详细信息">
+  return <section class="panel library" role="dialog" aria-modal="true" aria-label="详细信息"
+    onKeyDown={e => handleEscape(e, props.onClose)}>
     <Title title="详细信息" panel={props}/>
     <Show when={details()}>{data => <>
       <dl>
@@ -143,7 +154,7 @@ export function InfoPanel(props: Props) {
       </Show>
     </>}</Show>
     <Show when={op.busy()}><p role="status">正在读取…</p></Show>
-    <p role="alert">{op.error()}</p>
+    <Show when={op.error()}><p role="alert">{op.error()}</p></Show>
     {props.actions}
   </section>;
 }
@@ -152,8 +163,11 @@ export function ArchivePanel(props: Props) {
   const [entries, setEntries] = createSignal<Entry[]>();
   const [name, setName] = createSignal('');
   const [limit, setLimit] = createSignal(200);
-  const validName = () => !!name().trim() && !name().startsWith('.') &&
-    !/[\\/]/.test(name()) && new TextEncoder().encode(name()).length <= 255;
+  const validName = () => {
+    const value = name();
+    return !!value.trim() && value === value.trim() && !value.startsWith('.') &&
+      !/[\\/\x00-\x1f\x7f]/.test(value) && new TextEncoder().encode(value).length <= 255;
+  };
   const op = operation();
   createEffect(() => {
     const path = props.path;
@@ -172,7 +186,8 @@ export function ArchivePanel(props: Props) {
       props.onClose();
     });
   }
-  return <section class="panel library" role="dialog" aria-modal="true" aria-label="压缩包预览">
+  return <section class="panel library" role="dialog" aria-modal="true" aria-label="压缩包预览"
+    onKeyDown={e => handleEscape(e, props.onClose)}>
     <Title title="压缩包预览" panel={props}/>
     <Show when={entries()}>{rows => <>
       <p>{rows().length} 项 · 展开后 {size(rows().reduce((n, entry) => n + entry.size, 0))}</p>
@@ -194,7 +209,7 @@ export function ArchivePanel(props: Props) {
       </Show>
     </>}</Show>
     <Show when={op.busy()}><p role="status">{entries() ? '正在解压…' : '正在读取…'}</p></Show>
-    <p role="alert">{op.error()}</p>
+    <Show when={op.error()}><p role="alert">{op.error()}</p></Show>
     {props.actions}
   </section>;
 }

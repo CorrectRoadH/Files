@@ -101,8 +101,8 @@ func TestTools(t *testing.T) {
 	if err != nil || cfg.Width != 384 || cfg.Height != 216 {
 		t.Fatal(cfg, err)
 	}
-	if _, err := run(t.Context(), file, "matroska", "ffprobe", 1, "-show_streams"); err == nil {
-		t.Fatal("output limit ignored")
+	if _, err := run(t.Context(), file, "matroska", "ffprobe", 1, "-show_streams"); !errors.Is(err, errMedia) {
+		t.Fatalf("expected errMedia on output overflow, got %v", err)
 	}
 	if off, _ := file.Seek(0, 1); off != 10 {
 		t.Fatal("changed caller offset", off)

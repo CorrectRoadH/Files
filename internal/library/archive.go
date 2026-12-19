@@ -110,7 +110,7 @@ func (l *archiveLimits) add(e ArchiveEntry) error {
 
 type consumeEntry func(ArchiveEntry, io.Reader) error
 
-func scan(ctx context.Context, root *os.Root, parts []string, consume consumeEntry) error {
+func scan(ctx context.Context, root *os.Root, parts []string, needContent bool, consume consumeEntry) error {
 	if len(parts) == 0 {
 		return errUnsafe
 	}
@@ -144,9 +144,18 @@ func scan(ctx context.Context, root *os.Root, parts []string, consume consumeEnt
 			if (!mode.IsRegular() && mode.Type() != os.ModeDir) || item.Flags&1 != 0 || (item.Method != zip.Store && item.Method != zip.Deflate) {
 				return errUnsafe
 			}
+			if item.UncompressedSize64 > maxExpanded {
+				return errLimit
+			}
 			e := ArchiveEntry{strings.TrimSuffix(item.Name, "/"), int64(item.UncompressedSize64), mode.IsDir()}
 			if err := limits.add(e); err != nil {
 				return err
+			}
+			if !needContent {
+				if err := consume(e, nil); err != nil {
+					return err
+				}
+				continue
 			}
 			r, err := item.Open()
 			if err != nil {
@@ -201,7 +210,7 @@ func scan(ctx context.Context, root *os.Root, parts []string, consume consumeEnt
 		}
 		n := strings.TrimPrefix(h.Name, "./")
 		if h.Typeflag == tar.TypeDir {
-			if n == "" && h.Name == "./" {
+			if h.Name == "." || (n == "" && h.Name == "./") {
 				continue
 			}
 			n = strings.TrimSuffix(n, "/")
@@ -218,7 +227,7 @@ func scan(ctx context.Context, root *os.Root, parts []string, consume consumeEnt
 
 func Archive(ctx context.Context, root *os.Root, parts []string) ([]ArchiveEntry, error) {
 	entries := []ArchiveEntry{}
-	err := scan(ctx, root, parts, func(e ArchiveEntry, _ io.Reader) error {
+	err := scan(ctx, root, parts, false, func(e ArchiveEntry, _ io.Reader) error {
 		entries = append(entries, e)
 		return nil
 	})
@@ -272,7 +281,7 @@ func Extract(ctx context.Context, root *os.Root, parts, destination []string) er
 		return err
 	}
 	defer stage.Close()
-	err = scan(ctx, root, parts, func(e ArchiveEntry, r io.Reader) error {
+	err = scan(ctx, root, parts, true, func(e ArchiveEntry, r io.Reader) error {
 		if len(destination)+strings.Count(e.Name, "/")+1 > 64 {
 			return errLimit
 		}

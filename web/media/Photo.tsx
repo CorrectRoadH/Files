@@ -8,18 +8,20 @@ const clamp = (value: number, max: number) => Math.max(-max, Math.min(value, max
 
 export default function Photo(props: { src: string; name: string; move: (delta: number) => void }) {
   let canvas!: HTMLDivElement;
-  let image!: HTMLImageElement;
+  let image: HTMLImageElement | undefined;
   const [failed, setFailed] = createSignal(false);
   const [scale, setScale] = createSignal(1);
   const [offset, setOffset] = createSignal({ x: 0, y: 0 });
   const points = new Map<number, Point>();
   let start: Point | undefined;
   function pan(x: number, y: number) {
+    if (failed() || !image) return;
     const boundX = Math.max(0, (image.clientWidth * scale() - canvas.clientWidth) / 2);
     const boundY = Math.max(0, (image.clientHeight * scale() - canvas.clientHeight) / 2);
     setOffset({ x: clamp(x, boundX), y: clamp(y, boundY) });
   }
   function zoom(target: number, anchor?: Point, to = anchor) {
+    if (failed() || !image) return;
     const rect = canvas.getBoundingClientRect();
     const next = Math.min(12, Math.max(1, target));
     const ratio = next / scale();

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -190,26 +191,40 @@ func decodeText(dec *xml.Decoder, b *strings.Builder) {
 	}
 }
 
+var findPDFToText = sync.OnceValues(func() (string, error) {
+	return exec.LookPath("pdftotext")
+})
+
 func pdfText(ctx context.Context, f *os.File) string {
-	tool, err := exec.LookPath("pdftotext")
+	tool, err := findPDFToText()
 	if err != nil {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	subCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, tool, "-enc", "UTF-8", "-", "-")
+	cmd := exec.CommandContext(subCtx, tool, "-enc", "UTF-8", "-", "-")
 	cmd.Env = []string{"LANG=C.UTF-8"}
+	cmd.Dir = "/"
 	cmd.Stdin = f
+	cmd.Stderr = io.Discard
 	stdout, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
 		return ""
 	}
 	data, err := io.ReadAll(io.LimitReader(stdout, maxText+1))
-	if err != nil || len(data) > maxText {
+	truncated := len(data) > maxText
+	if err != nil || truncated {
 		cancel()
 	}
-	if cmd.Wait() != nil || err != nil {
+	waitErr := cmd.Wait()
+	if err != nil || ctx.Err() != nil {
 		return ""
 	}
-	return string(data)
+	if truncated {
+		return strings.ToValidUTF8(string(data[:maxText]), "")
+	}
+	if waitErr != nil {
+		return ""
+	}
+	return strings.ToValidUTF8(string(data), "")
 }
