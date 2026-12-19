@@ -29,7 +29,8 @@ stdenv.mkDerivation {
   installPhase = ''
     runHook preInstall
     archive="$(ar t "$src" | grep -m1 '^data\.tar\.')"
-    ar p "$src" "$archive" | tar -xf - ./usr/lib/files/files ./usr/bin/files
+    ar p "$src" "$archive" > "$archive"
+    tar -xf "$archive" ./usr/lib/files/files ./usr/bin/files
     mkdir -p "$out/lib/files" "$out/bin"
     mv usr/lib/files/files "$out/lib/files/files"
     mv usr/bin/files "$out/bin/files"

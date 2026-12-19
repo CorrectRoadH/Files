@@ -27,8 +27,10 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: make build
+      - run: make build check-plugins
+      - name: Check plugin lifecycle, transfers and account isolation in Chrome
+        run: CHROMIUM_PATH="$(command -v google-chrome)" npm --prefix web run test:browser
       - run: go vet ./...
       - run: go test -v ./...
         env:
-          FILES_TEST_PG: postgres://postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/files_test?sslmode=disable
+          FILES_TEST_PG: postgres://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/files_test?sslmode=disable
