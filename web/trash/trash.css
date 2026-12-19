@@ -1,0 +1,74 @@
+.tr-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tr-toolbar,
+.tr-row,
+.tr-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tr-toolbar,
+.tr-row {
+  justify-content: space-between;
+}
+
+.tr-row {
+  padding: 12px;
+  border: 1px solid var(--border, #2d333b);
+  border-radius: 10px;
+}
+
+.tr-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tr-meta strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  word-break: break-all;
+}
+
+.tr-dialog {
+  width: min(640px, 92vw);
+  max-height: 82vh;
+  overflow: auto;
+}
+
+.tr-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.tr-entry {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  width: 100%;
+}
+
+.tr-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tr-pre {
+  max-height: 60vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
