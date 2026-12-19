@@ -1566,14 +1566,27 @@ dialog.surface.reading {
   box-shadow: 0 4px 14px #1113;
 }
 @media (min-width: 850px) {
+  .config-about {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    padding-block: 16px;
+  }
+  .config-about .badges {
+    grid-area: 1 / 2;
+    max-width: 350px;
+    justify-content: flex-end;
+  }
+  .config-about p {
+    grid-column: 1 / -1;
+  }
   .settings-form fieldset {
+    row-gap: 13px;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     column-gap: 20px;
   }
   .settings-form fieldset > :not(label),
   .settings-form fieldset label:first-of-type,
   .settings-form fieldset .inline,
-  .settings-form label:has(input[type='password']),
   .settings-form label:has(input[type='url']) {
     grid-column: 1/-1;
   }

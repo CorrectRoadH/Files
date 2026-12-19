@@ -227,6 +227,8 @@ test(
 
     await click('SMB 共享 设置');
     await page.getByLabel('显示名称').fill('测试 NAS');
+    const connect = await button(page, '连接并浏览').boundingBox();
+    assert.ok(connect && connect.y + connect.height <= page.viewportSize().height);
     for (const [key, value] of Object.entries({
       host: '127.0.0.1',
       share: 'Books',
