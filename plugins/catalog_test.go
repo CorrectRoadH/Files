@@ -113,10 +113,13 @@ func TestInstallLifecycle(t *testing.T) {
 			return nil, ErrUnavailable
 		}
 		var b string
-		if r.URL.String() == Official {
+		if strings.HasPrefix(r.URL.String(), Official+"?check=") {
+			if r.URL.Query().Get("check") == "" || r.Header.Get("Authorization") != "" {
+				t.Fatal("invalid metadata refresh")
+			}
 			data, _ := json.Marshal(map[string]any{"schema": 2, "plugins": []Package{p}})
 			b = string(data)
-		} else if strings.HasSuffix(r.URL.Path, "/"+p.File) {
+		} else if strings.HasSuffix(r.URL.Path, "/"+p.File) && r.URL.RawQuery == "" {
 			hits++
 			b = script
 		} else {

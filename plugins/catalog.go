@@ -190,6 +190,12 @@ func (m *Manager) download(ctx context.Context, source, file, token string, limi
 	if len(token) > 2048 || strings.ContainsAny(token, "\r\n\x00") {
 		return nil, invalid
 	}
+	// GitHub's raw CDN can otherwise return the old catalog for five
+	// minutes after a release. Keep this transport hint out of the stable
+	// source identity, immutable script URLs and private requests.
+	if file == "" && token == "" && strings.HasPrefix(target, "https://raw.githubusercontent.com/") {
+		target += "?check=" + strconv.FormatInt(time.Now().Unix()/30, 10)
+	}
 	// Use the contents endpoint for private GitHub repositories. The browser
 	// never receives a download URL carrying a credential.
 	if token != "" && strings.HasPrefix(target, "https://raw.githubusercontent.com/") {
