@@ -1,3 +1,14 @@
+const MAX_TEXT_BYTES = 1024 * 1024;
+
+function isTextFile(name: string): boolean {
+  return (
+    /^(?:dockerfile|makefile|license|readme|changelog|\.env(?:\..*)?)$/i.test(name) ||
+    /\.(?:txt|mdx?|markdown|log|csv|tsv|srt|vtt|ass|lrc|ini|cfg|conf|properties|env|gitignore|gitattributes|editorconfig|json[cl5]?|ya?ml|toml|xml|svg|html?|css|scss|less|vue|svelte|[cm]?[jt]sx?|py|go|mod|sum|rs|rb|php|java|kt|swift|lua|sql|sh|bash|zsh|fish|ps1|c|cc|cpp|h|hpp|cs|r|pl|dart|scala|tex|diff|patch)$/i.test(
+      name,
+    )
+  );
+}
+
 function countStats(text: string) {
   const lines = text.length === 0 ? 0 : text.split(/\r?\n/).length;
   const nonEmpty = text.length === 0 ? 0 : text.split(/\r?\n/).filter(l => l.trim() !== '').length;
@@ -9,7 +20,7 @@ function countStats(text: string) {
   const latinMatches = text.match(/[A-Za-z0-9_]+/g);
   const latin = latinMatches ? latinMatches.length : 0;
   const words = cjk + latin;
-  const minutes = Math.max(1, Math.ceil(words / 300));
+  const minutes = words === 0 ? 0 : Math.max(1, Math.ceil(words / 300));
   return { lines, nonEmpty, chars: text.length, cjk, latin, words, minutes };
 }
 
@@ -33,7 +44,7 @@ function parseDelimited(text: string, sep: string, maxRows: number): string[][] 
       }
       continue;
     }
-    if (ch === '"') {
+    if (ch === '"' && cell === '') {
       inQuotes = true;
     } else if (ch === sep) {
       row.push(cell);
@@ -107,12 +118,16 @@ function diffLines(aText: string, bText: string) {
 }
 
 export function matches(ctx: Files.Context) {
-  if (ctx.items.length === 0 || ctx.items.some(i => i.directory)) return false;
-  if (ctx.action === 'diff') return ctx.items.length === 2;
+  if (ctx.items.length === 0 || ctx.items.some(i => i.directory || i.size > MAX_TEXT_BYTES)) {
+    return false;
+  }
   if (ctx.action === 'structure') {
     return ctx.items.length === 1 && /\.(json|csv|tsv|md|markdown)$/i.test(ctx.items[0].name);
   }
-  return true;
+  if (ctx.action === 'diff') {
+    return ctx.items.length === 2 && ctx.items.every(i => isTextFile(i.name));
+  }
+  return ctx.items.every(i => isTextFile(i.name));
 }
 
 export function run(ctx: Files.Context) {
@@ -121,10 +136,26 @@ export function run(ctx: Files.Context) {
     const left = ctx.files.text(0);
     const right = ctx.files.text(1);
     const result = diffLines(left, right);
-    if (result.added === 0 && result.removed === 0 && !result.truncated) {
-      return ctx.ui.message('两个文件内容完全一致。', '文本对比');
+    if (result.added === 0 && result.removed === 0) {
+      return ctx.ui.detail({
+        title: '文本对比',
+        subtitle: ctx.items[0].name + ' ↔ ' + ctx.items[1].name,
+        body: result.truncated
+          ? '前 400 行内容完全一致（超出 400 行的部分未参与比对）。'
+          : '两个文件内容完全一致。',
+        metadata: [{ label: '结论', tags: [{ text: '无差异', tone: 'success' }] }],
+      });
     }
-    const title = ctx.items[0].name + ' ↔ ' + ctx.items[1].name + ' (+' + result.added + ' / -' + result.removed + (result.truncated ? '，仅比对前 400 行' : '') + ')';
+    const title =
+      ctx.items[0].name +
+      ' ↔ ' +
+      ctx.items[1].name +
+      ' (+' +
+      result.added +
+      ' / -' +
+      result.removed +
+      (result.truncated ? '，仅比对前 400 行' : '') +
+      ')';
     return ctx.ui.table(['变更', '左行号', '右行号', '内容'], result.rows, title);
   }
 
@@ -136,16 +167,30 @@ export function run(ctx: Files.Context) {
       try {
         parsed = JSON.parse(text);
       } catch (e) {
-        return ctx.ui.message('JSON 语法解析失败：' + String(e), name + ' · JSON 校验');
+        return ctx.ui.detail({
+          title: name + ' · JSON 校验',
+          body: String(e),
+          code: true,
+          metadata: [{ label: '状态', tags: [{ text: '语法错误', tone: 'danger' }] }],
+        });
       }
       const pretty = JSON.stringify(parsed, null, 2);
       const summary = Array.isArray(parsed)
-        ? 'JSON 数组（' + parsed.length + ' 项）'
+        ? '数组（' + parsed.length + ' 项）'
         : parsed && typeof parsed === 'object'
-          ? 'JSON 对象（' + Object.keys(parsed as Record<string, unknown>).length + ' 个顶层键）'
-          : 'JSON 标量值';
+          ? '对象（' + Object.keys(parsed as Record<string, unknown>).length + ' 个顶层键）'
+          : '标量值';
       const clipped = pretty.length > 32000 ? pretty.slice(0, 32000) + '\n…（已截断）' : pretty;
-      return ctx.ui.message(summary + '\n\n' + clipped, name + ' · JSON 格式化');
+      return ctx.ui.detail({
+        title: name + ' · JSON 格式化',
+        body: clipped,
+        code: true,
+        metadata: [
+          { label: '状态', tags: [{ text: '有效 JSON', tone: 'success' }] },
+          { label: '结构', value: summary },
+        ],
+        actions: [{ label: '复制格式化 JSON', copy: clipped }],
+      });
     }
     if (/\.(csv|tsv)$/i.test(name)) {
       const sep = /\.tsv$/i.test(name) ? '\t' : ',';
@@ -161,7 +206,7 @@ export function run(ctx: Files.Context) {
       return ctx.ui.table(columns, body, name + ' · 表格预览（最多 200 行）');
     }
     const lines = text.split(/\r?\n/);
-    const headings: string[][] = [];
+    const items: Files.ListItem[] = [];
     let inFence = false;
     for (let i = 0; i < lines.length; i++) {
       const trimmed = lines[i].trim();
@@ -171,23 +216,54 @@ export function run(ctx: Files.Context) {
       }
       if (inFence) continue;
       const m = /^(#{1,6})\s+(.+?)\s*$/.exec(trimmed);
-      if (m) headings.push([String(i + 1), 'H' + m[1].length, m[2]]);
+      if (m) {
+        const level = m[1].length;
+        items.push({
+          title: m[2],
+          subtitle: '第 ' + (i + 1) + ' 行',
+          icon: 'book',
+          tags: [{ text: 'H' + level, tone: level <= 2 ? 'accent' : 'neutral' }],
+          action: { label: '复制标题', copy: m[2] },
+        });
+      }
     }
-    if (headings.length === 0) return ctx.ui.message('未在该 Markdown 文件中找到标题。', name + ' · 大纲');
-    return ctx.ui.table(['行号', '层级', '标题'], headings, name + ' · Markdown 大纲');
+    return ctx.ui.list({
+      title: name + ' · Markdown 大纲',
+      searchPlaceholder: '搜索标题…',
+      empty: { title: '未找到 Markdown 标题' },
+      items,
+    });
   }
 
-  const rows: string[][] = [];
+  if (ctx.items.length === 1) {
+    const s = countStats(ctx.files.text(0));
+    return ctx.ui.grid({
+      title: ctx.items[0].name + ' · 文本统计',
+      columns: 3,
+      items: [
+        { title: '总行数', value: String(s.lines), subtitle: '非空行 ' + s.nonEmpty, icon: 'code' },
+        { title: '字 / 词数', value: String(s.words), subtitle: '中文 ' + s.cjk + ' · 英文 ' + s.latin, icon: 'book' },
+        { title: '阅读耗时', value: s.minutes === 0 ? '0 分钟' : '约 ' + s.minutes + ' 分钟', subtitle: s.chars + ' 字符', icon: 'clock' },
+      ],
+    });
+  }
+
+  const listItems: Files.ListItem[] = [];
   for (let i = 0; i < ctx.items.length; i++) {
     const s = countStats(ctx.files.text(i));
-    rows.push([
-      ctx.items[i].name,
-      String(s.lines),
-      String(s.nonEmpty),
-      String(s.words),
-      String(s.chars),
-      '约 ' + s.minutes + ' 分钟',
-    ]);
+    listItems.push({
+      title: ctx.items[i].name,
+      subtitle: '总行数 ' + s.lines + '（非空 ' + s.nonEmpty + '） · ' + s.chars + ' 字符',
+      icon: 'file',
+      tags: [
+        { text: s.words + ' 字/词', tone: 'accent' },
+        { text: s.minutes === 0 ? '0 分钟' : '约 ' + s.minutes + ' 分钟', tone: 'neutral' },
+      ],
+    });
   }
-  return ctx.ui.table(['文件', '总行数', '非空行', '字/词数', '字符数', '阅读耗时'], rows, '文本统计');
+  return ctx.ui.list({
+    title: '文本统计（' + listItems.length + ' 个文件）',
+    searchPlaceholder: '筛选文件…',
+    items: listItems,
+  });
 }

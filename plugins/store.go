@@ -90,7 +90,7 @@ func marshalCatalog(pkgs []Package) ([]byte, error) {
 	if pkgs == nil {
 		pkgs = []Package{}
 	}
-	return json.Marshal(map[string]any{"schema": 2, "plugins": pkgs})
+	return json.Marshal(map[string]any{"schema": 1, "plugins": pkgs})
 }
 
 func (m *Manager) loadDevCatalog() ([]byte, error) {

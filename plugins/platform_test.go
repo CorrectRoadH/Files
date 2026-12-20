@@ -27,9 +27,9 @@ func makePackage(id, code string, m sdk.Manifest) Package {
 	}
 }
 
-func TestPlatformV2ManifestValidation(t *testing.T) {
+func TestPlatformManifestValidation(t *testing.T) {
 	code := `export function run(ctx) { return { text: "ok" }; }`
-	pkg := makePackage("v2_manifest", code, sdk.Manifest{
+	pkg := makePackage("platform_manifest", code, sdk.Manifest{
 		Permissions: []string{"files.read", "files.write"},
 		Actions: []sdk.Action{{
 			ID:    "cmd",

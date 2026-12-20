@@ -242,7 +242,7 @@ func parse(data []byte) ([]Package, error) {
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if len(data) > maxCatalog || !utf8.Valid(data) || d.Decode(&doc) != nil || d.Decode(new(any)) != io.EOF || doc.Schema != 2 || doc.Plugins == nil || len(doc.Plugins) > 128 {
+	if len(data) > maxCatalog || !utf8.Valid(data) || d.Decode(&doc) != nil || d.Decode(new(any)) != io.EOF || doc.Schema != 1 || doc.Plugins == nil || len(doc.Plugins) > 128 {
 		return nil, invalid
 	}
 	seen := map[string]bool{}

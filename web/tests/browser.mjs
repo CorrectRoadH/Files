@@ -87,7 +87,7 @@ function sourceServer(t, dir) {
           ],
         };
         res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ schema: 2, plugins: [smb, counter] }));
+        res.end(JSON.stringify({ schema: 1, plugins: [smb, counter] }));
         return;
       }
       requests.push(file);

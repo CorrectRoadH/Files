@@ -218,7 +218,7 @@ func (m *Manager) Catalog(ctx context.Context, user, source, token string, refre
 				entry.Conflict = item.Source != u
 				if !entry.Conflict {
 					entry.Installed = item.Version
-					entry.Update = newer(p.Version, item.Version) || (u == LocalDev && entry.Revision != item.Revision) || item.Damaged && p.Version == item.Version && entry.Revision == item.Revision
+					entry.Update = newer(p.Version, item.Version) || ((u == LocalDev || u == Official) && entry.Revision != item.Revision) || item.Damaged && p.Version == item.Version && entry.Revision == item.Revision
 				}
 			}
 		}
@@ -329,7 +329,7 @@ func (m *Manager) Install(ctx context.Context, user string, c Change) error {
 			return ErrStale
 		}
 		var old Package
-		if previous != "" && revision != c.Revision && (json.Unmarshal([]byte(previous), &old) != nil || (c.Source != LocalDev && !newer(p.Version, old.Version))) {
+		if previous != "" && revision != c.Revision && (json.Unmarshal([]byte(previous), &old) != nil || (c.Source != LocalDev && c.Source != Official && !newer(p.Version, old.Version))) {
 			return ErrStale
 		}
 	} else {

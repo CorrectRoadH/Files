@@ -79,7 +79,7 @@ func TestCatalog(t *testing.T) {
 			}
 		}
 	}
-	for _, raw := range []string{`{}`, `{"schema":1,"plugins":[]}`, `{"schema":2,"plugins":[{}]}`, `{"schema":2,"plugins":[],"extra":true}`} {
+	for _, raw := range []string{`{}`, `{"schema":2,"plugins":[]}`, `{"schema":1,"plugins":[{}]}`, `{"schema":1,"plugins":[],"extra":true}`} {
 		if _, err := parse([]byte(raw)); err == nil {
 			t.Fatal("accepted invalid catalog")
 		}
@@ -117,7 +117,7 @@ func TestInstallLifecycle(t *testing.T) {
 			if r.URL.Query().Get("check") == "" || r.Header.Get("Authorization") != "" {
 				t.Fatal("invalid metadata refresh")
 			}
-			data, _ := json.Marshal(map[string]any{"schema": 2, "plugins": []Package{p}})
+			data, _ := json.Marshal(map[string]any{"schema": 1, "plugins": []Package{p}})
 			b = string(data)
 		} else if strings.HasSuffix(r.URL.Path, "/"+p.File) && r.URL.RawQuery == "" {
 			hits++

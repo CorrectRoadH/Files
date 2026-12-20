@@ -404,7 +404,7 @@ func TestManagerThumbnailPluginLookup(t *testing.T) {
 			FileTypes:   []sdk.FileTypeBadge{{Extensions: []string{"cbz"}, Label: "CBZ", Tone: "orange"}},
 		},
 	}
-	catalogJSON, _ := json.Marshal(map[string]any{"schema": 2, "plugins": []Package{pkg}})
+	catalogJSON, _ := json.Marshal(map[string]any{"schema": 1, "plugins": []Package{pkg}})
 	m.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
 		body := string(catalogJSON)
 		if strings.HasSuffix(r.URL.Path, "/apps/comic.js") {

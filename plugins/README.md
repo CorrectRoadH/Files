@@ -51,7 +51,7 @@ export function run(ctx: Files.Context): Files.Result {
 
 清单支持两种分发形态：
 - **Raycast 风格扩展仓库（推荐，零手工哈希）**：仓库下放置 `extensions/<id>/manifest.json` 与入口脚本（默认 `index.ts`，可用 `"entry"` 指定），宿主拉取后自动计算并锁定 SHA-256。
-- **集中式目录（官方目录沿用）**：单个 `catalog.json`（`schema: 2`，最多 128 项 / 512 KiB）列出每个插件的 `file` 与 `sha256`。
+- **集中式目录（官方目录沿用）**：单个 `catalog.json`（`schema: 1`，最多 128 项 / 512 KiB）列出每个插件的 `file` 与 `sha256`。
 
 ### 核心字段一览
 

@@ -15,6 +15,12 @@ function formatSize(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
+function pngNameFor(name: string): string {
+  const idx = name.lastIndexOf('.');
+  const stem = idx > 0 ? name.slice(0, idx) : name;
+  return stem + '.png';
+}
+
 function buildMetadata(info: Files.AdobeInfo, size: number, en: boolean): Files.MetaField[] {
   const meta: Files.MetaField[] = [{ label: en ? 'Format' : '格式', value: info.format }];
   if (info.width > 0 && info.height > 0) {
@@ -109,6 +115,33 @@ export function onOpen(ctx: Files.Context): Files.Result {
     });
   }
 
+  let exportToast: { title: string; tone?: Files.ToastTone } | undefined;
+  let exported = false;
+  if (viewMode === 'export-png') {
+    try {
+      const hi = ctx.files.adobe(0, 'render', 2400);
+      if (hi && hi.dataUrl) {
+        const outName = pngNameFor(item.name);
+        ctx.files.writeBase64(outName, hi.dataUrl, true);
+        exported = true;
+        exportToast = {
+          title: (en ? 'Exported ' : '已导出 ') + outName,
+          tone: 'success',
+        };
+      } else {
+        exportToast = {
+          title: en ? 'No renderable composite image found' : '未能提取可导出的拼合图像',
+          tone: 'warning',
+        };
+      }
+    } catch (e) {
+      exportToast = {
+        title: (en ? 'Export failed: ' : '导出失败：') + String(e),
+        tone: 'danger',
+      };
+    }
+  }
+
   const metadata = buildMetadata(info, item.size, en);
   const actions: Files.ActionItem[] = [];
   if (layers.length > 0) {
@@ -126,19 +159,26 @@ export function onOpen(ctx: Files.Context): Files.Result {
   }
 
   if (rendered && rendered.dataUrl) {
+    actions.push({
+      label: en ? 'Export PNG' : '导出为 PNG',
+      value: 'export-png',
+      primary: true,
+    });
     const subtitleParts: string[] = [info.format];
     if (info.width > 0 && info.height > 0) {
       subtitleParts.push(info.width + ' × ' + info.height);
     }
     if (info.colorMode) subtitleParts.push(info.colorMode);
-    return ctx.ui.media({
+    const res = ctx.ui.media({
       title: item.name,
       subtitle: subtitleParts.join(' · '),
       kind: 'image',
       src: rendered.dataUrl,
       metadata,
       actions: actions.length ? actions : undefined,
+      toast: exportToast,
     });
+    return exported ? { ...res, refresh: true } : res;
   }
 
   return ctx.ui.detail({
@@ -149,6 +189,7 @@ export function onOpen(ctx: Files.Context): Files.Result {
       : '未能从该 Adobe 文件中提取拼合预览图。建议保存时勾选「最大兼容性」(PSD/PSB) 或「创建 PDF 兼容文件」(AI) 以支持完整画布预览。',
     metadata,
     actions: actions.length ? actions : undefined,
+    toast: exportToast,
   });
 }
 

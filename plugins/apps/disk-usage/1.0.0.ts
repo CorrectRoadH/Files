@@ -1,14 +1,8 @@
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return bytes + ' B';
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-  if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
-  return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
-}
-
-function bar(ratio: number): string {
-  const clamped = Math.max(0, Math.min(1, ratio));
-  const filled = Math.round(clamped * 10);
-  return '█'.repeat(filled) + '░'.repeat(10 - filled) + ' ' + (clamped * 100).toFixed(1) + '%';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KiB';
+  if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(2) + ' MiB';
+  return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GiB';
 }
 
 function extOf(name: string): string {
@@ -29,18 +23,22 @@ export function matches(ctx: Files.Context) {
     return ctx.items.length === 1 && ctx.items[0].directory;
   }
   if (ctx.action === 'archive-report') {
-    return ctx.items.length === 1 && !ctx.items[0].directory && /\.(zip|tar|tgz|tar\.gz)$/i.test(ctx.items[0].name);
+    return (
+      ctx.items.length === 1 &&
+      !ctx.items[0].directory &&
+      /\.(zip|tar|tgz|tar\.gz|7z|rar)$/i.test(ctx.items[0].name)
+    );
   }
   return ctx.items.length > 0;
 }
 
 export function background(ctx: Files.Context) {
-  if (ctx.action === 'rank') return ctx.items.some(item => item.directory);
+  if (ctx.action === 'rank') return ctx.items.some((item) => item.directory);
   return false;
 }
 
 export function run(ctx: Files.Context) {
-  const top = Math.max(5, Math.min(200, Number(ctx.profile.top || 30)));
+  const top = Math.max(5, Math.min(40, Number(ctx.profile.top || 30)));
 
   if (ctx.action === 'dir-types') {
     const entries = ctx.files.list(0);
@@ -61,17 +59,31 @@ export function run(ctx: Files.Context) {
       byExt[ext].size += e.size;
     }
     const sorted = Object.keys(byExt)
-      .map(ext => ({ ext, count: byExt[ext].count, size: byExt[ext].size }))
+      .map((ext) => ({ ext, count: byExt[ext].count, size: byExt[ext].size }))
       .sort((a, b) => b.size - a.size || b.count - a.count)
       .slice(0, top);
-    const rows = sorted.map(item => [
-      item.ext,
-      String(item.count),
-      formatBytes(item.size),
-      totalSize > 0 ? bar(item.size / totalSize) : '—',
-    ]);
-    rows.push(['总计', fileCount + ' 文件 / ' + folderCount + ' 目录', formatBytes(totalSize), '当前层']);
-    return ctx.ui.table(['扩展名', '数量', '大小', '占比'], rows, ctx.items[0].name + ' · 类型分布');
+    const metadata: Files.MetaField[] = sorted.map((item) => {
+      const pct = totalSize > 0 ? Math.round((item.size / totalSize) * 1000) / 10 : 0;
+      return {
+        label: item.ext + '（' + item.count + '）',
+        progress: pct,
+        value: formatBytes(item.size) + ' · ' + pct.toFixed(1) + '%',
+      };
+    });
+    const dirPath =
+      ctx.items[0].path && ctx.items[0].path.length ? ctx.items[0].path : [ctx.items[0].name];
+    return ctx.ui.detail({
+      title: ctx.items[0].name + ' · 类型分布',
+      subtitle:
+        '当前层共 ' +
+        fileCount +
+        ' 个文件、' +
+        folderCount +
+        ' 个文件夹，总计 ' +
+        formatBytes(totalSize),
+      metadata: metadata.length ? metadata : [{ label: '统计', value: '目录内暂无文件' }],
+      actions: [{ label: '打开此目录', navigate: dirPath, primary: true }],
+    });
   }
 
   if (ctx.action === 'archive-report') {
@@ -93,44 +105,67 @@ export function run(ctx: Files.Context) {
       byExt[ext].size += e.size;
     }
     const sorted = Object.keys(byExt)
-      .map(ext => ({ ext, count: byExt[ext].count, size: byExt[ext].size }))
+      .map((ext) => ({ ext, count: byExt[ext].count, size: byExt[ext].size }))
       .sort((a, b) => b.size - a.size)
       .slice(0, top);
-    const rows = sorted.map(item => [
-      item.ext,
-      String(item.count),
-      formatBytes(item.size),
-      total > 0 ? bar(item.size / total) : '—',
-    ]);
-    rows.push(['总计', files + ' 文件 / ' + dirs + ' 目录', formatBytes(total), '展开估算']);
-    return ctx.ui.table(['类型', '文件数', '展开大小', '占比'], rows, ctx.items[0].name + ' · 压缩包构成');
+    const metadata: Files.MetaField[] = sorted.map((item) => {
+      const pct = total > 0 ? Math.round((item.size / total) * 1000) / 10 : 0;
+      return {
+        label: item.ext + '（' + item.count + '）',
+        progress: pct,
+        value: formatBytes(item.size) + ' · ' + pct.toFixed(1) + '%',
+      };
+    });
+    return ctx.ui.detail({
+      title: ctx.items[0].name + ' · 压缩包构成',
+      subtitle: '包含 ' + files + ' 个文件、' + dirs + ' 个目录，展开估算 ' + formatBytes(total),
+      metadata: metadata.length ? metadata : [{ label: '构成', value: '压缩包为空' }],
+    });
   }
 
-  const measured: { name: string; kind: string; size: number; files: number }[] = [];
+  const measured: { name: string; path: string[]; directory: boolean; size: number; files: number }[] = [];
   let grandTotal = 0;
   for (let i = 0; i < ctx.items.length; i++) {
     if (ctx.jobs.cancelled()) break;
     const item = ctx.items[i];
     ctx.jobs.report(Math.floor((100 * i) / ctx.items.length), item.name);
+    const itemPath = item.path && item.path.length ? item.path : [item.name];
     if (item.directory) {
       const st = ctx.files.stat(i);
-      measured.push({ name: item.name, kind: '目录', size: st.size, files: st.files });
+      measured.push({ name: item.name, path: itemPath, directory: true, size: st.size, files: st.files });
       grandTotal += st.size;
     } else {
-      measured.push({ name: item.name, kind: '文件', size: item.size, files: 1 });
+      measured.push({ name: item.name, path: itemPath, directory: false, size: item.size, files: 1 });
       grandTotal += item.size;
     }
   }
   ctx.jobs.report(100, '分析完成');
 
   measured.sort((a, b) => b.size - a.size);
-  const rows = measured.slice(0, top).map(m => [
-    m.name,
-    m.kind,
-    String(m.files),
-    formatBytes(m.size),
-    grandTotal > 0 ? bar(m.size / grandTotal) : '—',
-  ]);
-  rows.push(['总计', measured.length + ' 项', String(measured.reduce((s, m) => s + m.files, 0)), formatBytes(grandTotal), '100%']);
-  return ctx.ui.table(['名称', '类型', '文件数', '空间占用', '占比'], rows, '空间占用排行');
+  const items: Files.ListItem[] = measured.slice(0, top).map((m, idx) => {
+    const pct = grandTotal > 0 ? Math.round((m.size / grandTotal) * 1000) / 10 : 0;
+    const navDir = m.directory ? m.path : m.path.slice(0, -1);
+    return {
+      id: String(idx),
+      title: m.name,
+      subtitle: formatBytes(m.size) + ' · ' + pct.toFixed(1) + '%（' + m.files + ' 文件）',
+      icon: m.directory ? 'folder' : 'file',
+      tags: [
+        { text: pct.toFixed(1) + '%', tone: pct >= 40 ? 'warning' : 'accent' },
+        { text: formatBytes(m.size), tone: 'neutral' },
+      ],
+      action: { label: m.directory ? '进入目录' : '打开目录', navigate: navDir },
+    };
+  });
+  return ctx.ui.list({
+    title:
+      '空间占用排行 · 合计 ' +
+      formatBytes(grandTotal) +
+      '（' +
+      measured.reduce((s, m) => s + m.files, 0) +
+      ' 文件）',
+    searchPlaceholder: '按名称筛选排行…',
+    empty: { title: '暂无数据' },
+    items,
+  });
 }

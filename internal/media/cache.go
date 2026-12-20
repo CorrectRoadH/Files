@@ -84,7 +84,7 @@ func cacheKey(file *os.File, name string) (string, bool) {
 		return "", false
 	}
 	ext := strings.ToLower(filepath.Ext(name))
-	raw := fmt.Sprintf("v2:%d:%d:%d:%d:%d:%d:%d:%d:%s",
+	raw := fmt.Sprintf("v1:%d:%d:%d:%d:%d:%d:%d:%d:%s",
 		st.Dev_major, st.Dev_minor, st.Ino, st.Size, st.Mtime.Sec, st.Mtime.Nsec, st.Ctime.Sec, st.Ctime.Nsec, ext)
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:]) + ".png", true

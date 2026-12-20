@@ -17,7 +17,7 @@ The server interprets it with [MoeJS](https://github.com/MoeForge/moejs) v0.1.1 
 This supersedes the native plugin proposal. The operator chose implementation and isolated
 tests without external review. No plugin binaries, host rebuild, Node dependency or
 per-platform downloads. Publish immutable versioned sources under plugins/apps, then the
-schema 2 catalog. Pin the source, manifest and SHA-256 of the script on confirmation.
+schema 1 catalog. Pin the source, manifest and SHA-256 of the script on confirmation.
 The official source is fixed. Administrators may add GitHub repositories and HTTPS origins
 allowed by the operator. A one-use source token goes only to the selected repository. Never
 forward it across origins or persist it. Refresh each source independently and preserve its
