@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,10 +32,29 @@ type mountKey struct {
 }
 
 type mountedVault struct {
+	id        string
+	label     string
 	vol       *veracrypt.Volume
 	fs        *veracrypt.FS
 	vaultPath []string
 	lastUsed  time.Time
+}
+
+func (mv *mountedVault) location() plugins.Location {
+	ro := "false"
+	if mv.vol.ReadOnly() {
+		ro = "true"
+	}
+	return plugins.Location{
+		ID:    mv.id,
+		Label: mv.label,
+		Profile: plugins.Profile{
+			"path":     strings.Join(mv.vaultPath, "/"),
+			"readOnly": ro,
+		},
+		SavedSecret: false,
+		Mounted:     true,
+	}
 }
 
 type vaultManager struct {
@@ -107,14 +127,48 @@ func (m *vaultManager) Get(user, id string) (*mountedVault, bool) {
 	return mv, ok
 }
 
-func (m *vaultManager) Register(user, id string, vaultPath []string, vol *veracrypt.Volume, fsys *veracrypt.FS) *mountedVault {
+func (m *vaultManager) Locations(user string) []plugins.Location {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	key := mountKey{user: user, id: id}
-	if old, ok := m.mounts[key]; ok {
-		_ = old.vol.Close()
+	out := make([]plugins.Location, 0)
+	for k, mv := range m.mounts {
+		if k.user == user {
+			out = append(out, mv.location())
+		}
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Label != out[j].Label {
+			return out[i].Label < out[j].Label
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func (m *vaultManager) Register(user, id, label string, vaultPath []string, vol *veracrypt.Volume, fsys *veracrypt.FS) *mountedVault {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// Close any existing mount for the same user + container path or same ID so
+	// remounting never creates duplicate sidebar entries or leaks open handles.
+	for k, existing := range m.mounts {
+		if k.user == user && (k.id == id || slices.Equal(existing.vaultPath, vaultPath)) {
+			_ = existing.vol.Close()
+			delete(m.mounts, k)
+			if id == "" {
+				id = k.id
+			}
+		}
+	}
+	if id == "" {
+		id = randomID()[:16]
+	}
+	if strings.TrimSpace(label) == "" {
+		label = trimVaultExt(vaultPath[len(vaultPath)-1])
+	}
+	key := mountKey{user: user, id: id}
 	mv := &mountedVault{
+		id:        id,
+		label:     label,
 		vol:       vol,
 		fs:        fsys,
 		vaultPath: append([]string{}, vaultPath...),
@@ -266,45 +320,6 @@ func parseVaultOpenOptions(a account, profile, secrets plugins.Profile, uploaded
 	}, nil
 }
 
-func (s *server) ensureVaultMounted(a account, locID string, vaultPath []string, profile, secrets plugins.Profile, uploadedB64 []string, writable bool) (*mountedVault, error) {
-	wantReadOnly := !writable || profile["readOnly"] == "true"
-	if mv, ok := s.vaults.Get(a.Username, locID); ok {
-		if slices.Equal(mv.vaultPath, vaultPath) && (wantReadOnly || !mv.vol.ReadOnly()) {
-			return mv, nil
-		}
-		s.vaults.Unmount(a.Username, locID)
-	}
-	opts, err := parseVaultOpenOptions(a, profile, secrets, uploadedB64, writable)
-	if err != nil {
-		return nil, err
-	}
-	defer wipeKeyfiles(opts.Keyfiles)
-	var f *os.File
-	if !opts.ReadOnly {
-		f, _, err = a.local.openRW(vaultPath)
-		if err != nil && errors.Is(err, os.ErrPermission) {
-			opts.ReadOnly = true
-			f, _, err = a.local.open(vaultPath)
-		}
-	} else {
-		f, _, err = a.local.open(vaultPath)
-	}
-	if err != nil {
-		return nil, err
-	}
-	vol, err := veracrypt.OpenWithOptions(f, opts)
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	fsys, err := veracrypt.OpenFS(vol)
-	if err != nil {
-		vol.Close()
-		return nil, err
-	}
-	return s.vaults.Register(a.Username, locID, vaultPath, vol, fsys), nil
-}
-
 func vaultEntriesToSDK(entries []veracrypt.Entry, writable bool) []plugins.Entry {
 	rights := []string{"read", "download"}
 	if writable {
@@ -350,22 +365,15 @@ func vaultError(w http.ResponseWriter, err error) {
 
 func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, prog *plugins.Program, data plugins.Data, in plugins.Input) {
 	ctx, action := r.Context(), r.PathValue("action")
-	p := prog.Manifest()
 	switch action {
-	case "forget":
-		s.vaults.Unmount(a.Username, in.ID)
-		if e := data.Forget(ctx, in.ID); e != nil {
-			pluginFailure(w, e)
-			return
-		}
-		httpx.Send(w, 200, true)
-		return
-	case "unmount":
+	case "forget", "unmount":
 		if in.ID == "" {
 			httpx.BadInput(w)
 			return
 		}
 		s.vaults.Unmount(a.Username, in.ID)
+		// Best-effort cleanup of any legacy persisted location/secret row.
+		_ = data.Forget(ctx, in.ID)
 		httpx.Send(w, 200, true)
 		return
 	case "create":
@@ -452,63 +460,29 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 			vaultError(w, err)
 			return
 		}
-		relPath := strings.Join(in.Path, "/")
-		pimStr := ""
-		if pim > 0 {
-			pimStr = strconv.Itoa(pim)
-		}
-		saveProfile := plugins.Profile{
-			"path":     relPath,
-			"pim":      pimStr,
-			"hash":     vol.Info().Hash,
-			"keyfiles": strings.TrimSpace(in.Profile["keyfiles"]),
-			"hidden":   "false",
-			"readOnly": "false",
-		}
-		saveSecrets := plugins.Profile{}
-		if password != "" {
-			saveSecrets["password"] = password
-		}
-		saveIn := plugins.Input{
-			Label:    volLabel,
-			Profile:  saveProfile,
-			Secrets:  saveSecrets,
-			Remember: plugins.CanRemember() && len(in.KeyfileData) == 0,
-		}
-		loc, err := data.Save(ctx, p, saveIn)
-		if err != nil {
-			vol.Close()
-			pluginFailure(w, err)
-			return
-		}
-		s.vaults.Register(a.Username, loc.ID, in.Path, vol, fsys)
-		loc.Mounted = true
+		// VeraCrypt keys and mount sessions live ONLY in RAM — never persist
+		// passwords or mount rows to the database.
+		mv := s.vaults.Register(a.Username, "", volLabel, in.Path, vol, fsys)
 		s.fileEvent(a, "created", in.Path, nil)
-		httpx.Send(w, 200, map[string]any{"location": loc, "entries": []plugins.Entry{}})
+		httpx.Send(w, 200, map[string]any{"location": mv.location(), "entries": []plugins.Entry{}})
 		return
 	case "connect":
 		if len(in.Path) > 0 {
 			httpx.BadInput(w)
 			return
 		}
-		resolved, err := data.Resolve(ctx, p, in, true)
-		if err != nil {
-			pluginFailure(w, err)
-			return
-		}
-		vaultPath, ok := plugins.ParseVaultPath(resolved.Profile["path"])
+		vaultPath, ok := plugins.ParseVaultPath(in.Profile["path"])
 		if !ok || !a.allow(vaultPath, "download") {
 			httpx.Deny(w)
 			return
 		}
 		writable := !a.Conservative() && a.allow(vaultPath, "write")
-		opts, err := parseVaultOpenOptions(a, resolved.Profile, resolved.Secrets, in.KeyfileData, writable)
+		opts, err := parseVaultOpenOptions(a, in.Profile, in.Secrets, in.KeyfileData, writable)
 		if err != nil {
 			vaultError(w, err)
 			return
 		}
 		defer wipeKeyfiles(opts.Keyfiles)
-		// Verify unlock BEFORE saving location so bad passwords/keyfiles/PIM never pollute sidebar.
 		var f *os.File
 		if !opts.ReadOnly {
 			f, _, err = a.local.openRW(vaultPath)
@@ -535,55 +509,34 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 			vaultError(w, err)
 			return
 		}
-		if resolved.Label == "" && in.ID == "" {
-			resolved.Label = trimVaultExt(vaultPath[len(vaultPath)-1])
+		volLabel := strings.TrimSpace(in.Label)
+		if volLabel == "" {
+			volLabel = trimVaultExt(vaultPath[len(vaultPath)-1])
 		}
-		if len(in.KeyfileData) > 0 {
-			resolved.Remember = false
-		}
-		loc, err := data.Save(ctx, p, resolved)
-		if err != nil {
-			vol.Close()
-			pluginFailure(w, err)
-			return
-		}
-		mv := s.vaults.Register(a.Username, loc.ID, vaultPath, vol, fsys)
-		loc.Mounted = true
+		// Never persist VeraCrypt passwords or mount rows to disk.
+		mv := s.vaults.Register(a.Username, "", volLabel, vaultPath, vol, fsys)
 		entries, err := mv.fs.List(nil)
 		if err != nil {
 			vaultError(w, err)
 			return
 		}
 		httpx.Send(w, 200, map[string]any{
-			"location": loc,
+			"location": mv.location(),
 			"entries":  vaultEntriesToSDK(entries, !mv.vol.ReadOnly()),
 		})
 		return
 	}
 
-	// All remaining actions operate on an existing location ID.
+	// All remaining actions require an actively mounted in-memory volume.
+	// Never auto-remount from saved credentials.
 	if in.ID == "" {
 		httpx.BadInput(w)
 		return
 	}
 	mv, ok := s.vaults.Get(a.Username, in.ID)
 	if !ok {
-		resolved, err := data.Resolve(ctx, p, plugins.Input{ID: in.ID, Secrets: in.Secrets}, true)
-		if err != nil {
-			pluginFailure(w, err)
-			return
-		}
-		vaultPath, valid := plugins.ParseVaultPath(resolved.Profile["path"])
-		if !valid || !a.allow(vaultPath, "download") {
-			httpx.Deny(w)
-			return
-		}
-		writable := !a.Conservative() && a.allow(vaultPath, "write")
-		mv, err = s.ensureVaultMounted(a, in.ID, vaultPath, resolved.Profile, resolved.Secrets, in.KeyfileData, writable)
-		if err != nil {
-			vaultError(w, err)
-			return
-		}
+		httpx.Fail(w, 409, "加密卷未挂载或已自动锁定，请重新挂载")
+		return
 	}
 
 	switch action {

@@ -333,7 +333,6 @@ export function VaultMountModal(props: {
           revision: props.provider.revision,
           secrets: pw() ? { password: pw() } : {},
           keyfileData: uploadedKeys().map((k) => k.data),
-          remember: props.session.canRemember && uploadedKeys().length === 0,
         },
       );
       const nextSession = await json<Session>('session', {});
@@ -345,7 +344,7 @@ export function VaultMountModal(props: {
         {
           provider: updatedProvider,
           location: res.location,
-          secrets: res.location.savedSecret ? {} : pw() ? { password: pw() } : {},
+          secrets: {},
         },
         res.entries,
       );
@@ -475,7 +474,7 @@ export function VaultMountModal(props: {
         </Show>
 
         <small>
-          支持 AES / Serpent / Twofish 及其级联算法、SHA-512 / SHA-256 / BLAKE2s / RIPEMD-160、自定义 PIM 与多密钥文件。
+          密码与密钥仅在内存中生效，绝不落盘保存；卸载、退出登录、重启服务或闲置 30 分钟后自动锁定并从侧栏移除。支持 AES / Serpent / Twofish 及其级联算法、SHA-512 / SHA-256 / BLAKE2s / RIPEMD-160、PIM 与多密钥文件。
         </small>
 
         <Show when={problem()}>
@@ -574,7 +573,6 @@ export function VaultCreateModal(props: {
           },
           secrets: vPass() ? { password: vPass() } : {},
           keyfileData: uploadedKeys().map((k) => k.data),
-          remember: props.session.canRemember && uploadedKeys().length === 0,
         },
       );
       const nextSession = await json<Session>('session', {});
@@ -586,7 +584,7 @@ export function VaultCreateModal(props: {
         {
           provider: updatedProvider,
           location: res.location,
-          secrets: res.location.savedSecret ? {} : vPass() ? { password: vPass() } : {},
+          secrets: {},
         },
         res.entries,
       );

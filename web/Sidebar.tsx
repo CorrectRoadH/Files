@@ -14,7 +14,6 @@ import {
   RotateCcw,
   Search,
   Settings2,
-  Shield,
   Star,
   Sun,
   SunMoon,
@@ -46,8 +45,11 @@ type LocMenu = {
   pickingIcon: boolean;
 };
 
-export function locationIconKey(providerId: string, locationId: string): string {
-  return providerId + ':' + locationId;
+export function locationIconKey(provider: Provider, location: Connection): string {
+  if (provider.mountable && location.profile?.path) {
+    return provider.id + ':' + location.profile.path;
+  }
+  return provider.id + ':' + location.id;
 }
 
 function resolveLocationIcon(
@@ -55,7 +57,7 @@ function resolveLocationIcon(
   location: Connection,
   customIcons?: Record<string, string>,
 ): string {
-  const custom = customIcons?.[locationIconKey(provider.id, location.id)];
+  const custom = customIcons?.[locationIconKey(provider, location)];
   if (custom) return custom;
   const m = provider.manifest;
   if (location.mounted && m?.mountedIcon) return m.mountedIcon;
@@ -407,13 +409,8 @@ export default function Sidebar(props: {
 
       <Show when={locMenu()}>
         {(m) => {
-          const key = () => locationIconKey(m().provider.id, m().location.id);
+          const key = () => locationIconKey(m().provider, m().location);
           const currentCustom = () => props.locationIcons?.[key()];
-          const isMounted = () =>
-            !!m().location.mounted ||
-            (m().provider.mountable &&
-              props.view === 'remote' &&
-              props.remote?.location.id === m().location.id);
           return (
             <Portal>
               <div
@@ -425,34 +422,6 @@ export default function Sidebar(props: {
                   <strong>{m().location.label}</strong>
                   <small>{m().provider.label}</small>
                 </div>
-                <Show when={m().provider.mountable && isMounted()}>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      const { provider, location } = m();
-                      closeLocMenu();
-                      props.onUnmountVault(provider, location);
-                    }}
-                  >
-                    <Lock />
-                    <span class="menu-item-label">锁定并卸载 (Unmount)</span>
-                  </button>
-                </Show>
-                <Show when={m().provider.mountable && !isMounted()}>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      const { provider, location } = m();
-                      closeLocMenu();
-                      props.onConnect(provider, location);
-                    }}
-                  >
-                    <Shield />
-                    <span class="menu-item-label">解锁并挂载…</span>
-                  </button>
-                </Show>
                 <Show when={m().provider.configurable}>
                   <button
                     type="button"
@@ -470,7 +439,9 @@ export default function Sidebar(props: {
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => setLocMenu((prev) => (prev ? { ...prev, pickingIcon: !prev.pickingIcon } : null))}
+                  onClick={() =>
+                    setLocMenu((prev) => (prev ? { ...prev, pickingIcon: !prev.pickingIcon } : null))
+                  }
                 >
                   <Palette />
                   <span class="menu-item-label">自定义图标</span>
@@ -516,16 +487,16 @@ export default function Sidebar(props: {
                   <button
                     type="button"
                     role="menuitem"
-                    class="danger"
-                    title="仅从侧栏移除，不删除原加密卷文件"
+                    class="subtle-danger"
+                    title="锁定加密卷、清除内存密钥并从侧栏移除（不删除原文件）"
                     onClick={() => {
                       const { provider, location } = m();
                       closeLocMenu();
-                      props.onForgetVault(provider, location);
+                      props.onUnmountVault(provider, location);
                     }}
                   >
-                    <Trash2 />
-                    <span class="menu-item-label">从侧栏移除</span>
+                    <Lock />
+                    <span class="menu-item-label">锁定并卸载 (Unmount)</span>
                   </button>
                 </Show>
               </div>

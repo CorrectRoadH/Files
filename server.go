@@ -327,15 +327,23 @@ func (s *server) session(ctx context.Context, w http.ResponseWriter, r *http.Req
 			if !app.Enabled {
 				continue
 			}
-			locations, e := s.apps.Data(p.Username, app.ID, app.Revision).Locations(ctx)
-			if e != nil {
-				httpx.Fail(w, 500, "无法读取插件配置")
-				return
-			}
 			isVault := plugins.TransportKind(app.Manifest) == "vault"
+			var locations []plugins.Location
 			if isVault {
-				for j := range locations {
-					locations[j].Mounted = s.vaults.IsMounted(p.Username, locations[j].ID)
+				// Purge any legacy persisted VeraCrypt location/secret rows so vault
+				// credentials never remain on disk; active mounts live solely in RAM.
+				data := s.apps.Data(p.Username, app.ID, app.Revision)
+				if legacy, lerr := data.Locations(ctx); lerr == nil {
+					for _, old := range legacy {
+						_ = data.Forget(ctx, old.ID)
+					}
+				}
+				locations = s.vaults.Locations(p.Username)
+			} else {
+				locations, e = s.apps.Data(p.Username, app.ID, app.Revision).Locations(ctx)
+				if e != nil {
+					httpx.Fail(w, 500, "无法读取插件配置")
+					return
 				}
 			}
 			m := app.Manifest

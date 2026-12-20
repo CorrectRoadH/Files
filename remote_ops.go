@@ -293,6 +293,13 @@ func (s *server) resolveRemoteJob(ctx context.Context, a account, rt remoteTrans
 		release()
 		return sdk.Manifest{}, plugins.Input{}, "", nil, nil, plugins.ErrInvalid
 	}
+	if kind == "vault" {
+		if !s.vaults.IsMounted(a.Username, rt.LocationID) {
+			release()
+			return sdk.Manifest{}, plugins.Input{}, "", nil, nil, errors.New("加密卷未挂载或已锁定，请先重新挂载")
+		}
+		return p, plugins.Input{ID: rt.LocationID, Revision: rt.Revision}, kind, pctx, release, nil
+	}
 	data := s.apps.Data(a.Username, p.ID, rt.Revision)
 	in, err := data.Resolve(pctx, p, plugins.Input{ID: rt.LocationID, Revision: rt.Revision}, true)
 	if err != nil {
@@ -330,13 +337,16 @@ func (s *server) runRemoteTransfer(ctx context.Context, user string, rec *jobRec
 
 	var mv *mountedVault
 	if kind == "vault" {
-		vpath, valid := plugins.ParseVaultPath(baseIn.Profile["path"])
-		if !valid || !a.allow(vpath, "read") {
+		var ok bool
+		mv, ok = s.vaults.Get(a.Username, rt.LocationID)
+		if !ok {
+			return errors.New("加密卷已卸载或锁定，传输已中止")
+		}
+		if !a.allow(mv.vaultPath, "read") {
 			return plugins.ErrDenied
 		}
-		mv, err = s.ensureVaultMounted(a, rt.LocationID, vpath, baseIn.Profile, baseIn.Secrets, nil, rt.Direction == "from-local")
-		if err != nil {
-			return err
+		if rt.Direction == "from-local" && (mv.vol.ReadOnly() || !a.allow(mv.vaultPath, "write")) {
+			return plugins.ErrDenied
 		}
 	}
 

@@ -33,10 +33,13 @@ func TestVeraCryptEndToEndLifecycle(t *testing.T) {
 		Location plugins.Location `json:"location"`
 		Entries  []plugins.Entry  `json:"entries"`
 	}
-	if err := json.Unmarshal(raw, &created); err != nil || created.Location.ID == "" || !created.Location.Mounted {
-		t.Fatalf("unexpected create response: %s", raw)
+	if err := json.Unmarshal(raw, &created); err != nil || created.Location.ID == "" || !created.Location.Mounted || created.Location.SavedSecret {
+		t.Fatalf("unexpected create response (must be mounted and never savedSecret): %s", raw)
 	}
 	locID := created.Location.ID
+	if locs, err := app.apps.Data("a", "veracrypt", rev).Locations(t.Context()); err != nil || len(locs) != 0 {
+		t.Fatalf("veracrypt must never persist locations or secrets to DB, got %+v (err=%v)", locs, err)
+	}
 
 	// 2. Verify session exposes veracrypt as writable provider with mounted location.
 	sess := string(api(t, h, "session", object{}, 200))
@@ -90,18 +93,37 @@ func TestVeraCryptEndToEndLifecycle(t *testing.T) {
 		"path": []string{"笔记", "renamed.txt"}, "destination": []string{},
 	}, 200)
 
-	// Unmount & verify auto-remount works using saved encrypted credentials
+	// Delete file inside vault while mounted
+	api(t, h, "providers/veracrypt/delete", object{"id": locID, "revision": rev, "path": []string{"笔记", "renamed.txt"}}, 200)
+
+	// Unmount: must vanish from session locations and refuse auto-remount (409).
 	api(t, h, "providers/veracrypt/unmount", object{"id": locID, "revision": rev}, 200)
 	if app.vaults.IsMounted("a", locID) {
 		t.Fatal("vault still mounted after unmount")
 	}
-	listResp := string(api(t, h, "providers/veracrypt/list", object{"id": locID, "revision": rev, "path": []string{"笔记"}}, 200))
-	if !strings.Contains(listResp, "renamed.txt") || !strings.Contains(listResp, "diary.md") {
-		t.Fatalf("auto-remount list failed: %s", listResp)
+	sessAfter := string(api(t, h, "session", object{}, 200))
+	if strings.Contains(sessAfter, locID) || strings.Contains(sessAfter, "私密卷") {
+		t.Fatalf("unmounted vault must disappear from sidebar session: %s", sessAfter)
 	}
+	api(t, h, "providers/veracrypt/list", object{"id": locID, "revision": rev, "path": []string{"笔记"}}, 409)
 
-	// Delete file inside vault
-	api(t, h, "providers/veracrypt/delete", object{"id": locID, "revision": rev, "path": []string{"笔记", "renamed.txt"}}, 200)
+	// Explicit reconnect with password works and sees diary.md (and deleted renamed.txt stays deleted).
+	reconn := api(t, h, "providers/veracrypt/connect", object{
+		"revision": rev,
+		"profile":  map[string]string{"path": "secret.hc"},
+		"secrets":  map[string]string{"password": "vault-pw-123"},
+		"remember": true,
+	}, 200)
+	var reconnected struct {
+		Location plugins.Location `json:"location"`
+	}
+	if err := json.Unmarshal(reconn, &reconnected); err != nil || !reconnected.Location.Mounted || reconnected.Location.SavedSecret {
+		t.Fatalf("unexpected reconnect response: %s", reconn)
+	}
+	listResp := string(api(t, h, "providers/veracrypt/list", object{"id": reconnected.Location.ID, "revision": rev, "path": []string{"笔记"}}, 200))
+	if strings.Contains(listResp, "renamed.txt") || !strings.Contains(listResp, "diary.md") {
+		t.Fatalf("reconnect list mismatch: %s", listResp)
+	}
 }
 
 func TestVeraCryptExtensionlessContainer(t *testing.T) {
@@ -187,15 +209,29 @@ func TestVeraCryptPIMKeyfilesSerpentCascade(t *testing.T) {
 		"id": locID, "revision": rev, "path": []string{"diary.md"}, "text": "# Hello\n**Serpent + Keyfile + PIM**", "overwrite": true,
 	}, 200)
 
-	// Unmount and auto-remount via list (reuses saved keyfile path + PIM + hash!).
+	// Unmount: list must fail with 409 (no auto-remount).
 	api(t, h, "providers/veracrypt/unmount", object{"id": locID, "revision": rev}, 200)
-	listResp := string(api(t, h, "providers/veracrypt/list", object{"id": locID, "revision": rev}, 200))
+	api(t, h, "providers/veracrypt/list", object{"id": locID, "revision": rev}, 409)
+
+	// Reconnect explicitly with keyfile + PIM=2 + hash=blake2s.
+	reconnKF := api(t, h, "providers/veracrypt/connect", object{
+		"revision": rev,
+		"profile":  map[string]string{"path": "serpent-kf", "pim": "2", "hash": "blake2s", "keyfiles": `["keys/secret.key"]`},
+		"secrets":  map[string]string{},
+	}, 200)
+	var kfMount struct {
+		Location plugins.Location `json:"location"`
+	}
+	if err := json.Unmarshal(reconnKF, &kfMount); err != nil || !kfMount.Location.Mounted || kfMount.Location.SavedSecret {
+		t.Fatalf("unexpected keyfile reconnect: %s", reconnKF)
+	}
+	listResp := string(api(t, h, "providers/veracrypt/list", object{"id": kfMount.Location.ID, "revision": rev}, 200))
 	if !strings.Contains(listResp, "diary.md") {
-		t.Fatalf("expected diary.md after auto-remount with keyfile+PIM: %s", listResp)
+		t.Fatalf("expected diary.md after explicit reconnect with keyfile+PIM: %s", listResp)
 	}
 
 	// Verify stat reports cipher=serpent, hash=blake2s, pim=2.
-	statResp := string(api(t, h, "providers/veracrypt/stat", object{"id": locID, "revision": rev}, 200))
+	statResp := string(api(t, h, "providers/veracrypt/stat", object{"id": kfMount.Location.ID, "revision": rev}, 200))
 	if !strings.Contains(statResp, `"cipher":"serpent"`) || !strings.Contains(statResp, `"hash":"blake2s"`) || !strings.Contains(statResp, `"pim":2`) {
 		t.Fatalf("unexpected stat: %s", statResp)
 	}
@@ -220,16 +256,18 @@ func TestVeraCryptPIMKeyfilesSerpentCascade(t *testing.T) {
 	}
 	api(t, h, "providers/veracrypt/unmount", object{"id": created2.Location.ID, "revision": rev}, 200)
 	// Reconnect read-only with uploaded keyfile + PIM=1.
-	roResp := string(api(t, h, "providers/veracrypt/connect", object{
-		"id":          created2.Location.ID,
+	roRaw := api(t, h, "providers/veracrypt/connect", object{
 		"revision":    rev,
 		"profile":     map[string]string{"path": "cascade.hc", "pim": "1", "hash": "sha256", "hidden": "false", "readOnly": "true"},
 		"secrets":     map[string]string{"password": "pw-cascade"},
 		"keyfileData": []string{uploadedKF},
-	}, 200))
-	if !strings.Contains(roResp, `"mounted":true`) {
-		t.Fatalf("expected cascade read-only mount to succeed: %s", roResp)
+	}, 200)
+	var roMount struct {
+		Location plugins.Location `json:"location"`
+	}
+	if err := json.Unmarshal(roRaw, &roMount); err != nil || !roMount.Location.Mounted {
+		t.Fatalf("expected cascade read-only mount to succeed: %s", roRaw)
 	}
 	// Attempting to write to read-only mount must fail with 403.
-	api(t, h, "providers/veracrypt/mkdir", object{"id": created2.Location.ID, "revision": rev, "path": []string{"blocked"}}, 403)
+	api(t, h, "providers/veracrypt/mkdir", object{"id": roMount.Location.ID, "revision": rev, "path": []string{"blocked"}}, 403)
 }

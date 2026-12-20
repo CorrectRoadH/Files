@@ -453,9 +453,11 @@ export default function Workspace(props: {
         }
       } catch (e) {
         if (!signal.aborted) {
-          if (provider.id === 'veracrypt') {
+          if (provider.mountable) {
+            const nextSession = await json<Session>('session', {}, signal).catch(() => null);
+            if (nextSession && !signal.aborted) props.update(nextSession);
             selectLocal([]);
-            promptVaultMount(loc, e);
+            notify('加密卷已锁定并卸载，请重新挂载');
           } else {
             configure(provider.id, loc.id);
             alert(e);
@@ -2001,21 +2003,14 @@ export default function Workspace(props: {
                   <Show when={remote()}>
                     {(r) => (
                       <>
-                        <Show when={r().provider.id === 'veracrypt'}>
+                        <Show when={r().provider.mountable}>
                           <button
                             class="secondary"
+                            title="锁定加密卷、清除内存密钥并从侧栏移除（不删除原文件）"
                             onClick={() => void unmountVault(r().provider, r().location)}
                           >
                             <Lock />
                             锁定并卸载
-                          </button>
-                          <button
-                            class="subtle-danger"
-                            title="锁定并从侧栏移除（不删除原 .hc 文件）"
-                            onClick={() => void forgetVault(r().provider, r().location)}
-                          >
-                            <Trash2 />
-                            移除
                           </button>
                         </Show>
                         <Show when={r().provider.configurable}>
