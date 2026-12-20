@@ -67,6 +67,18 @@ const APP_HOTKEY_DEFS = {
     meta: { name: '切换外观主题', description: '在浅色、深色与跟随系统之间切换', group: 'global' },
     options: { ignoreInputs: true },
   },
+  'ui.sidebar': {
+    hotkey: '[' as Hotkey,
+    scope: 'global',
+    meta: { name: '收起 / 展开侧栏', description: '切换左侧导航栏显隐以获得更大画布空间', group: 'global' },
+    options: { ignoreInputs: true },
+  },
+  'ui.inspector': {
+    hotkey: 'I' as Hotkey,
+    scope: 'files',
+    meta: { name: '显示 / 隐藏详情面板', description: '切换右侧属性与预览抽屉', group: 'files' },
+    options: { ignoreInputs: true },
+  },
 
   'nav.local': {
     hotkey: ['G', 'H'] as Hotkey,

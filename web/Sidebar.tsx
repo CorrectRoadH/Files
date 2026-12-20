@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, on, onCleanup, Show, type JSX } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import {
+  ChevronDown,
   HardDrive,
   Keyboard,
   ListChecks,
@@ -9,6 +10,7 @@ import {
   Moon,
   MoreHorizontal,
   Palette,
+  PanelLeftClose,
   Plug,
   Plus,
   RotateCcw,
@@ -78,6 +80,7 @@ export default function Sidebar(props: {
   sidebarOpen: boolean;
   theme: ThemeMode;
   onCloseMobile: () => void;
+  onToggleCollapse?: () => void;
   onNavigate: (page: Page, id?: string) => void;
   onConfigure: (id: string, connection?: string) => void;
   onConnect: (provider: Provider, location: Connection) => void;
@@ -94,6 +97,29 @@ export default function Sidebar(props: {
 }) {
   let navList!: HTMLDivElement;
   const [locMenu, setLocMenu] = createSignal<LocMenu | null>(null);
+  const readCollapsedGroups = (): Record<string, boolean> => {
+    try {
+      const raw = localStorage.getItem('files_sidebar_groups_v1');
+      if (raw) return JSON.parse(raw);
+    } catch {
+      /* ignore */
+    }
+    return {};
+  };
+  const [collapsedGroups, setCollapsedGroups] = createSignal<Record<string, boolean>>(
+    readCollapsedGroups(),
+  );
+  function toggleGroup(id: string) {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [id]: !prev[id] };
+      try {
+        localStorage.setItem('files_sidebar_groups_v1', JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }
   const enabled = () => props.session.providers.filter((p) => p.manifest && p.enabled);
 
   function closeLocMenu() {
@@ -158,6 +184,26 @@ export default function Sidebar(props: {
     );
   }
 
+  function SideGroup(p: { id: string; label: string; children: JSX.Element }) {
+    const collapsed = () => !!collapsedGroups()[p.id];
+    return (
+      <section class="side-card" classList={{ 'is-collapsed': collapsed() }}>
+        <button
+          type="button"
+          class="side-group-toggle"
+          aria-expanded={!collapsed()}
+          onClick={() => toggleGroup(p.id)}
+        >
+          <span>{p.label}</span>
+          <ChevronDown class="side-group-caret" />
+        </button>
+        <Show when={!collapsed()}>
+          <div class="side-group-body">{p.children}</div>
+        </Show>
+      </section>
+    );
+  }
+
   const themeTitle = () =>
     props.theme === 'dark'
       ? '主题：深色（点击切换）'
@@ -168,8 +214,23 @@ export default function Sidebar(props: {
   return (
     <aside class="side">
       <div class="brand">
-        <img src="/files.svg" width="31" height="31" alt="" />
+        <img src="/files.svg" width="22" height="22" alt="" />
         <h1>Files</h1>
+        <Show when={props.onToggleCollapse}>
+          <button
+            type="button"
+            class="desktop-only side-collapse-btn"
+            aria-label="收起侧栏"
+            title={
+              getEffectiveAppBinding('ui.sidebar')
+                ? `收起侧栏 (${formatKey(getEffectiveAppBinding('ui.sidebar'))})`
+                : '收起侧栏'
+            }
+            onClick={() => props.onToggleCollapse?.()}
+          >
+            <PanelLeftClose />
+          </button>
+        </Show>
         <button class="mobile-only" aria-label="收起侧栏" onClick={props.onCloseMobile}>
           <X />
         </button>
@@ -193,8 +254,7 @@ export default function Sidebar(props: {
         </button>
       </div>
       <div class="side-scroll" ref={navList}>
-        <section class="side-card">
-          <small>位置</small>
+        <SideGroup id="locations" label="位置">
           <Nav page="local" icon={<HardDrive />} label="本地文件" />
           <For each={enabled().filter((p) => p.manifest?.provider)}>
             {(provider) => (
@@ -280,10 +340,9 @@ export default function Sidebar(props: {
               </For>
             )}
           </For>
-        </section>
+        </SideGroup>
         <Show when={props.favorites.length}>
-          <section class="side-card">
-            <small>收藏</small>
+          <SideGroup id="favorites" label="收藏">
             <For each={props.favorites}>
               {(dir) => (
                 <div class="side-loc-row fav-row">
@@ -315,10 +374,9 @@ export default function Sidebar(props: {
                 </div>
               )}
             </For>
-          </section>
+          </SideGroup>
         </Show>
-        <section class="side-card">
-          <small>工作区</small>
+        <SideGroup id="workspace" label="工作区">
           <Nav page="jobs" label="后台任务" icon={<ListChecks />} count={props.activeJobs} />
           <Show when={props.session.rights.includes('delete') && !props.session.restricted}>
             <Nav page="trash" label="回收站" icon={<Trash2 />} />
@@ -333,9 +391,8 @@ export default function Sidebar(props: {
               />
             )}
           </For>
-        </section>
-        <section class="side-card">
-          <small>设置</small>
+        </SideGroup>
+        <SideGroup id="settings" label="设置">
           <Nav page="preferences" label="偏好设置" icon={<Settings2 />} />
           <Show when={props.session.admin}>
             <Nav page="plugins" label="插件" icon={<Plug />} />
@@ -350,7 +407,7 @@ export default function Sidebar(props: {
               )}
             </For>
           </Show>
-        </section>
+        </SideGroup>
       </div>
       <div class="identity-bar">
         <button

@@ -17,6 +17,7 @@ import {
   FolderPlus,
   Lock,
   Menu,
+  PanelLeftOpen,
   Plus,
   Puzzle,
   Settings2,
@@ -43,8 +44,9 @@ import {
 import { Modal } from './ui';
 import Catalog from './Catalog';
 import PluginSettings, { type Remote } from './PluginSettings';
-import { contributions, type ActionLocation } from './Contributions';
-import { Browser } from './Browser';
+import { contributions, type ActionLocation, type PaletteCommand } from './Contributions';
+import { Browser, entryKind, type EntryKind, type GroupBy } from './Browser';
+import Inspector from './Inspector';
 import {
   defaults,
   Destination,
@@ -140,6 +142,48 @@ export default function Workspace(props: {
   const [busy, setBusy] = createSignal(false);
   const [prefs, setPrefs] = createSignal<Preferences>({ ...defaults, theme: getStoredTheme() });
   const [filter, setFilter] = createSignal('');
+  const [kindFilter, setKindFilter] = createSignal<EntryKind | null>(null);
+  const readFlag = (key: string, fallback: string) => {
+    try {
+      return localStorage.getItem(key) || fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const writeFlag = (key: string, value: string) => {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      /* ignore */
+    }
+  };
+  const [sideCollapsed, setSideCollapsed] = createSignal(
+    readFlag('files_side_collapsed_v1', '0') === '1',
+  );
+  const [inspectorOpen, setInspectorOpen] = createSignal(
+    readFlag('files_inspector_open_v1', '0') === '1',
+  );
+  const [groupBy, setGroupBy] = createSignal<GroupBy>(
+    readFlag('files_group_by_v1', 'none') === 'kind' ? 'kind' : 'none',
+  );
+  function toggleSideCollapse() {
+    setSideCollapsed((v) => {
+      const next = !v;
+      writeFlag('files_side_collapsed_v1', next ? '1' : '0');
+      return next;
+    });
+  }
+  function toggleInspector() {
+    setInspectorOpen((v) => {
+      const next = !v;
+      writeFlag('files_inspector_open_v1', next ? '1' : '0');
+      return next;
+    });
+  }
+  function updateGroupBy(next: GroupBy) {
+    setGroupBy(next);
+    writeFlag('files_group_by_v1', next);
+  }
   const [selected, setSelected] = createSignal<Entry[]>([]);
   const [menu, setMenu] = createSignal<MenuState>();
   const [focus, setFocus] = createSignal<Focus>();
@@ -230,9 +274,15 @@ export default function Workspace(props: {
   });
   const visible = createMemo(() => {
     const q = filter().toLowerCase().trim();
+    const kf = kindFilter();
     const p = prefs();
     return entries()
-      .filter((e) => (p.hidden || !e.name.startsWith('.')) && e.name.toLowerCase().includes(q))
+      .filter(
+        (e) =>
+          (p.hidden || !e.name.startsWith('.')) &&
+          (!kf || entryKind(e) === kf) &&
+          e.name.toLowerCase().includes(q),
+      )
       .sort(
         (a, b) =>
           Number(b.directory) - Number(a.directory) ||
@@ -371,6 +421,7 @@ export default function Workspace(props: {
     closeDialog(true);
     clear();
     setFilter('');
+    setKindFilter(null);
     setSidebar(false);
     setError('');
     setRemote();
@@ -543,6 +594,7 @@ export default function Workspace(props: {
     setEntries(rows);
     setPath(dir);
     setFilter('');
+    setKindFilter(null);
     clear();
     setMenu();
     setAdd(false);
@@ -997,6 +1049,9 @@ export default function Workspace(props: {
     { enabled: noOverlay },
   );
 
+  createAppHotkey('ui.sidebar', () => toggleSideCollapse(), { enabled: noOverlay });
+  createAppHotkey('ui.inspector', () => toggleInspector(), { enabled: filesActive });
+
   // Vim-style two-key navigation sequences (G H, G J, G T, G P, G ,)
   createAppHotkey('nav.local', () => navigate('local'), { enabled: noOverlay });
   createAppHotkey('nav.jobs', () => navigate('jobs'), { enabled: noOverlay });
@@ -1365,12 +1420,251 @@ export default function Workspace(props: {
     switch (mode) {
       case 'hotkeys':
         return <HotkeysModal apps={props.session.apps} onClose={() => closeDialog()} />;
-      case 'search':
+      case 'search': {
+        const builtinCommands: PaletteCommand[] = [
+          ...(files() && writable()
+            ? [
+                {
+                  id: 'builtin:new-file',
+                  label: '新建文件',
+                  subtitle: '在当前目录创建空白文件',
+                  pluginName: 'Files',
+                  group: '操作',
+                  icon: 'new-file',
+                  builtin: true,
+                  keywords: ['new', 'file', 'create', 'touch'],
+                  hotkey: getEffectiveAppBinding('files.newFile'),
+                  run: () => dialog('new'),
+                },
+                {
+                  id: 'builtin:mkdir',
+                  label: '新建文件夹',
+                  subtitle: '在当前目录创建新文件夹',
+                  pluginName: 'Files',
+                  group: '操作',
+                  icon: 'mkdir',
+                  builtin: true,
+                  keywords: ['new', 'folder', 'dir', 'mkdir'],
+                  hotkey: getEffectiveAppBinding('files.mkdir'),
+                  run: () => dialog('mkdir'),
+                },
+                {
+                  id: 'builtin:upload',
+                  label: '上传文件或文件夹',
+                  subtitle: '支持断点续传与批量上传',
+                  pluginName: 'Files',
+                  group: '操作',
+                  icon: 'upload',
+                  builtin: true,
+                  keywords: ['upload', 'import'],
+                  hotkey: getEffectiveAppBinding('files.upload'),
+                  run: () => dialog('upload'),
+                },
+              ]
+            : []),
+          ...(files()
+            ? [
+                {
+                  id: 'builtin:inspector',
+                  label: inspectorOpen() ? '隐藏右侧详情面板' : '显示右侧详情面板',
+                  subtitle: '查看当前目录或选中文件的属性与预览',
+                  pluginName: 'Files',
+                  group: '视图',
+                  icon: 'inspector',
+                  builtin: true,
+                  keywords: ['inspector', 'info', 'details', 'preview', 'panel'],
+                  hotkey: getEffectiveAppBinding('ui.inspector'),
+                  run: () => toggleInspector(),
+                },
+                {
+                  id: 'builtin:group-kind',
+                  label: groupBy() === 'kind' ? '取消按类型分组' : '按文件类型分组显示',
+                  subtitle: '折叠查看文件夹、文档、图片、音视频、代码与归档',
+                  pluginName: 'Files',
+                  group: '视图',
+                  icon: 'group',
+                  builtin: true,
+                  keywords: ['group', 'category', 'kind', 'type'],
+                  run: () => updateGroupBy(groupBy() === 'kind' ? 'none' : 'kind'),
+                },
+                {
+                  id: 'builtin:view-list',
+                  label: '切换到列表视图',
+                  pluginName: 'Files',
+                  group: '视图',
+                  icon: 'list',
+                  builtin: true,
+                  keywords: ['view', 'list', 'table'],
+                  hotkey: getEffectiveAppBinding('files.viewList'),
+                  run: () => save({ view: 'list' }),
+                },
+                {
+                  id: 'builtin:view-grid',
+                  label: '切换到网格视图',
+                  pluginName: 'Files',
+                  group: '视图',
+                  icon: 'grid',
+                  builtin: true,
+                  keywords: ['view', 'grid', 'tiles', 'thumbnails'],
+                  hotkey: getEffectiveAppBinding('files.viewGrid'),
+                  run: () => save({ view: 'grid' }),
+                },
+                {
+                  id: 'builtin:view-columns',
+                  label: '切换到分栏视图',
+                  pluginName: 'Files',
+                  group: '视图',
+                  icon: 'columns',
+                  builtin: true,
+                  keywords: ['view', 'columns', 'miller'],
+                  hotkey: getEffectiveAppBinding('files.viewColumns'),
+                  run: () => save({ view: 'columns' }),
+                },
+                {
+                  id: 'builtin:refresh',
+                  label: '刷新当前目录',
+                  pluginName: 'Files',
+                  group: '操作',
+                  icon: 'refresh',
+                  builtin: true,
+                  keywords: ['refresh', 'reload'],
+                  hotkey: getEffectiveAppBinding('files.refresh'),
+                  run: () => reload(),
+                },
+              ]
+            : []),
+          {
+            id: 'builtin:sidebar',
+            label: sideCollapsed() ? '展开侧边栏' : '收起侧边栏',
+            subtitle: '释放更多水平工作区空间',
+            pluginName: 'Files',
+            group: '视图',
+            icon: 'sidebar',
+            builtin: true,
+            keywords: ['sidebar', 'collapse', 'expand', 'nav'],
+            hotkey: getEffectiveAppBinding('ui.sidebar'),
+            run: () => toggleSideCollapse(),
+          },
+          {
+            id: 'builtin:theme-dark',
+            label: '外观：深色模式',
+            pluginName: 'Files',
+            group: '外观',
+            icon: 'dark',
+            builtin: true,
+            keywords: ['theme', 'dark', 'night'],
+            run: () => save({ theme: 'dark' }),
+          },
+          {
+            id: 'builtin:theme-light',
+            label: '外观：浅色模式',
+            pluginName: 'Files',
+            group: '外观',
+            icon: 'light',
+            builtin: true,
+            keywords: ['theme', 'light', 'day'],
+            run: () => save({ theme: 'light' }),
+          },
+          {
+            id: 'builtin:theme-system',
+            label: '外观：跟随系统',
+            pluginName: 'Files',
+            group: '外观',
+            icon: 'system',
+            builtin: true,
+            keywords: ['theme', 'system', 'auto'],
+            run: () => save({ theme: 'system' }),
+          },
+          {
+            id: 'builtin:nav-local',
+            label: '前往本地文件',
+            pluginName: 'Files',
+            group: '导航',
+            icon: 'local',
+            builtin: true,
+            keywords: ['go', 'home', 'local', 'files'],
+            hotkey: getEffectiveAppBinding('nav.local'),
+            run: () => navigate('local'),
+          },
+          {
+            id: 'builtin:nav-jobs',
+            label: '前往后台任务',
+            pluginName: 'Files',
+            group: '导航',
+            icon: 'jobs',
+            builtin: true,
+            keywords: ['go', 'jobs', 'tasks', 'queue'],
+            hotkey: getEffectiveAppBinding('nav.jobs'),
+            run: () => navigate('jobs'),
+          },
+          ...(props.session.rights.includes('delete') && !props.session.restricted
+            ? [
+                {
+                  id: 'builtin:nav-trash',
+                  label: '前往回收站',
+                  pluginName: 'Files',
+                  group: '导航',
+                  icon: 'trash',
+                  builtin: true,
+                  keywords: ['go', 'trash', 'bin', 'deleted'],
+                  hotkey: getEffectiveAppBinding('nav.trash'),
+                  run: () => navigate('trash'),
+                },
+              ]
+            : []),
+          ...(props.session.admin
+            ? [
+                {
+                  id: 'builtin:nav-plugins',
+                  label: '前往插件市场',
+                  pluginName: 'Files',
+                  group: '导航',
+                  icon: 'plugins',
+                  builtin: true,
+                  keywords: ['go', 'plugins', 'extensions', 'market'],
+                  hotkey: getEffectiveAppBinding('nav.plugins'),
+                  run: () => navigate('plugins'),
+                },
+              ]
+            : []),
+          {
+            id: 'builtin:nav-prefs',
+            label: '前往偏好设置',
+            pluginName: 'Files',
+            group: '导航',
+            icon: 'settings',
+            builtin: true,
+            keywords: ['go', 'preferences', 'settings'],
+            hotkey: getEffectiveAppBinding('nav.prefs'),
+            run: () => navigate('preferences'),
+          },
+          {
+            id: 'builtin:nav-account',
+            label: '前往账号与安全',
+            pluginName: 'Files',
+            group: '导航',
+            icon: 'account',
+            builtin: true,
+            keywords: ['go', 'account', 'security', 'profile'],
+            run: () => navigate('account'),
+          },
+          {
+            id: 'builtin:hotkeys',
+            label: '打开快捷键速查表',
+            pluginName: 'Files',
+            group: '帮助',
+            icon: 'hotkeys',
+            builtin: true,
+            keywords: ['hotkeys', 'shortcuts', 'keyboard', 'help'],
+            hotkey: getEffectiveAppBinding('hotkeys.help'),
+            run: () => dialog('hotkeys'),
+          },
+        ];
         return (
           <SearchDialog
             currentPath={local() ? path() : []}
             fileTypes={pluginFileTypes()}
-            commands={ext.commands(local() ? path() : [], currentLocation())}
+            commands={[...ext.commands(local() ? path() : [], currentLocation()), ...builtinCommands]}
             hasPluginSearch={ext.hasSearchPlugins()}
             onClose={() => closeDialog()}
             onOpen={showPath}
@@ -1379,6 +1673,7 @@ export default function Workspace(props: {
             }}
           />
         );
+      }
       case 'new':
       case 'mkdir':
       case 'rename':
@@ -1870,7 +2165,7 @@ export default function Workspace(props: {
   }
 
   return (
-    <div class="app" classList={{ 'show-nav': sidebar() }}>
+    <div class="app" classList={{ 'show-nav': sidebar(), 'side-collapsed': sideCollapsed() }}>
       <Show when={sidebar()}>
         <button class="shade" aria-label="关闭导航" onClick={() => setSidebar(false)} />
       </Show>
@@ -1885,6 +2180,7 @@ export default function Workspace(props: {
         sidebarOpen={sidebar()}
         theme={prefs().theme || 'system'}
         onCloseMobile={() => setSidebar(false)}
+        onToggleCollapse={toggleSideCollapse}
         onNavigate={(page, id) => navigate(page, id)}
         onConfigure={(id, conn) => configure(id, conn)}
         onConnect={(provider, loc) => void connect(provider, loc)}
@@ -1911,6 +2207,17 @@ export default function Workspace(props: {
               <button class="mobile-only" aria-label="打开侧栏" onClick={() => setSidebar(true)}>
                 <Menu />
               </button>
+              <Show when={sideCollapsed()}>
+                <button
+                  type="button"
+                  class="desktop-only square"
+                  title="展开侧栏 ([)"
+                  aria-label="展开侧栏"
+                  onClick={toggleSideCollapse}
+                >
+                  <PanelLeftOpen />
+                </button>
+              </Show>
               <h2>{title()}</h2>
               <Show when={busy()}>
                 <button onClick={cancel}>取消</button>
@@ -1947,17 +2254,33 @@ export default function Workspace(props: {
               prefs={prefs()}
               busy={busy()}
               query={filter()}
+              kindFilter={kindFilter()}
+              groupBy={groupBy()}
+              inspectorOpen={inspectorOpen()}
               favorite={isFavorite(path())}
               extraThumbExts={pluginThumbExts()}
               fileTypes={pluginFileTypes()}
               leading={
-                <button
-                  class="mobile-only"
-                  aria-label="打开侧栏"
-                  onClick={() => setSidebar(true)}
-                >
-                  <Menu />
-                </button>
+                <>
+                  <button
+                    class="mobile-only"
+                    aria-label="打开侧栏"
+                    onClick={() => setSidebar(true)}
+                  >
+                    <Menu />
+                  </button>
+                  <Show when={sideCollapsed()}>
+                    <button
+                      type="button"
+                      class="desktop-only square"
+                      title="展开侧栏 ([)"
+                      aria-label="展开侧栏"
+                      onClick={toggleSideCollapse}
+                    >
+                      <PanelLeftOpen />
+                    </button>
+                  </Show>
+                </>
               }
               cancel={cancel}
               trailing={
@@ -2031,6 +2354,12 @@ export default function Workspace(props: {
                 setFilter(q);
                 clear();
               }}
+              onKindFilter={(k) => {
+                setKindFilter(k);
+                clear();
+              }}
+              onGroupBy={updateGroupBy}
+              onToggleInspector={toggleInspector}
               save={save}
               select={pick}
               selectAll={selectAll}
@@ -2043,6 +2372,40 @@ export default function Workspace(props: {
               star={() => star(path())}
               drag={drag}
               drop={drop}
+              inspector={
+                <Show when={inspectorOpen()}>
+                  <Inspector
+                    selected={selected()}
+                    allRows={visible()}
+                    path={path()}
+                    rootLabel={rootLabel()}
+                    local={local()}
+                    restricted={props.session.restricted}
+                    writable={writable()}
+                    removable={removable()}
+                    extraThumbExts={pluginThumbExts()}
+                    fileTypes={pluginFileTypes()}
+                    actions={
+                      selected().length <= 1 ? (
+                        <ext.Actions
+                          slot="inspector"
+                          items={selected()}
+                          directory={path()}
+                          location={currentLocation()}
+                        />
+                      ) : undefined
+                    }
+                    onClose={toggleInspector}
+                    onOpen={openEntry}
+                    onEdit={editEntry}
+                    onDownload={download}
+                    onRename={(item) => dialog('rename', [item])}
+                    onHistory={(item) => dialog('history', [item])}
+                    onDelete={(item) => dialog(local() ? 'trash' : 'vault-delete', [item])}
+                    onNotify={notify}
+                  />
+                </Show>
+              }
               toolbar={
                 <Show when={local()}>
                   <div class="extension-bar">

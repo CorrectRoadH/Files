@@ -199,23 +199,27 @@ export default function TrashPanel(props: { onChanged?: () => void; canDownload?
       <div class="tr-toolbar">
         <span>共 {items().length} 项</span>
         <div class="tr-actions">
-          <button disabled={busy()} onClick={() => void load()}>
+          <button class="secondary" disabled={busy()} onClick={() => void load()}>
             刷新
           </button>
           <Show when={items().length > 0}>
             <Show
               when={confirmEmpty()}
               fallback={
-                <button disabled={busy()} onClick={() => setConfirmEmpty(true)}>
+                <button
+                  class="subtle-danger"
+                  disabled={busy()}
+                  onClick={() => setConfirmEmpty(true)}
+                >
                   <Trash2 size={15} />
                   清空回收站
                 </button>
               }
             >
-              <button class="primary" disabled={busy()} onClick={() => void emptyAll()}>
+              <button class="danger" disabled={busy()} onClick={() => void emptyAll()}>
                 确认彻底清空
               </button>
-              <button disabled={busy()} onClick={() => setConfirmEmpty(false)}>
+              <button class="secondary" disabled={busy()} onClick={() => setConfirmEmpty(false)}>
                 取消
               </button>
             </Show>
@@ -232,7 +236,18 @@ export default function TrashPanel(props: { onChanged?: () => void; canDownload?
         </p>
       </Show>
 
-      <For each={items()} fallback={<p>{busy() ? '正在读取…' : '回收站为空'}</p>}>
+      <For
+        each={items()}
+        fallback={
+          <div class="empty">
+            <Trash2 />
+            <strong>{busy() ? '正在读取…' : '回收站为空'}</strong>
+            <Show when={!busy()}>
+              <p>删除的文件会先移到这里，可随时恢复或彻底清除。</p>
+            </Show>
+          </div>
+        }
+      >
         {(item) => (
           <div class="tr-row">
             <div class="tr-meta">

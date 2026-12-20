@@ -1,14 +1,31 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import {
   Clock,
+  Columns3,
   CornerDownLeft,
+  FilePlus2,
   FileText,
   Folder,
+  FolderPlus,
+  HardDrive,
+  Keyboard,
+  Layers,
+  LayoutGrid,
+  List,
+  ListChecks,
+  Monitor,
+  Moon,
+  PanelLeft,
+  PanelRight,
   Plug,
   RefreshCw,
   Search,
+  Settings2,
+  Sun,
   Tag,
   Trash2,
+  Upload,
+  User,
   X,
 } from 'lucide-solid';
 import {
@@ -35,13 +52,15 @@ type NavItem =
   | { kind: 'file'; hit: Hit };
 
 function scoreCommand(cmd: PaletteCommand, q: string): number {
-  const hay = [cmd.label, cmd.pluginName, cmd.subtitle || ''].join(' ').toLowerCase();
+  const hay = [cmd.label, cmd.pluginName, cmd.subtitle || '', cmd.group || '', ...(cmd.keywords || [])]
+    .join(' ')
+    .toLowerCase();
   if (hay.includes(q)) return 2;
   const tokens = q.split(/\s+/).filter(Boolean);
   if (tokens.length > 1 && tokens.every((t) => hay.includes(t))) return 1;
   const compactQuery = q.replace(/\s+/g, '');
   if (!compactQuery) return 0;
-  const compact = (cmd.label + ' ' + cmd.pluginName).toLowerCase();
+  const compact = (cmd.label + ' ' + cmd.pluginName + ' ' + (cmd.keywords || []).join('')).toLowerCase();
   let pos = 0;
   for (const ch of compactQuery) {
     const idx = compact.indexOf(ch, pos);
@@ -49,6 +68,54 @@ function scoreCommand(cmd: PaletteCommand, q: string): number {
     pos = idx + 1;
   }
   return 1;
+}
+
+function CommandIcon(props: { cmd: PaletteCommand }) {
+  if (!props.cmd.builtin) return <Plug class="search-plugin-icon" />;
+  switch (props.cmd.icon) {
+    case 'new-file':
+      return <FilePlus2 class="search-builtin-icon" />;
+    case 'mkdir':
+      return <FolderPlus class="search-builtin-icon" />;
+    case 'upload':
+      return <Upload class="search-builtin-icon" />;
+    case 'refresh':
+      return <RefreshCw class="search-builtin-icon" />;
+    case 'list':
+      return <List class="search-builtin-icon" />;
+    case 'grid':
+      return <LayoutGrid class="search-builtin-icon" />;
+    case 'columns':
+      return <Columns3 class="search-builtin-icon" />;
+    case 'group':
+      return <Layers class="search-builtin-icon" />;
+    case 'sidebar':
+      return <PanelLeft class="search-builtin-icon" />;
+    case 'inspector':
+      return <PanelRight class="search-builtin-icon" />;
+    case 'dark':
+      return <Moon class="search-builtin-icon" />;
+    case 'light':
+      return <Sun class="search-builtin-icon" />;
+    case 'system':
+      return <Monitor class="search-builtin-icon" />;
+    case 'local':
+      return <HardDrive class="search-builtin-icon" />;
+    case 'jobs':
+      return <ListChecks class="search-builtin-icon" />;
+    case 'trash':
+      return <Trash2 class="search-builtin-icon" />;
+    case 'plugins':
+      return <Plug class="search-builtin-icon" />;
+    case 'settings':
+      return <Settings2 class="search-builtin-icon" />;
+    case 'account':
+      return <User class="search-builtin-icon" />;
+    case 'hotkeys':
+      return <Keyboard class="search-builtin-icon" />;
+    default:
+      return <CornerDownLeft class="search-builtin-icon" />;
+  }
 }
 
 function PluginHitIcon(props: { icon?: string; directory?: boolean }) {
@@ -116,11 +183,12 @@ export default function SearchDialog(props: {
   const matchingCommands = createMemo<PaletteCommand[]>(() => {
     const cmds = props.commands || [];
     const q = query().trim().toLowerCase();
-    if (!q) return cmds.slice(0, 6);
+    if (!q) return cmds.slice(0, 8);
     return cmds
       .map((cmd, order) => ({ cmd, order, score: scoreCommand(cmd, q) }))
       .filter((x) => x.score > 0)
       .sort((a, b) => b.score - a.score || a.order - b.order)
+      .slice(0, 12)
       .map((x) => x.cmd);
   });
 
@@ -531,8 +599,8 @@ export default function SearchDialog(props: {
           </Show>
 
           <Show when={!query().trim() && matchingCommands().length > 0}>
-            <div class="search-results search-cmd-group" role="listbox" aria-label="插件命令">
-              <div class="search-section-label">插件命令</div>
+            <div class="search-results search-cmd-group" role="listbox" aria-label="快捷命令">
+              <div class="search-section-label">快捷命令</div>
               <For each={matchingCommands()}>
                 {(cmd, i) => {
                   const idx = () => history().length + i();
@@ -547,7 +615,7 @@ export default function SearchDialog(props: {
                       onMouseEnter={() => setActiveIndex(idx())}
                       onClick={() => runCommand(cmd)}
                     >
-                      <Plug class="search-plugin-icon" />
+                      <CommandIcon cmd={cmd} />
                       <div class="search-cmd-main">
                         <strong>{cmd.label}</strong>
                         <Show when={cmd.subtitle}>
@@ -557,7 +625,12 @@ export default function SearchDialog(props: {
                       <Show when={cmd.hotkey}>
                         <Kbd hotkey={cmd.hotkey} class="search-cmd-kbd" />
                       </Show>
-                      <span class="search-plugin-badge">{cmd.pluginName}</span>
+                      <span
+                        class="search-plugin-badge"
+                        classList={{ 'is-builtin': !!cmd.builtin }}
+                      >
+                        {cmd.group || cmd.pluginName}
+                      </span>
                       <CornerDownLeft class="search-enter-icon" />
                     </button>
                   );
@@ -634,7 +707,7 @@ export default function SearchDialog(props: {
           >
             <div class="search-results" role="listbox" aria-label="搜索结果">
               <Show when={matchingCommands().length > 0}>
-                <div class="search-section-label">插件命令</div>
+                <div class="search-section-label">快捷命令</div>
                 <For each={matchingCommands()}>
                   {(cmd, i) => (
                     <button
@@ -647,7 +720,7 @@ export default function SearchDialog(props: {
                       onMouseEnter={() => setActiveIndex(i())}
                       onClick={() => runCommand(cmd)}
                     >
-                      <Plug class="search-plugin-icon" />
+                      <CommandIcon cmd={cmd} />
                       <div class="search-cmd-main">
                         <strong>{cmd.label}</strong>
                         <Show when={cmd.subtitle}>
@@ -657,7 +730,12 @@ export default function SearchDialog(props: {
                       <Show when={cmd.hotkey}>
                         <Kbd hotkey={cmd.hotkey} class="search-cmd-kbd" />
                       </Show>
-                      <span class="search-plugin-badge">{cmd.pluginName}</span>
+                      <span
+                        class="search-plugin-badge"
+                        classList={{ 'is-builtin': !!cmd.builtin }}
+                      >
+                        {cmd.group || cmd.pluginName}
+                      </span>
                       <CornerDownLeft class="search-enter-icon" />
                     </button>
                   )}

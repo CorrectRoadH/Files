@@ -1,7 +1,8 @@
 .tr-panel {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  max-width: 980px;
 }
 
 .tr-toolbar,
@@ -19,15 +20,21 @@
 }
 
 .tr-row {
-  padding: 12px;
-  border: 1px solid var(--border, #2d333b);
-  border-radius: 10px;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--panel-2);
+  transition: border-color 0.12s ease;
+}
+
+.tr-row:hover {
+  border-color: var(--line-strong);
 }
 
 .tr-meta {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
 }
 
@@ -35,11 +42,13 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  font-size: 13px;
+  color: var(--text-strong);
   word-break: break-all;
 }
 
 .tr-dialog {
-  width: min(640px, 92vw);
+  width: min(620px, 92vw);
   max-height: 82vh;
   overflow: auto;
 }
@@ -55,7 +64,7 @@
 .tr-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   margin-top: 10px;
 }
 

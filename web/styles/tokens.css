@@ -1,0 +1,186 @@
+/* Linear-inspired Design System Tokens for Files */
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg: #f5f6f8;
+  --side: #f5f6f8;
+  --panel: #ffffff;
+  --panel-2: #fafafb;
+  --panel-3: #f2f3f6;
+  --panel-hover: rgba(15, 23, 42, 0.04);
+  --panel-active: rgba(15, 23, 42, 0.065);
+  --surface-elevated: #ffffff;
+
+  /* Hairline Borders */
+  --line: rgba(15, 23, 42, 0.08);
+  --line-strong: rgba(15, 23, 42, 0.13);
+  --line-subtle: rgba(15, 23, 42, 0.055);
+  --line-hover: rgba(15, 23, 42, 0.22);
+  --border: var(--line-strong);
+
+  /* Text Hierarchy */
+  --text-strong: #111318;
+  --text-item: #1f232b;
+  --text: #3a3f4b;
+  --muted: #656b78;
+  --muted-2: #8c92a0;
+  --icon-muted: #767c8a;
+  --placeholder: #a1a7b3;
+
+  /* Brand Accent (Linear Indigo) */
+  --accent: #5e6ad2;
+  --accent-hover: #4e5bc4;
+  --accent-ring: #5e6ad2;
+  --accent-soft: rgba(94, 106, 210, 0.1);
+  --accent-border: rgba(94, 106, 210, 0.32);
+  --wash: rgba(94, 106, 210, 0.1);
+  --wash-strong: rgba(94, 106, 210, 0.06);
+  --blue: #5e6ad2;
+  --blue-hover: #4e5bc4;
+  --blue-soft: rgba(94, 106, 210, 0.1);
+
+  /* Semantic States */
+  --danger: #e5484d;
+  --danger-hover: #cd2b31;
+  --danger-soft: rgba(229, 72, 77, 0.1);
+  --danger-border: rgba(229, 72, 77, 0.28);
+  --danger-text: #c62a2f;
+
+  --green: #26a65b;
+  --success-fg: #18794e;
+  --success-bg: rgba(38, 166, 91, 0.12);
+  --success-border: rgba(38, 166, 91, 0.28);
+
+  --warning-fg: #b45309;
+  --warning-bg: rgba(217, 119, 6, 0.11);
+
+  /* Controls */
+  --scrollbar-thumb: rgba(15, 23, 42, 0.16);
+  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.28);
+  --switch-off: rgba(15, 23, 42, 0.16);
+  --check-border: rgba(15, 23, 42, 0.24);
+  --kbd-bg: #f4f5f7;
+  --kbd-border: rgba(15, 23, 42, 0.12);
+  --backdrop: rgba(15, 17, 23, 0.36);
+
+  /* File & Folder Icon Adaptive Tokens */
+  --file-paper: #ffffff;
+  --file-stroke: #dcdfe6;
+  --file-fold: #eceef3;
+  --folder-back: #5561c4;
+  --folder-front: #6e7ae0;
+  --folder-highlight: rgba(255, 255, 255, 0.22);
+  --folder-glyph: #414ca8;
+
+  /* Elevation & Radii */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 11px;
+  --radius-xl: 14px;
+
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05), 0 0 0 1px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05);
+  --shadow-lg: 0 16px 48px rgba(15, 23, 42, 0.14), 0 4px 12px rgba(15, 23, 42, 0.06);
+  --shadow-canvas: 0 1px 3px rgba(15, 23, 42, 0.04);
+
+  /* Typography */
+  --font-sans:
+    'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto,
+    'Helvetica Neue', 'PingFang SC', 'Noto Sans CJK SC', sans-serif;
+  --font-mono:
+    'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+
+  font: 13.5px/1.5 var(--font-sans);
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  color: var(--text);
+  background: var(--bg);
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Linear Iconic Deep Neutral Dark Surfaces */
+  --bg: #08090a;
+  --side: #08090a;
+  --panel: #101114;
+  --panel-2: #14161a;
+  --panel-3: #1a1c21;
+  --panel-hover: rgba(255, 255, 255, 0.045);
+  --panel-active: rgba(255, 255, 255, 0.075);
+  --surface-elevated: #1e2027;
+
+  /* Hairline Borders */
+  --line: rgba(255, 255, 255, 0.07);
+  --line-strong: rgba(255, 255, 255, 0.11);
+  --line-subtle: rgba(255, 255, 255, 0.045);
+  --line-hover: rgba(255, 255, 255, 0.19);
+  --border: var(--line-strong);
+
+  /* Text Hierarchy */
+  --text-strong: #f2f3f5;
+  --text-item: #dcdfe6;
+  --text: #b8beca;
+  --muted: #8a8f9c;
+  --muted-2: #626774;
+  --icon-muted: #7c8290;
+  --placeholder: #555a66;
+
+  /* Brand Accent (Linear Indigo Dark) */
+  --accent: #7a86e8;
+  --accent-hover: #8b96f0;
+  --accent-ring: #7a86e8;
+  --accent-soft: rgba(122, 134, 232, 0.15);
+  --accent-border: rgba(122, 134, 232, 0.36);
+  --wash: rgba(122, 134, 232, 0.15);
+  --wash-strong: rgba(122, 134, 232, 0.09);
+  --blue: #5e6ad2;
+  --blue-hover: #6c78e0;
+  --blue-soft: rgba(122, 134, 232, 0.15);
+
+  /* Semantic States */
+  --danger: #f26468;
+  --danger-hover: #ff797d;
+  --danger-soft: rgba(242, 100, 104, 0.14);
+  --danger-border: rgba(242, 100, 104, 0.34);
+  --danger-text: #ff9598;
+
+  --green: #30c472;
+  --success-fg: #4ade80;
+  --success-bg: rgba(48, 196, 114, 0.14);
+  --success-border: rgba(74, 222, 128, 0.3);
+
+  --warning-fg: #f5b942;
+  --warning-bg: rgba(245, 185, 66, 0.13);
+
+  /* Controls */
+  --scrollbar-thumb: rgba(255, 255, 255, 0.13);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.24);
+  --switch-off: rgba(255, 255, 255, 0.16);
+  --check-border: rgba(255, 255, 255, 0.22);
+  --kbd-bg: #1c1e24;
+  --kbd-border: rgba(255, 255, 255, 0.11);
+  --backdrop: rgba(0, 0, 0, 0.64);
+
+  /* File & Folder Icon Adaptive Tokens */
+  --file-paper: #1e2129;
+  --file-stroke: #323745;
+  --file-fold: #2a2e3a;
+  --folder-back: #4b56b3;
+  --folder-front: #6673dc;
+  --folder-highlight: rgba(255, 255, 255, 0.16);
+  --folder-glyph: #37408f;
+
+  /* Elevation */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --shadow-md: 0 8px 28px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --shadow-lg:
+    0 22px 60px rgba(0, 0, 0, 0.68),
+    0 4px 16px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --shadow-canvas: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}

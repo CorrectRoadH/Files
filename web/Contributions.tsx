@@ -15,6 +15,7 @@ import { CopyButton, Modal } from './ui';
 import PluginUI from './PluginUI';
 import { buildMenuTree, RecursiveMenuItems } from './Submenu';
 import { formatKey, getEffectivePluginHotkey } from './hotkeys';
+import type { AppHotkeyBinding } from '@tanstack/hotkeys';
 
 export type ActionLocation = {
   provider: string;
@@ -26,7 +27,11 @@ export type PaletteCommand = {
   label: string;
   pluginName: string;
   subtitle?: string;
-  hotkey?: string | null;
+  keywords?: string[];
+  group?: string;
+  icon?: string;
+  builtin?: boolean;
+  hotkey?: AppHotkeyBinding | string | null;
   run: () => void;
 };
 type Target = {
