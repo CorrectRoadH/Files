@@ -1,0 +1,270 @@
+import { onMount, Show, type JSX } from 'solid-js';
+import {
+  Archive,
+  ArrowDownToLine,
+  ClipboardPaste,
+  Copy,
+  FilePlus2,
+  Folder,
+  FolderPlus,
+  History,
+  Info,
+  Move,
+  Pencil,
+  RefreshCw,
+  Scissors,
+  Share2,
+  Star,
+  Trash2,
+  Upload,
+} from 'lucide-solid';
+import type { Entry, Right } from './api';
+import { isText } from './documents/Editor';
+
+export type MenuState = { items: Entry[]; x: number; y: number };
+
+export type MenuDialogKind =
+  | 'new'
+  | 'mkdir'
+  | 'upload'
+  | 'info'
+  | 'import'
+  | 'move'
+  | 'rename'
+  | 'share'
+  | 'history'
+  | 'trash';
+
+export type MenuContext = {
+  local: () => boolean;
+  writable: () => boolean;
+  removable: () => boolean;
+  restricted: () => boolean;
+  separate: () => boolean;
+  hasClipboard: () => boolean;
+  path: () => string[];
+  pathOf: (e: Entry) => string[];
+  isFavorite: (dir: string[]) => boolean;
+  closeMenu: () => void;
+  openDialog: (kind: MenuDialogKind, items?: Entry[]) => void;
+  openEntry: (entry: Entry) => void;
+  paste: () => void;
+  reload: () => void;
+  zip: (items: Entry[]) => void;
+  downloadMany: (items: Entry[]) => void;
+  copyItems: (items: Entry[], move: boolean) => void;
+  star: (dir: string[]) => void;
+  renderExtensions: (
+    slot: 'background' | 'menu' | 'selection' | ('selection' | 'toolbar')[],
+    items: Entry[],
+  ) => JSX.Element;
+};
+
+const can = (entry: Entry, right: Right) => !!entry.rights?.includes(right);
+
+export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: MenuContext }) {
+  const many = () => props.items.length > 1;
+  const one = () => props.items[0];
+  const any = () => props.items.length > 0;
+  const all = (right: Right) => props.ctx.local() && props.items.every((e) => can(e, right));
+  const downloadOK = () =>
+    props.ctx.local()
+      ? all('download')
+      : props.items.every((e) => !e.directory && e.size <= 32 * 1024 * 1024);
+  const zipped = () =>
+    props.ctx.local() &&
+    (props.items.some((x) => x.directory) || (many() && !props.ctx.separate()));
+
+  return (
+    <>
+      <Show
+        when={any()}
+        fallback={
+          <>
+            <Show when={props.ctx.writable()}>
+              <button onClick={() => props.ctx.openDialog('new')}>
+                <FilePlus2 />
+                新建文件
+              </button>
+              <button onClick={() => props.ctx.openDialog('mkdir')}>
+                <FolderPlus />
+                新建文件夹
+              </button>
+              <button onClick={() => props.ctx.openDialog('upload')}>
+                <Upload />
+                上传
+              </button>
+              <Show when={props.ctx.hasClipboard()}>
+                <button
+                  onClick={() => {
+                    props.ctx.closeMenu();
+                    props.ctx.paste();
+                  }}
+                >
+                  <ClipboardPaste />
+                  粘贴
+                </button>
+              </Show>
+            </Show>
+            <button
+              onClick={() => {
+                props.ctx.closeMenu();
+                props.ctx.reload();
+              }}
+            >
+              <RefreshCw />
+              刷新
+            </button>
+            <Show when={props.ctx.local()}>
+              <button onClick={() => props.ctx.openDialog('info')}>
+                <Info />
+                当前位置详情
+              </button>
+              {props.ctx.renderExtensions('background', [])}
+            </Show>
+          </>
+        }
+      >
+        <Show when={!many() && !props.compact}>
+          <button onClick={() => props.ctx.openEntry(one())}>
+            <Folder />
+            打开
+          </button>
+        </Show>
+        <Show when={downloadOK() && (!zipped() || !props.ctx.restricted())}>
+          <button
+            onClick={() => {
+              props.ctx.closeMenu();
+              if (zipped()) props.ctx.zip(props.items);
+              else props.ctx.downloadMany(props.items);
+            }}
+          >
+            <ArrowDownToLine />
+            {zipped() ? '下载 ZIP' : '下载'}
+          </button>
+        </Show>
+        <Show
+          when={
+            many() &&
+            props.ctx.local() &&
+            downloadOK() &&
+            !props.ctx.restricted() &&
+            !props.items.some((x) => x.directory)
+          }
+        >
+          <button
+            onClick={() => {
+              props.ctx.closeMenu();
+              if (zipped()) props.ctx.downloadMany(props.items);
+              else props.ctx.zip(props.items);
+            }}
+          >
+            <Archive />
+            {zipped() ? '分别下载' : '下载 ZIP'}
+          </button>
+        </Show>
+        <Show when={downloadOK() && (!props.ctx.local() || props.ctx.writable())}>
+          <button onClick={() => props.ctx.openDialog('import', props.items)}>
+            <Copy />
+            {props.ctx.local() ? '复制到…' : '复制到本地'}
+          </button>
+        </Show>
+        <Show when={all('delete') && props.ctx.writable() && downloadOK()}>
+          <button onClick={() => props.ctx.openDialog('move', props.items)}>
+            <Move />
+            移动到…
+          </button>
+          <Show when={!many() && !props.compact}>
+            <button onClick={() => props.ctx.openDialog('rename', props.items)}>
+              <Pencil />
+              重命名
+            </button>
+          </Show>
+        </Show>
+        <Show when={!props.compact && props.ctx.local() && downloadOK()}>
+          <button onClick={() => props.ctx.copyItems(props.items, false)}>
+            <Copy />
+            复制
+          </button>
+          <Show when={all('delete') && props.ctx.writable()}>
+            <button onClick={() => props.ctx.copyItems(props.items, true)}>
+              <Scissors />
+              剪切
+            </button>
+          </Show>
+        </Show>
+        <Show when={props.ctx.local() && !many()}>
+          <Show when={one().directory}>
+            <button
+              onClick={() => {
+                props.ctx.star(props.ctx.pathOf(one()));
+                props.ctx.closeMenu();
+              }}
+            >
+              <Star />
+              {props.ctx.isFavorite(props.ctx.pathOf(one())) ? '取消收藏' : '收藏'}
+            </button>
+          </Show>
+          <Show when={downloadOK() && !props.ctx.restricted()}>
+            <button onClick={() => props.ctx.openDialog('share', props.items)}>
+              <Share2 />
+              分享
+            </button>
+          </Show>
+          <button onClick={() => props.ctx.openDialog('info', props.items)}>
+            <Info />
+            详细信息
+          </button>
+          <Show when={!one().directory && downloadOK() && isText(one().name)}>
+            <button onClick={() => props.ctx.openDialog('history', props.items)}>
+              <History />
+              历史版本
+            </button>
+          </Show>
+        </Show>
+        <Show when={props.ctx.local() && downloadOK()}>
+          {props.ctx.renderExtensions(
+            props.compact ? ['selection', 'toolbar'] : many() ? 'selection' : 'menu',
+            props.items,
+          )}
+        </Show>
+        <Show when={all('delete') && props.ctx.removable()}>
+          <button class="subtle-danger" onClick={() => props.ctx.openDialog('trash', props.items)}>
+            <Trash2 />
+            移入回收站
+          </button>
+        </Show>
+      </Show>
+    </>
+  );
+}
+
+export function ContextMenu(props: { m: MenuState; ctx: MenuContext }) {
+  let el!: HTMLDivElement;
+  onMount(() => {
+    const width = el.offsetWidth;
+    const height = el.offsetHeight;
+    el.style.left = Math.max(8, Math.min(window.innerWidth - width - 10, props.m.x)) + 'px';
+    el.style.top = Math.max(8, Math.min(window.innerHeight - height - 10, props.m.y)) + 'px';
+    el.querySelector('button')?.focus({ preventScroll: true });
+  });
+  return (
+    <div
+      class="context-menu"
+      role="menu"
+      ref={el}
+      onContextMenu={(e) => e.preventDefault()}
+      onKeyDown={(e) => {
+        if (!['ArrowDown', 'ArrowUp'].includes(e.key)) return;
+        e.preventDefault();
+        const buttons = Array.from(
+          el.querySelectorAll('button:not(:disabled)'),
+        ) as HTMLButtonElement[];
+        const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        buttons[(i + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+      }}
+    >
+      <MenuActions items={props.m.items} ctx={props.ctx} />
+    </div>
+  );
+}

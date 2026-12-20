@@ -15,7 +15,6 @@ import {
   MoreHorizontal,
   RefreshCw,
   Search,
-  SlidersHorizontal,
   Star,
   X,
 } from 'lucide-solid';
@@ -156,29 +155,34 @@ export function EntryIcon(props: {
   thumbnails: boolean;
   large?: boolean;
 }) {
+  const [loaded, setLoaded] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
   const name = props.entry.name;
   const cover = () =>
     !props.entry.directory &&
-    /\.(jpe?g|webp|gif|avif|png|bmp|dng|cr[23]|nef|arw|orf|rw2|raf|pef|srw|mp4|mkv|mov|webm|avi|m4v|pdf|epub)$/i.test(
+    /\.(jpe?g|webp|gif|avif|png|bmp|dng|cr[23]|nef|arw|orf|rw2|raf|pef|srw|mp4|mkv|mov|webm|avi|m4v|ts|m2ts|flv|3gp|pdf|epub)$/i.test(
       name,
     );
+  const showThumb = () => props.thumbnails && cover() && !failed();
   return (
-    <div class="entry-icon" classList={{ folder: props.entry.directory, thumb: props.thumbnails && cover() && !failed() }}>
-      <Show
-        when={props.thumbnails && cover() && !failed()}
-        fallback={
-          props.entry.directory ? (
-            <ZimaFolderIcon name={name} large={props.large} />
-          ) : (
-            <ZimaFileIcon name={name} large={props.large} />
-          )
-        }
-      >
+    <div
+      class="entry-icon"
+      classList={{ folder: props.entry.directory, thumb: showThumb() && loaded() }}
+    >
+      <Show when={!showThumb() || !loaded()}>
+        {props.entry.directory ? (
+          <ZimaFolderIcon name={name} large={props.large} />
+        ) : (
+          <ZimaFileIcon name={name} large={props.large} />
+        )}
+      </Show>
+      <Show when={showThumb()}>
         <img
           loading="lazy"
           alt=""
+          classList={{ ready: loaded() }}
           src={mediaURL('thumbnail', [...props.path, name])}
+          onLoad={() => setLoaded(true)}
           onError={() => setFailed(true)}
         />
       </Show>
@@ -214,7 +218,6 @@ export function Browser(props: {
   download: (e: Entry) => void;
   history: (e: Entry) => void;
   star: () => void;
-  search: () => void;
   drag: (e: DragEvent, item: Entry) => void;
   drop: (e: DragEvent, dest: string[]) => void;
 }) {
@@ -421,7 +424,7 @@ export function Browser(props: {
               <button title="刷新" onClick={() => props.go(props.path)}>
                 <RefreshCw classList={{ spin: props.busy }} />
               </button>
-              <label class="search">
+              <label class="search quick-filter" classList={{ active: props.query.length > 0 }}>
                 <Search />
                 <input
                   type="search"
@@ -430,13 +433,20 @@ export function Browser(props: {
                   value={props.query}
                   onInput={(e) => props.filter(e.currentTarget.value)}
                 />
+                <Show when={props.query}>
+                  <button
+                    type="button"
+                    class="filter-clear"
+                    aria-label="清除筛选"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      props.filter('');
+                    }}
+                  >
+                    <X />
+                  </button>
+                </Show>
               </label>
-              <Show when={props.local}>
-                <button class="advanced" onClick={props.search} title="深度搜索 (Ctrl+K)">
-                  <SlidersHorizontal />
-                  深度搜索
-                </button>
-              </Show>
               <div class="view-switch">
                 <For each={['list', 'grid', 'columns'] as const}>
                   {(view) => (

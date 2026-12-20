@@ -27,7 +27,7 @@
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 16px;
-  background: var(--side);
+  background: var(--panel-2);
 }
 .id-panel p {
   color: var(--muted);
@@ -65,7 +65,7 @@
   min-width: 0;
   max-width: 100%;
   color: inherit;
-  background: var(--bg);
+  background: var(--panel);
   font: inherit;
 }
 .id-panel button:not(.primary):enabled:hover {

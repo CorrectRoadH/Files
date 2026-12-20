@@ -18,7 +18,7 @@
   padding: clamp(14px, 3vw, 28px);
   border-radius: 16px;
   border: 1px solid var(--line);
-  background: var(--side);
+  background: var(--panel-2);
 }
 .sh.sh-dialog,
 .sh form,

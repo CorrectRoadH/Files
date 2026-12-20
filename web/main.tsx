@@ -4,7 +4,10 @@ import { json, message, type Session } from './api';
 import Login from './identity/Login';
 import { Shared } from './sharing/Shares';
 import Workspace from './Workspace';
+import { initTheme } from './theme';
 import './style.css';
+
+initTheme();
 
 const sharedToken = () => /^#\/share\/([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
 
