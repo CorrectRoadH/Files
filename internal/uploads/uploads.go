@@ -10,12 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/CorrectRoadH/Files/internal/fsroot"
 	"golang.org/x/sys/unix"
 )
 
@@ -85,24 +83,6 @@ func (m *Manager) Close() {
 	}
 }
 
-func validSegment(s string) bool {
-	return len(s) > 0 && len(s) <= 255 && utf8.ValidString(s) && s != "." && s != ".." &&
-		!strings.ContainsAny(s, "/\\") && !strings.HasPrefix(s, ".files-") &&
-		strings.IndexFunc(s, unicode.IsControl) < 0
-}
-
-func validPath(parts []string) bool {
-	if len(parts) > MaxPathDepth {
-		return false
-	}
-	for _, p := range parts {
-		if !validSegment(p) {
-			return false
-		}
-	}
-	return true
-}
-
 func (m *Manager) pruneLocked(now time.Time) {
 	for id, s := range m.sessions {
 		if !s.busy && now.After(s.ExpiresAt) {
@@ -115,7 +95,7 @@ func (m *Manager) pruneLocked(now time.Time) {
 // Create starts a new resumable upload session. relPath is the target relative path
 // under dir (for single-file upload it is [filename]; for folder upload it may be ["folder", "sub", "file.txt"]).
 func (m *Manager) Create(user string, rootScope, dir, relPath []string, size int64) (Session, error) {
-	if user == "" || size < 0 || len(relPath) == 0 || !validPath(dir) || !validPath(relPath) || len(dir)+len(relPath) > MaxPathDepth {
+	if user == "" || size < 0 || len(relPath) == 0 || !fsroot.LocalPath(dir) || !fsroot.LocalPath(relPath) || len(dir)+len(relPath) > MaxPathDepth {
 		return Session{}, ErrInvalid
 	}
 	if size > MaxFileSize {
@@ -266,7 +246,7 @@ func (m *Manager) Complete(ctx context.Context, user string, rootScope []string,
 	m.mu.Unlock()
 
 	fullPath := slices.Concat(snap.Dir, snap.RelPath)
-	if !validPath(fullPath) {
+	if !fsroot.LocalPath(fullPath) {
 		return nil, ErrInvalid
 	}
 	if allow != nil {
@@ -342,15 +322,14 @@ func (m *Manager) Complete(ctx context.Context, user string, rootScope []string,
 }
 
 func ensureDirs(root *os.Root, parts []string) (*os.Root, error) {
+	if !fsroot.LocalPath(parts) {
+		return nil, ErrInvalid
+	}
 	dir, err := root.OpenRoot(".")
 	if err != nil {
 		return nil, err
 	}
 	for _, part := range parts {
-		if !validSegment(part) {
-			dir.Close()
-			return nil, ErrInvalid
-		}
 		if err := dir.Mkdir(part, 0750); err != nil && !errors.Is(err, os.ErrExist) {
 			dir.Close()
 			return nil, err

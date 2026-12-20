@@ -117,6 +117,10 @@ func walk(ctx context.Context, dir *os.File, parts []string, remaining *int, all
 				return err
 			}
 			info, err := f.Stat()
+			if err == nil && allow != nil && info.Mode().Perm() == 0 {
+				f.Close()
+				continue
+			}
 			if err == nil {
 				err = visit(p, f, info)
 			}

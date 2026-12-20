@@ -1,79 +1,31 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
-	"io/fs"
 	"net/http"
 	"os"
-	"regexp"
-	"sort"
-	"strings"
-	"time"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/CorrectRoadH/Files/internal/fsroot"
+	"github.com/CorrectRoadH/Files/internal/httpx"
+	"github.com/CorrectRoadH/Files/internal/trash"
 	"github.com/CorrectRoadH/Files/plugins"
 )
 
-const trashName = ".files-trash"
-
-var trashID = regexp.MustCompile("^[0-9a-f]{64}$")
-
-func localPath(p []string) bool {
-	if !plugins.ValidPath(p) {
-		return false
-	}
-	for _, part := range p {
-		if strings.HasPrefix(part, ".files-") {
-			return false
-		}
-	}
-	return true
-}
-
-// Pin each directory before the next lookup, refusing symlinks even when they
-// point back into the exported tree.
-func descend(root *os.Root, parts []string) (*os.Root, error) {
-	dir, err := root.OpenRoot(".")
-	if err != nil {
-		return nil, err
-	}
-	for _, part := range parts {
-		if !plugins.Segment(part) {
-			dir.Close()
-			return nil, plugins.ErrInvalid
-		}
-		st, err := dir.Lstat(part)
-		if err != nil || !st.IsDir() {
-			dir.Close()
-			return nil, plugins.ErrInvalid
-		}
-		next, err := dir.OpenRoot(part)
-		dir.Close()
-		if err != nil {
-			return nil, err
-		}
-		actual, err := next.Stat(".")
-		if err != nil || !os.SameFile(st, actual) {
-			next.Close()
-			return nil, plugins.ErrInvalid
-		}
-		dir = next
-	}
-	return dir, nil
-}
+// Thin delegates for sibling files outside this package refactor.
+func localPath(p []string) bool                               { return fsroot.LocalPath(p) }
+func descend(root *os.Root, parts []string) (*os.Root, error) { return fsroot.Descend(root, parts) }
 
 func (l Local) directory(parts []string) (*os.Root, error) {
-	if !localPath(parts) {
+	if !fsroot.LocalPath(parts) {
 		return nil, plugins.ErrInvalid
 	}
-	return descend(l.root, parts)
+	return fsroot.Descend(l.root, parts)
 }
 
 func (l Local) parent(parts []string) (*os.Root, string, error) {
-	if len(parts) == 0 || !localPath(parts) {
+	if len(parts) == 0 || !fsroot.LocalPath(parts) {
 		return nil, "", plugins.ErrInvalid
 	}
 	n := len(parts) - 1
@@ -83,7 +35,13 @@ func (l Local) parent(parts []string) (*os.Root, string, error) {
 
 func move(src *os.Root, name string, dst *os.Root, target string) error {
 	info, err := src.Lstat(name)
-	if err != nil || !(info.IsDir() || info.Mode().IsRegular()) {
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
+			return err
+		}
+		return plugins.ErrInvalid
+	}
+	if !(info.IsDir() || info.Mode().IsRegular()) {
 		return plugins.ErrInvalid
 	}
 	a, err := src.Open(".")
@@ -112,6 +70,7 @@ func (l Local) Move(from, to []string) error {
 	defer b.Close()
 	return move(a, name, b, target)
 }
+
 func (l Local) Mkdir(parts []string) error {
 	dir, name, err := l.parent(parts)
 	if err != nil {
@@ -121,140 +80,17 @@ func (l Local) Mkdir(parts []string) error {
 	return dir.Mkdir(name, 0750)
 }
 
-type Trashed struct {
-	ID      string    `json:"id"`
-	Path    []string  `json:"path"`
-	Deleted time.Time `json:"deleted"`
-}
+func (l Local) Trash(parts []string) error { return trash.Trash(l.root, parts) }
 
-func (l Local) Trash(parts []string) error {
-	parent, name, err := l.parent(parts)
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	if err = l.root.Mkdir(trashName, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
-	}
-	base, err := descend(l.root, []string{trashName})
-	if err != nil {
-		return err
-	}
-	defer base.Close()
-	id := randomID()
-	if err = base.Mkdir(id, 0700); err != nil {
-		return err
-	}
-	slot, err := descend(base, []string{id})
-	if err != nil {
-		return err
-	}
-	defer slot.Close()
-	raw, err := json.Marshal(Trashed{id, parts, time.Now().UTC()})
-	if err != nil {
-		return err
-	}
-	if err = slot.WriteFile("metadata.json", raw, 0600); err != nil {
-		return err
-	}
-	if err = move(parent, name, slot, "item"); err != nil {
-		slot.Remove("metadata.json")
-		base.Remove(id)
-	}
-	return err
-}
-func trashRecord(slot *os.Root, id string) (Trashed, error) {
-	var record Trashed
-	info, err := slot.Lstat("metadata.json")
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<17 {
-		return record, plugins.ErrInvalid
-	}
-	raw, err := slot.ReadFile("metadata.json")
-	if err != nil || json.Unmarshal(raw, &record) != nil || record.ID != id || len(record.Path) == 0 || !localPath(record.Path) {
-		return record, plugins.ErrInvalid
-	}
-	_, err = slot.Lstat("item")
-	return record, err
-}
-func (l Local) TrashList(ctx context.Context) ([]Trashed, error) {
-	records := []Trashed{}
-	if _, err := l.root.Lstat(trashName); errors.Is(err, fs.ErrNotExist) {
-		return records, nil
-	}
-	base, err := descend(l.root, []string{trashName})
-	if err != nil {
-		return nil, err
-	}
-	defer base.Close()
-	f, err := base.Open(".")
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	items, err := f.ReadDir(-1)
-	if err != nil {
-		return nil, err
-	}
-	for _, item := range items {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if !trashID.MatchString(item.Name()) {
-			continue
-		}
-		slot, err := descend(base, []string{item.Name()})
-		if err != nil {
-			continue
-		}
-		record, err := trashRecord(slot, item.Name())
-		slot.Close()
-		if err == nil {
-			records = append(records, record)
-		}
-	}
-	sort.Slice(records, func(i, j int) bool { return records[i].Deleted.After(records[j].Deleted) })
-	return records, nil
-}
 func (l Local) Restore(id string) error {
-	if !trashID.MatchString(id) {
-		return plugins.ErrInvalid
-	}
-	base, err := descend(l.root, []string{trashName})
-	if err != nil {
-		return err
-	}
-	defer base.Close()
-	slot, err := descend(base, []string{id})
-	if err != nil {
-		return err
-	}
-	defer slot.Close()
-	record, err := trashRecord(slot, id)
-	if err != nil {
-		return err
-	}
-	parent, name, err := l.parent(record.Path)
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	if err = move(slot, "item", parent, name); err != nil {
-		return err
-	}
-	slot.Remove("metadata.json")
-	base.Remove(id)
-	return nil
+	_, err := trash.Restore(l.root, id)
+	return err
 }
 
 func result(w http.ResponseWriter, v any, err error) {
-	switch {
-	case errors.Is(err, errIncompleteCopy):
-		fail(w, 422, errIncompleteCopy.Error())
-	case errors.Is(err, fs.ErrExist):
-		fail(w, 409, "同名文件或目录已存在，未覆盖")
-	case err != nil:
-		fail(w, 422, "操作失败，请检查路径、权限和目标目录")
-	default:
-		send(w, 200, v)
+	if err != nil {
+		httpx.ResultError(w, err, errIncompleteCopy)
+		return
 	}
+	httpx.Send(w, http.StatusOK, v)
 }

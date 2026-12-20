@@ -85,6 +85,36 @@ func TestSearchAndStat(t *testing.T) {
 	}
 }
 
+func TestSearchSkipsZeroModeInaccessibleEntries(t *testing.T) {
+	r := fixture(t)
+	ctx := t.Context()
+
+	check(t, r.MkdirAll("visible", 0700))
+	check(t, r.WriteFile("visible/doc.txt", []byte("shared needle"), 0600))
+	check(t, r.MkdirAll("masked", 0700))
+	check(t, r.WriteFile("masked/secret.txt", []byte("shared needle"), 0600))
+	check(t, r.WriteFile("masked-file.txt", []byte("shared needle"), 0600))
+
+	check(t, r.Chmod("masked", 0000))
+	t.Cleanup(func() { _ = r.Chmod("masked", 0700) })
+	check(t, r.Chmod("masked-file.txt", 0000))
+	t.Cleanup(func() { _ = r.Chmod("masked-file.txt", 0600) })
+
+	// Name search for "masked" must skip 0000-mode entries without failing.
+	hits, err := Search(ctx, r, nil, "masked", false, nil)
+	check(t, err)
+	if len(hits) != 0 {
+		t.Fatalf("expected 0000-mode entries to be skipped, got %+v", hits)
+	}
+
+	// Content search must find only the visible file and ignore masked dirs/files.
+	hits, err = Search(ctx, r, nil, "shared needle", true, func([]string) bool { return true })
+	check(t, err)
+	if len(hits) != 1 || strings.Join(hits[0].Path, "/") != "visible/doc.txt" {
+		t.Fatalf("unexpected content hits: %+v", hits)
+	}
+}
+
 func zipData(t *testing.T, names []string, mode os.FileMode, content string) []byte {
 	var b bytes.Buffer
 	z := zip.NewWriter(&b)

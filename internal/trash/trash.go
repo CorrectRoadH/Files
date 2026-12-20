@@ -5,6 +5,8 @@ package trash
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,9 +16,9 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
+	"github.com/CorrectRoadH/Files/internal/fsroot"
 	"golang.org/x/sys/unix"
 )
 
@@ -51,51 +53,36 @@ type EmptyResult struct {
 	Skipped int `json:"skipped"`
 }
 
-func validSegment(s string) bool {
-	return len(s) > 0 && len(s) <= 255 && utf8.ValidString(s) && s != "." && s != ".." &&
-		!strings.ContainsAny(s, "/\\") && strings.IndexFunc(s, unicode.IsControl) < 0
+// ValidID reports whether id is a valid 64-character lowercase hex trash ID.
+func ValidID(id string) bool {
+	return idPattern.MatchString(id)
 }
 
-func validUserPath(parts []string) bool {
-	if len(parts) > 64 {
-		return false
-	}
-	for _, p := range parts {
-		if !validSegment(p) || strings.HasPrefix(p, ".files-") {
-			return false
-		}
-	}
-	return true
+func randomID() string {
+	var b [32]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
-func descend(root *os.Root, parts []string) (*os.Root, error) {
-	dir, err := root.OpenRoot(".")
+func moveNoReplace(src *os.Root, name string, dst *os.Root, target string) error {
+	info, err := src.Lstat(name)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	for _, part := range parts {
-		if !validSegment(part) {
-			dir.Close()
-			return nil, ErrInvalid
-		}
-		st, err := dir.Lstat(part)
-		if err != nil || !st.IsDir() {
-			dir.Close()
-			return nil, ErrInvalid
-		}
-		next, err := dir.OpenRoot(part)
-		dir.Close()
-		if err != nil {
-			return nil, err
-		}
-		actual, err := next.Stat(".")
-		if err != nil || !os.SameFile(st, actual) {
-			next.Close()
-			return nil, ErrInvalid
-		}
-		dir = next
+	if !(info.IsDir() || info.Mode().IsRegular()) {
+		return ErrInvalid
 	}
-	return dir, nil
+	srcDir, err := src.Open(".")
+	if err != nil {
+		return err
+	}
+	defer srcDir.Close()
+	dstDir, err := dst.Open(".")
+	if err != nil {
+		return err
+	}
+	defer dstDir.Close()
+	return unix.Renameat2(int(srcDir.Fd()), name, int(dstDir.Fd()), target, unix.RENAME_NOREPLACE)
 }
 
 func readSlot(slot *os.Root, id string) (Record, error) {
@@ -105,7 +92,7 @@ func readSlot(slot *os.Root, id string) (Record, error) {
 		return rec, ErrInvalid
 	}
 	raw, err := slot.ReadFile("metadata.json")
-	if err != nil || json.Unmarshal(raw, &rec) != nil || rec.ID != id || len(rec.Path) == 0 || !validUserPath(rec.Path) {
+	if err != nil || json.Unmarshal(raw, &rec) != nil || rec.ID != id || len(rec.Path) == 0 || !fsroot.LocalPath(rec.Path) {
 		return rec, ErrInvalid
 	}
 	itemInfo, err := slot.Lstat("item")
@@ -117,6 +104,117 @@ func readSlot(slot *os.Root, id string) (Record, error) {
 	return rec, nil
 }
 
+// Inspect loads the metadata record for a single trashed item.
+func Inspect(root *os.Root, id string) (Record, error) {
+	if !ValidID(id) {
+		return Record{}, ErrInvalid
+	}
+	base, err := fsroot.Descend(root, []string{DirName})
+	if err != nil {
+		return Record{}, err
+	}
+	defer base.Close()
+	slot, err := fsroot.Descend(base, []string{id})
+	if err != nil {
+		return Record{}, err
+	}
+	defer slot.Close()
+	return readSlot(slot, id)
+}
+
+// Trash moves the regular file or directory at parts into the scoped trash.
+func Trash(root *os.Root, parts []string) error {
+	if len(parts) == 0 || !fsroot.LocalPath(parts) {
+		return ErrInvalid
+	}
+	parent, err := fsroot.Descend(root, parts[:len(parts)-1])
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	name := parts[len(parts)-1]
+	info, err := parent.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !(info.IsDir() || info.Mode().IsRegular()) {
+		return ErrInvalid
+	}
+	if err = root.Mkdir(DirName, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	base, err := fsroot.Descend(root, []string{DirName})
+	if err != nil {
+		return err
+	}
+	defer base.Close()
+	id := randomID()
+	if err = base.Mkdir(id, 0700); err != nil {
+		return err
+	}
+	slot, err := fsroot.Descend(base, []string{id})
+	if err != nil {
+		return err
+	}
+	defer slot.Close()
+	raw, err := json.Marshal(struct {
+		ID      string    `json:"id"`
+		Path    []string  `json:"path"`
+		Deleted time.Time `json:"deleted"`
+	}{
+		ID:      id,
+		Path:    parts,
+		Deleted: time.Now().UTC(),
+	})
+	if err != nil {
+		_ = base.Remove(id)
+		return err
+	}
+	if err = slot.WriteFile("metadata.json", raw, 0600); err != nil {
+		_ = base.Remove(id)
+		return err
+	}
+	if err = moveNoReplace(parent, name, slot, "item"); err != nil {
+		_ = slot.Remove("metadata.json")
+		_ = base.Remove(id)
+		return err
+	}
+	return nil
+}
+
+// Restore moves a trashed item back to its original path without overwriting
+// existing entries, returning the restored path.
+func Restore(root *os.Root, id string) ([]string, error) {
+	if !ValidID(id) {
+		return nil, ErrInvalid
+	}
+	base, err := fsroot.Descend(root, []string{DirName})
+	if err != nil {
+		return nil, err
+	}
+	defer base.Close()
+	slot, err := fsroot.Descend(base, []string{id})
+	if err != nil {
+		return nil, err
+	}
+	defer slot.Close()
+	rec, err := readSlot(slot, id)
+	if err != nil {
+		return nil, err
+	}
+	parent, err := fsroot.Descend(root, rec.Path[:len(rec.Path)-1])
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	if err = moveNoReplace(slot, "item", parent, rec.Path[len(rec.Path)-1]); err != nil {
+		return nil, err
+	}
+	_ = slot.Remove("metadata.json")
+	_ = base.Remove(id)
+	return rec.Path, nil
+}
+
 // List returns up to MaxList valid trash entries sorted newest first.
 func List(ctx context.Context, root *os.Root) ([]Record, error) {
 	records := []Record{}
@@ -126,7 +224,7 @@ func List(ctx context.Context, root *os.Root) ([]Record, error) {
 	if _, err := root.Lstat(DirName); errors.Is(err, fs.ErrNotExist) {
 		return records, nil
 	}
-	base, err := descend(root, []string{DirName})
+	base, err := fsroot.Descend(root, []string{DirName})
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +248,7 @@ func List(ctx context.Context, root *os.Root) ([]Record, error) {
 		if !idPattern.MatchString(item.Name()) {
 			continue
 		}
-		slot, err := descend(base, []string{item.Name()})
+		slot, err := fsroot.Descend(base, []string{item.Name()})
 		if err != nil {
 			continue
 		}
@@ -172,12 +270,12 @@ func Purge(ctx context.Context, root *os.Root, id string) error {
 	if !idPattern.MatchString(id) {
 		return ErrInvalid
 	}
-	base, err := descend(root, []string{DirName})
+	base, err := fsroot.Descend(root, []string{DirName})
 	if err != nil {
 		return err
 	}
 	defer base.Close()
-	slot, err := descend(base, []string{id})
+	slot, err := fsroot.Descend(base, []string{id})
 	if err != nil {
 		return err
 	}
@@ -198,7 +296,7 @@ func Empty(ctx context.Context, root *os.Root) (EmptyResult, error) {
 	if _, err := root.Lstat(DirName); errors.Is(err, fs.ErrNotExist) {
 		return res, nil
 	}
-	base, err := descend(root, []string{DirName})
+	base, err := fsroot.Descend(root, []string{DirName})
 	if err != nil {
 		return res, err
 	}
@@ -282,15 +380,15 @@ func RestoreTo(ctx context.Context, root *os.Root, id string, destinationDir []s
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !idPattern.MatchString(id) || !validUserPath(destinationDir) {
+	if !idPattern.MatchString(id) || !fsroot.LocalPath(destinationDir) {
 		return nil, ErrInvalid
 	}
-	base, err := descend(root, []string{DirName})
+	base, err := fsroot.Descend(root, []string{DirName})
 	if err != nil {
 		return nil, err
 	}
 	defer base.Close()
-	slot, err := descend(base, []string{id})
+	slot, err := fsroot.Descend(base, []string{id})
 	if err != nil {
 		return nil, err
 	}
@@ -304,25 +402,15 @@ func RestoreTo(ctx context.Context, root *os.Root, id string, destinationDir []s
 		name = rec.Path[len(rec.Path)-1]
 	}
 	targetPath := append(append([]string(nil), destinationDir...), name)
-	if !validUserPath(targetPath) {
+	if !fsroot.LocalPath(targetPath) {
 		return nil, ErrInvalid
 	}
-	dst, err := descend(root, destinationDir)
+	dst, err := fsroot.Descend(root, destinationDir)
 	if err != nil {
 		return nil, err
 	}
 	defer dst.Close()
-	srcDir, err := slot.Open(".")
-	if err != nil {
-		return nil, err
-	}
-	defer srcDir.Close()
-	dstDir, err := dst.Open(".")
-	if err != nil {
-		return nil, err
-	}
-	defer dstDir.Close()
-	if err := unix.Renameat2(int(srcDir.Fd()), "item", int(dstDir.Fd()), name, unix.RENAME_NOREPLACE); err != nil {
+	if err := moveNoReplace(slot, "item", dst, name); err != nil {
 		return nil, err
 	}
 	_ = slot.Remove("metadata.json")
@@ -335,15 +423,15 @@ func ListEntries(ctx context.Context, root *os.Root, id string, relPath []string
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !idPattern.MatchString(id) || !validUserPath(relPath) {
+	if !idPattern.MatchString(id) || !fsroot.LocalPath(relPath) {
 		return nil, ErrInvalid
 	}
-	base, err := descend(root, []string{DirName})
+	base, err := fsroot.Descend(root, []string{DirName})
 	if err != nil {
 		return nil, err
 	}
 	defer base.Close()
-	slot, err := descend(base, []string{id})
+	slot, err := fsroot.Descend(base, []string{id})
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +440,7 @@ func ListEntries(ctx context.Context, root *os.Root, id string, relPath []string
 	if err != nil || !rec.Directory {
 		return nil, ErrInvalid
 	}
-	target, err := descend(slot, append([]string{"item"}, relPath...))
+	target, err := fsroot.Descend(slot, append([]string{"item"}, relPath...))
 	if err != nil {
 		return nil, err
 	}
@@ -374,7 +462,7 @@ func ListEntries(ctx context.Context, root *os.Root, id string, relPath []string
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !validSegment(item.Name()) || strings.HasPrefix(item.Name(), ".files-") {
+		if !fsroot.Segment(item.Name()) || strings.HasPrefix(item.Name(), ".files-") {
 			continue
 		}
 		info, err := target.Lstat(item.Name())
@@ -396,15 +484,15 @@ func ReadText(ctx context.Context, root *os.Root, id string, relPath []string) (
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if !idPattern.MatchString(id) || !validUserPath(relPath) {
+	if !idPattern.MatchString(id) || !fsroot.LocalPath(relPath) {
 		return "", ErrInvalid
 	}
-	base, err := descend(root, []string{DirName})
+	base, err := fsroot.Descend(root, []string{DirName})
 	if err != nil {
 		return "", err
 	}
 	defer base.Close()
-	slot, err := descend(base, []string{id})
+	slot, err := fsroot.Descend(base, []string{id})
 	if err != nil {
 		return "", err
 	}
@@ -425,7 +513,7 @@ func ReadText(ctx context.Context, root *os.Root, id string, relPath []string) (
 		if !rec.Directory {
 			return "", ErrInvalid
 		}
-		dir, err := descend(slot, append([]string{"item"}, relPath[:len(relPath)-1]...))
+		dir, err := fsroot.Descend(slot, append([]string{"item"}, relPath[:len(relPath)-1]...))
 		if err != nil {
 			return "", err
 		}
