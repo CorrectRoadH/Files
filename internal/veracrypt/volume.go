@@ -18,8 +18,10 @@ import (
 	"hash/crc32"
 	"io"
 	"os"
+	"strings"
 	"sync"
 
+	"golang.org/x/crypto/blake2s"
 	"golang.org/x/crypto/ripemd160"
 	"golang.org/x/crypto/twofish"
 	"golang.org/x/crypto/xts"
@@ -34,6 +36,9 @@ const (
 	SectorSize    = 512
 	MinVolumeSize = 4 << 20   // 4 MiB total file size
 	MaxVolumeSize = 16 << 30  // 16 GiB total file size
+	MaxPIM        = 10000
+	maxChainLen   = 3
+	maxMasterKey  = 64 * maxChainLen // 192 bytes (3 x 512-bit XTS keys)
 )
 
 var (
@@ -50,16 +55,45 @@ type HeaderInfo struct {
 	MKBits     int    `json:"mkBits"`
 	Cipher     string `json:"cipher"`
 	Hash       string `json:"hash"`
+	PIM        int    `json:"pim"`
+	Hidden     bool   `json:"hidden"`
 	DataOffset uint64 `json:"dataOffset"`
 	DataSize   uint64 `json:"dataSize"`
 	Flags      uint32 `json:"flags"`
 }
 
 func (h HeaderInfo) FormatText() string {
+	volType := "standard"
+	if h.Hidden {
+		volType = "hidden"
+	}
+	pimStr := "default"
+	if h.PIM > 0 {
+		pimStr = fmt.Sprintf("%d", h.PIM)
+	}
 	return fmt.Sprintf(
-		"Version: %d\nDriver req.: %x.%x\nSector size: %d [bytes]\nMK bits: %d\nCipher chain: %s\nCipher mode: xts-plain64\nPBKDF2 hash: %s\nVolume size: %d [bytes]",
-		h.Version, h.MinVersion>>8, h.MinVersion&0xff, h.SectorSize, h.MKBits, h.Cipher, h.Hash, h.DataSize,
+		"Version: %d\nDriver req.: %x.%x\nVolume type: %s\nSector size: %d [bytes]\nMK bits: %d\nCipher chain: %s\nCipher mode: xts-plain64\nPBKDF2 hash: %s\nPIM: %s\nVolume size: %d [bytes]",
+		h.Version, h.MinVersion>>8, h.MinVersion&0xff, volType, h.SectorSize, h.MKBits, h.Cipher, h.Hash, pimStr, h.DataSize,
 	)
+}
+
+type OpenOptions struct {
+	Password string
+	PIM      int      // 0 = default; >0 = 15000 + PIM*1000 (max 10000)
+	Keyfiles [][]byte // optional VeraCrypt keyfiles
+	Hash     string   // "" = auto, or "sha512", "sha256", "blake2s", "ripemd160"
+	Hidden   bool     // if true, try hidden header (offset 65536 / EOF-65536)
+	ReadOnly bool
+}
+
+type CreateOptions struct {
+	TotalSize int64
+	Password  string
+	PIM       int
+	Keyfiles  [][]byte
+	Cipher    string // "" or "aes", "twofish", "serpent", "aes-twofish", "serpent-aes", "twofish-serpent", "aes-twofish-serpent", "serpent-twofish-aes"
+	Hash      string // "" or "sha512", "sha256", "blake2s", "ripemd160"
+	Label     string
 }
 
 type kdfSpec struct {
@@ -68,20 +102,149 @@ type kdfSpec struct {
 	iters int
 }
 
+func (k kdfSpec) iterations(pim int) int {
+	if pim > 0 {
+		return 15000 + pim*1000
+	}
+	return k.iters
+}
+
+func newBLAKE2s256() hash.Hash {
+	h, err := blake2s.New256(nil)
+	if err != nil {
+		panic(err)
+	}
+	return h
+}
+
 var kdfs = []kdfSpec{
 	{name: "sha512", hash: sha512.New, iters: 500000},
 	{name: "sha256", hash: sha256.New, iters: 500000},
+	{name: "blake2s", hash: newBLAKE2s256, iters: 500000},
 	{name: "ripemd160", hash: ripemd160.New, iters: 655331},
 }
 
-type cipherSpec struct {
-	name      string
-	newCipher func([]byte) (cipher.Block, error)
+type blockCipherFunc func([]byte) (cipher.Block, error)
+
+func newTwofishCipher(key []byte) (cipher.Block, error) {
+	return twofish.NewCipher(key)
 }
 
-var ciphers = []cipherSpec{
-	{name: "aes", newCipher: aes.NewCipher},
-	{name: "twofish", newCipher: func(key []byte) (cipher.Block, error) { return twofish.NewCipher(key) }},
+type cipherChainSpec struct {
+	name   string
+	layers []blockCipherFunc // encryption order: layers[0], layers[1], ..., layers[N-1]
+}
+
+func (cs cipherChainSpec) keyLen() int {
+	return 64 * len(cs.layers)
+}
+
+var cipherChains = []cipherChainSpec{
+	{name: "aes", layers: []blockCipherFunc{aes.NewCipher}},
+	{name: "twofish", layers: []blockCipherFunc{newTwofishCipher}},
+	{name: "serpent", layers: []blockCipherFunc{NewSerpentCipher}},
+	{name: "aes-twofish", layers: []blockCipherFunc{newTwofishCipher, aes.NewCipher}},
+	{name: "serpent-aes", layers: []blockCipherFunc{aes.NewCipher, NewSerpentCipher}},
+	{name: "twofish-serpent", layers: []blockCipherFunc{NewSerpentCipher, newTwofishCipher}},
+	{name: "aes-twofish-serpent", layers: []blockCipherFunc{NewSerpentCipher, newTwofishCipher, aes.NewCipher}},
+	{name: "serpent-twofish-aes", layers: []blockCipherFunc{aes.NewCipher, newTwofishCipher, NewSerpentCipher}},
+}
+
+// SupportedCiphers returns the list of supported VeraCrypt cipher chains.
+func SupportedCiphers() []string {
+	out := make([]string, len(cipherChains))
+	for i, c := range cipherChains {
+		out[i] = c.name
+	}
+	return out
+}
+
+// SupportedHashes returns the list of supported VeraCrypt PBKDF2 hash algorithms.
+func SupportedHashes() []string {
+	out := make([]string, len(kdfs))
+	for i, k := range kdfs {
+		out[i] = k.name
+	}
+	return out
+}
+
+func normalizeHashName(name string) string {
+	s := strings.ToLower(strings.TrimSpace(name))
+	switch s {
+	case "sha-512":
+		return "sha512"
+	case "sha-256":
+		return "sha256"
+	case "blake2s-256", "blake2s256":
+		return "blake2s"
+	case "ripemd-160":
+		return "ripemd160"
+	default:
+		return s
+	}
+}
+
+func findKDF(name string) (kdfSpec, bool) {
+	norm := normalizeHashName(name)
+	for _, k := range kdfs {
+		if k.name == norm {
+			return k, true
+		}
+	}
+	return kdfSpec{}, false
+}
+
+func findCipherChain(name string) (cipherChainSpec, bool) {
+	norm := strings.ToLower(strings.TrimSpace(name))
+	for _, c := range cipherChains {
+		if c.name == norm {
+			return c, true
+		}
+	}
+	return cipherChainSpec{}, false
+}
+
+// xtsChain implements cascaded XTS encryption/decryption matching VeraCrypt's
+// exact key layout: primary keys in mk[0 : 32*N], secondary (tweak) keys in
+// mk[32*N : 64*N]. Layer i uses primary[32*i:32*(i+1)] || secondary[32*i:32*(i+1)].
+// Encrypt applies layers 0..N-1 in order; Decrypt applies layers N-1..0 in reverse.
+type xtsChain struct {
+	layers []*xts.Cipher
+}
+
+func newXTSChain(cs cipherChainSpec, mk []byte) (*xtsChain, error) {
+	n := len(cs.layers)
+	if len(mk) < 64*n {
+		return nil, ErrInvalidVolume
+	}
+	layers := make([]*xts.Cipher, n)
+	var layerKey [64]byte
+	defer wipe(layerKey[:])
+	for i := 0; i < n; i++ {
+		copy(layerKey[0:32], mk[32*i:32*(i+1)])
+		copy(layerKey[32:64], mk[32*n+32*i:32*n+32*(i+1)])
+		c, err := xts.NewCipher(cs.layers[i], layerKey[:])
+		if err != nil {
+			return nil, err
+		}
+		layers[i] = c
+	}
+	return &xtsChain{layers: layers}, nil
+}
+
+func (c *xtsChain) Encrypt(dst, src []byte, sectorNum uint64) {
+	c.layers[0].Encrypt(dst, src, sectorNum)
+	for i := 1; i < len(c.layers); i++ {
+		c.layers[i].Encrypt(dst, dst, sectorNum)
+	}
+}
+
+func (c *xtsChain) Decrypt(dst, src []byte, sectorNum uint64) {
+	last := len(c.layers) - 1
+	c.layers[last].Decrypt(dst, src, sectorNum)
+	for i := last - 1; i >= 0; i-- {
+		c.layers[i].Decrypt(dst, dst, sectorNum)
+	}
 }
 
 // Volume is an unlocked VeraCrypt container exposing a thread-safe decrypted
@@ -92,7 +255,7 @@ type Volume struct {
 	readOnly bool
 	closed   bool
 	info     HeaderInfo
-	cipher   *xts.Cipher
+	cipher   *xtsChain
 	keyBuf   []byte
 }
 
@@ -102,16 +265,26 @@ func wipe(b []byte) {
 	}
 }
 
-func buildHeaderPlain(dataOffset, dataSize uint64, masterKey []byte) []byte {
+func validateAuth(password string, keyfiles [][]byte, pim int) error {
+	if (password == "" && len(keyfiles) == 0) || len(password) > 1024 || len(keyfiles) > MaxKeyfiles {
+		return ErrInvalidVolume
+	}
+	if pim < 0 || pim > MaxPIM {
+		return ErrInvalidVolume
+	}
+	return nil
+}
+
+func buildHeaderPlain(dataOffset, dataSize, hiddenVolumeSize uint64, masterKey []byte) []byte {
 	plain := make([]byte, HeaderSize-SaltSize) // 448 bytes
 	copy(plain[0:4], "VERA")
 	binary.BigEndian.PutUint16(plain[4:6], 5)      // Header version 5
 	binary.BigEndian.PutUint16(plain[6:8], 0x010b) // Min program version 1.0b
-	// Master key area: plain[192:448] (256 bytes); first 64 bytes hold AES-256-XTS keys.
+	// Master key area: plain[192:448] (256 bytes); first 64*N bytes hold XTS keys.
 	_, _ = rand.Read(plain[192:448])
 	copy(plain[192:192+len(masterKey)], masterKey)
 	binary.BigEndian.PutUint32(plain[8:12], crc32.ChecksumIEEE(plain[192:448]))
-	binary.BigEndian.PutUint64(plain[28:36], 0)          // hidden volume size = 0
+	binary.BigEndian.PutUint64(plain[28:36], hiddenVolumeSize)
 	binary.BigEndian.PutUint64(plain[36:44], dataSize)   // volume size
 	binary.BigEndian.PutUint64(plain[44:52], dataOffset) // encrypted area start
 	binary.BigEndian.PutUint64(plain[52:60], dataSize)   // encrypted area length
@@ -121,17 +294,17 @@ func buildHeaderPlain(dataOffset, dataSize uint64, masterKey []byte) []byte {
 	return plain
 }
 
-func encryptHeader(password string, plain []byte) ([]byte, error) {
+func encryptHeader(effPass []byte, kdf kdfSpec, pim int, cs cipherChainSpec, plain []byte) ([]byte, error) {
 	header := make([]byte, HeaderSize)
 	if _, err := rand.Read(header[:SaltSize]); err != nil {
 		return nil, err
 	}
-	hk, err := pbkdf2.Key(sha512.New, password, header[:SaltSize], 500000, 64)
+	hk, err := pbkdf2.Key(kdf.hash, string(effPass), header[:SaltSize], kdf.iterations(pim), cs.keyLen())
 	if err != nil {
 		return nil, err
 	}
 	defer wipe(hk)
-	c, err := xts.NewCipher(aes.NewCipher, hk)
+	c, err := newXTSChain(cs, hk)
 	if err != nil {
 		return nil, err
 	}
@@ -139,22 +312,22 @@ func encryptHeader(password string, plain []byte) ([]byte, error) {
 	return header, nil
 }
 
-func parseHeader(raw []byte, password string) (HeaderInfo, []byte, cipherSpec, error) {
+func parseHeader(raw []byte, effPass []byte, candidates []kdfSpec, pim int, fromHiddenSlot bool) (HeaderInfo, []byte, cipherChainSpec, error) {
 	if len(raw) != HeaderSize {
-		return HeaderInfo{}, nil, cipherSpec{}, ErrInvalidVolume
+		return HeaderInfo{}, nil, cipherChainSpec{}, ErrInvalidVolume
 	}
 	salt := raw[:SaltSize]
 	ct := raw[SaltSize:]
 	plain := make([]byte, len(ct))
 	defer wipe(plain)
 
-	for _, kdf := range kdfs {
-		hk, err := pbkdf2.Key(kdf.hash, password, salt, kdf.iters, 64)
+	for _, kdf := range candidates {
+		hk, err := pbkdf2.Key(kdf.hash, string(effPass), salt, kdf.iterations(pim), maxMasterKey)
 		if err != nil {
 			continue
 		}
-		for _, cs := range ciphers {
-			c, err := xts.NewCipher(cs.newCipher, hk)
+		for _, cs := range cipherChains {
+			c, err := newXTSChain(cs, hk[:cs.keyLen()])
 			if err != nil {
 				continue
 			}
@@ -172,20 +345,25 @@ func parseHeader(raw []byte, password string) (HeaderInfo, []byte, cipherSpec, e
 			}
 			ver := binary.BigEndian.Uint16(plain[4:6])
 			minVer := binary.BigEndian.Uint16(plain[6:8])
+			hiddenVolSize := binary.BigEndian.Uint64(plain[28:36])
 			volSize := binary.BigEndian.Uint64(plain[36:44])
 			dataOff := binary.BigEndian.Uint64(plain[44:52])
 			dataLen := binary.BigEndian.Uint64(plain[52:60])
 			flags := binary.BigEndian.Uint32(plain[60:64])
 			secSize := binary.BigEndian.Uint32(plain[64:68])
-			if secSize != SectorSize || dataOff%SectorSize != 0 || dataLen == 0 || dataLen%SectorSize != 0 {
-				wipe(hk)
-				return HeaderInfo{}, nil, cipherSpec{}, ErrInvalidVolume
+			if hiddenVolSize > 0 && (dataLen == 0 || hiddenVolSize < dataLen) {
+				dataLen = hiddenVolSize
 			}
 			if volSize > 0 && volSize < dataLen {
 				dataLen = volSize
 			}
-			mk := make([]byte, 64)
-			copy(mk, plain[192:256])
+			if secSize != SectorSize || dataOff%SectorSize != 0 || dataLen == 0 || dataLen%SectorSize != 0 {
+				wipe(hk)
+				return HeaderInfo{}, nil, cipherChainSpec{}, ErrInvalidVolume
+			}
+			mkLen := cs.keyLen()
+			mk := make([]byte, mkLen)
+			copy(mk, plain[192:192+mkLen])
 			wipe(hk)
 			return HeaderInfo{
 				Version:    ver,
@@ -194,6 +372,8 @@ func parseHeader(raw []byte, password string) (HeaderInfo, []byte, cipherSpec, e
 				MKBits:     len(mk) * 8,
 				Cipher:     cs.name,
 				Hash:       kdf.name,
+				PIM:        pim,
+				Hidden:     fromHiddenSlot || hiddenVolSize > 0,
 				DataOffset: dataOff,
 				DataSize:   dataLen,
 				Flags:      flags,
@@ -201,39 +381,138 @@ func parseHeader(raw []byte, password string) (HeaderInfo, []byte, cipherSpec, e
 		}
 		wipe(hk)
 	}
-	return HeaderInfo{}, nil, cipherSpec{}, ErrInvalidPassword
+	return HeaderInfo{}, nil, cipherChainSpec{}, ErrInvalidPassword
 }
 
-// Create formats a new standard VeraCrypt container (AES-256-XTS, PBKDF2-SHA512)
-// inside file with totalSize bytes and initializes a standard FAT32 filesystem
-// inside the encrypted data region.
-func Create(file *os.File, totalSize int64, password, label string) (*Volume, error) {
-	if file == nil || password == "" || len(password) > 1024 {
+type headerSlot struct {
+	offset int64
+	hidden bool
+}
+
+func headerSlotsFor(fileSize int64, hiddenOnly bool) []headerSlot {
+	var raw []headerSlot
+	if hiddenOnly {
+		raw = []headerSlot{
+			{offset: HeaderAreaLen, hidden: true},
+			{offset: fileSize - HeaderAreaLen, hidden: true},
+		}
+	} else {
+		raw = []headerSlot{
+			{offset: 0, hidden: false},
+			{offset: HeaderAreaLen, hidden: true},
+			{offset: fileSize - BackupReserve, hidden: false},
+			{offset: fileSize - HeaderAreaLen, hidden: true},
+		}
+	}
+	slots := make([]headerSlot, 0, len(raw))
+	seen := make(map[int64]bool, len(raw))
+	for _, s := range raw {
+		if s.offset < 0 || s.offset+HeaderSize > fileSize || seen[s.offset] {
+			continue
+		}
+		seen[s.offset] = true
+		slots = append(slots, s)
+	}
+	return slots
+}
+
+func resolveKDFCandidates(hashOpt string) ([]kdfSpec, error) {
+	if strings.TrimSpace(hashOpt) == "" {
+		return kdfs, nil
+	}
+	k, ok := findKDF(hashOpt)
+	if !ok {
 		return nil, ErrInvalidVolume
 	}
-	if totalSize < MinVolumeSize || totalSize > MaxVolumeSize || totalSize%SectorSize != 0 {
+	return []kdfSpec{k}, nil
+}
+
+func unlockHeader(file *os.File, fileSize int64, opts OpenOptions) (HeaderInfo, []byte, cipherChainSpec, error) {
+	if err := validateAuth(opts.Password, opts.Keyfiles, opts.PIM); err != nil {
+		return HeaderInfo{}, nil, cipherChainSpec{}, err
+	}
+	candidates, err := resolveKDFCandidates(opts.Hash)
+	if err != nil {
+		return HeaderInfo{}, nil, cipherChainSpec{}, err
+	}
+	slots := headerSlotsFor(fileSize, opts.Hidden)
+	if len(slots) == 0 {
+		return HeaderInfo{}, nil, cipherChainSpec{}, ErrInvalidVolume
+	}
+
+	effPass := ApplyKeyfiles(opts.Password, opts.Keyfiles)
+	defer wipe(effPass)
+
+	raw := make([]byte, HeaderSize)
+	lastErr := ErrInvalidPassword
+	for _, slot := range slots {
+		if _, rerr := io.ReadFull(io.NewSectionReader(file, slot.offset, HeaderSize), raw); rerr != nil {
+			continue
+		}
+		info, mk, cs, perr := parseHeader(raw, effPass, candidates, opts.PIM, slot.hidden)
+		if perr == nil {
+			return info, mk, cs, nil
+		}
+		lastErr = perr
+	}
+	return HeaderInfo{}, nil, cipherChainSpec{}, lastErr
+}
+
+// CreateWithOptions formats a new standard VeraCrypt container inside file using
+// opts (cipher chain, PBKDF2 hash, optional PIM and keyfiles) and initializes a
+// FAT filesystem inside the encrypted data region.
+func CreateWithOptions(file *os.File, opts CreateOptions) (*Volume, error) {
+	if file == nil {
 		return nil, ErrInvalidVolume
 	}
-	dataSize := totalSize - DataStart - BackupReserve
+	if err := validateAuth(opts.Password, opts.Keyfiles, opts.PIM); err != nil {
+		return nil, err
+	}
+	if opts.TotalSize < MinVolumeSize || opts.TotalSize > MaxVolumeSize || opts.TotalSize%SectorSize != 0 {
+		return nil, ErrInvalidVolume
+	}
+	dataSize := opts.TotalSize - DataStart - BackupReserve
 	if dataSize < (2<<20) || dataSize%SectorSize != 0 {
 		return nil, ErrInvalidVolume
 	}
-	if err := file.Truncate(totalSize); err != nil {
+
+	cipherName := strings.TrimSpace(opts.Cipher)
+	if cipherName == "" {
+		cipherName = "aes"
+	}
+	cs, ok := findCipherChain(cipherName)
+	if !ok {
+		return nil, ErrInvalidVolume
+	}
+
+	hashName := strings.TrimSpace(opts.Hash)
+	if hashName == "" {
+		hashName = "sha512"
+	}
+	kdf, ok := findKDF(hashName)
+	if !ok {
+		return nil, ErrInvalidVolume
+	}
+
+	if err := file.Truncate(opts.TotalSize); err != nil {
 		return nil, err
 	}
-	masterKey := make([]byte, 64)
+	masterKey := make([]byte, cs.keyLen())
 	if _, err := rand.Read(masterKey); err != nil {
 		return nil, err
 	}
-	plain := buildHeaderPlain(DataStart, uint64(dataSize), masterKey)
+	plain := buildHeaderPlain(DataStart, uint64(dataSize), 0, masterKey)
 	defer wipe(plain)
 
-	primary, err := encryptHeader(password, plain)
+	effPass := ApplyKeyfiles(opts.Password, opts.Keyfiles)
+	defer wipe(effPass)
+
+	primary, err := encryptHeader(effPass, kdf, opts.PIM, cs, plain)
 	if err != nil {
 		wipe(masterKey)
 		return nil, err
 	}
-	backup, err := encryptHeader(password, plain)
+	backup, err := encryptHeader(effPass, kdf, opts.PIM, cs, plain)
 	if err != nil {
 		wipe(masterKey)
 		return nil, err
@@ -242,7 +521,7 @@ func Create(file *os.File, totalSize int64, password, label string) (*Volume, er
 	// Fill header areas (0..DataStart and EOF-BackupReserve..EOF) with random bytes
 	// then place primary header at 0 and backup header at EOF-BackupReserve.
 	randPad := make([]byte, HeaderAreaLen)
-	for _, off := range []int64{0, HeaderAreaLen, totalSize - BackupReserve, totalSize - HeaderAreaLen} {
+	for _, off := range []int64{0, HeaderAreaLen, opts.TotalSize - BackupReserve, opts.TotalSize - HeaderAreaLen} {
 		if _, err := rand.Read(randPad); err != nil {
 			wipe(masterKey)
 			return nil, err
@@ -256,12 +535,12 @@ func Create(file *os.File, totalSize int64, password, label string) (*Volume, er
 		wipe(masterKey)
 		return nil, err
 	}
-	if _, err := file.WriteAt(backup, totalSize-BackupReserve); err != nil {
+	if _, err := file.WriteAt(backup, opts.TotalSize-BackupReserve); err != nil {
 		wipe(masterKey)
 		return nil, err
 	}
 
-	c, err := xts.NewCipher(aes.NewCipher, masterKey)
+	c, err := newXTSChain(cs, masterKey)
 	if err != nil {
 		wipe(masterKey)
 		return nil, err
@@ -274,14 +553,16 @@ func Create(file *os.File, totalSize int64, password, label string) (*Volume, er
 			Version:    5,
 			MinVersion: 0x010b,
 			SectorSize: SectorSize,
-			MKBits:     512,
-			Cipher:     "aes",
-			Hash:       "sha512",
+			MKBits:     len(masterKey) * 8,
+			Cipher:     cs.name,
+			Hash:       kdf.name,
+			PIM:        opts.PIM,
+			Hidden:     false,
 			DataOffset: DataStart,
 			DataSize:   uint64(dataSize),
 		},
 	}
-	if err := FormatFAT32(vol, label); err != nil {
+	if err := FormatFAT32(vol, opts.Label); err != nil {
 		vol.Close()
 		return nil, err
 	}
@@ -292,27 +573,28 @@ func Create(file *os.File, totalSize int64, password, label string) (*Volume, er
 	return vol, nil
 }
 
-// Open unlocks an existing VeraCrypt container using password.
+// Create formats a new standard VeraCrypt container (AES-256-XTS, PBKDF2-SHA512)
+// inside file with totalSize bytes and initializes a standard FAT filesystem
+// inside the encrypted data region.
+func Create(file *os.File, totalSize int64, password, label string) (*Volume, error) {
+	return CreateWithOptions(file, CreateOptions{
+		TotalSize: totalSize,
+		Password:  password,
+		Label:     label,
+	})
+}
+
+// OpenWithOptions unlocks an existing VeraCrypt container using opts.
 // The caller transfers ownership of file to Volume on success.
-func Open(file *os.File, password string, readOnly bool) (*Volume, error) {
-	if file == nil || password == "" || len(password) > 1024 {
+func OpenWithOptions(file *os.File, opts OpenOptions) (*Volume, error) {
+	if file == nil {
 		return nil, ErrInvalidVolume
 	}
 	st, err := file.Stat()
 	if err != nil || !st.Mode().IsRegular() || st.Size() < DataStart+BackupReserve+SectorSize {
 		return nil, ErrInvalidVolume
 	}
-	raw := make([]byte, HeaderSize)
-	if _, err := io.ReadFull(io.NewSectionReader(file, 0, HeaderSize), raw); err != nil {
-		return nil, ErrInvalidVolume
-	}
-	info, mk, cs, err := parseHeader(raw, password)
-	if err != nil && st.Size() >= BackupReserve+HeaderSize {
-		// Fall back to backup header if primary header is damaged.
-		if _, rerr := io.ReadFull(io.NewSectionReader(file, st.Size()-BackupReserve, HeaderSize), raw); rerr == nil {
-			info, mk, cs, err = parseHeader(raw, password)
-		}
-	}
+	info, mk, cs, err := unlockHeader(file, st.Size(), opts)
 	if err != nil {
 		return nil, err
 	}
@@ -320,41 +602,48 @@ func Open(file *os.File, password string, readOnly bool) (*Volume, error) {
 		wipe(mk)
 		return nil, ErrInvalidVolume
 	}
-	c, err := xts.NewCipher(cs.newCipher, mk)
+	c, err := newXTSChain(cs, mk)
 	if err != nil {
 		wipe(mk)
 		return nil, err
 	}
 	return &Volume{
 		file:     file,
-		readOnly: readOnly,
+		readOnly: opts.ReadOnly,
 		info:     info,
 		cipher:   c,
 		keyBuf:   mk,
 	}, nil
 }
 
-// Inspect decrypts only the header without keeping the volume open.
-func Inspect(file *os.File, password string) (HeaderInfo, error) {
-	if file == nil || password == "" || len(password) > 1024 {
+// Open unlocks an existing VeraCrypt container using password.
+// The caller transfers ownership of file to Volume on success.
+func Open(file *os.File, password string, readOnly bool) (*Volume, error) {
+	return OpenWithOptions(file, OpenOptions{
+		Password: password,
+		ReadOnly: readOnly,
+	})
+}
+
+// InspectWithOptions decrypts only the header without keeping the volume open.
+func InspectWithOptions(file *os.File, opts OpenOptions) (HeaderInfo, error) {
+	if file == nil {
 		return HeaderInfo{}, ErrInvalidVolume
 	}
 	st, err := file.Stat()
 	if err != nil || !st.Mode().IsRegular() || st.Size() < HeaderSize {
 		return HeaderInfo{}, ErrInvalidVolume
 	}
-	raw := make([]byte, HeaderSize)
-	if _, err := io.ReadFull(io.NewSectionReader(file, 0, HeaderSize), raw); err != nil {
-		return HeaderInfo{}, ErrInvalidVolume
-	}
-	info, mk, _, err := parseHeader(raw, password)
-	if err != nil && st.Size() >= BackupReserve+HeaderSize {
-		if _, rerr := io.ReadFull(io.NewSectionReader(file, st.Size()-BackupReserve, HeaderSize), raw); rerr == nil {
-			info, mk, _, err = parseHeader(raw, password)
-		}
-	}
+	info, mk, _, err := unlockHeader(file, st.Size(), opts)
 	wipe(mk)
 	return info, err
+}
+
+// Inspect decrypts only the header without keeping the volume open.
+func Inspect(file *os.File, password string) (HeaderInfo, error) {
+	return InspectWithOptions(file, OpenOptions{
+		Password: password,
+	})
 }
 
 func (v *Volume) Info() HeaderInfo {

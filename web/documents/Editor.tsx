@@ -1,8 +1,16 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount, type JSX } from 'solid-js';
-import { History, RotateCcw, Save, X } from 'lucide-solid';
+import { Code2, Columns2, Eye, History, RotateCcw, Save, X } from 'lucide-solid';
 import { formatKey, getEffectiveAppBinding, createAppHotkey, createHotkeyScope } from '../hotkeys';
 import { json } from '../api';
+import MarkdownPreview from './MarkdownPreview';
 import './editor.css';
+
+export type RemoteEditorTarget = {
+  providerId: string;
+  locationId: string;
+  revision?: string;
+  label: string;
+};
 
 type Props = {
   path: string[];
@@ -11,9 +19,14 @@ type Props = {
   onRefresh: () => void;
   actions?: JSX.Element;
   history?: boolean;
+  remote?: RemoteEditorTarget;
 };
 type DocumentData = { text: string; version: string };
 type Revision = { id: string; size: number; modified: string };
+
+export function isMarkdown(name: string): boolean {
+  return /\.(?:mdx?|markdown)$/i.test(name);
+}
 
 export function isText(name: string): boolean {
   return /^(?:dockerfile|makefile|license|readme|changelog|\.env(?:\..*)?)$/i.test(name) ||
@@ -77,14 +90,44 @@ export default function Editor(props: Props) {
   const controller = new AbortController();
   const path = [...props.path];
   const name = path[path.length - 1];
+  const md = isMarkdown(name);
+  const [viewMode, setViewMode] = createSignal<'preview' | 'split' | 'code'>(
+    md && !props.history ? 'preview' : 'code',
+  );
   const original = createMemo(() => normalize(current()?.text ?? ''));
   const dirty = () => draft() !== original();
   const content = createMemo(() => preview() ? normalize(preview()!.text) : draft());
   const readonly = () => !props.writable || !!preview() || !current() || busy();
-  let input!: HTMLTextAreaElement;
+  let input: HTMLTextAreaElement | undefined;
   let dialog!: HTMLDialogElement;
   const api = <T,>(action: string, body: object = {}) =>
     json<T>('documents/' + action, { path, ...body }, controller.signal);
+
+  async function readDoc(): Promise<DocumentData> {
+    if (props.remote) {
+      const r = props.remote;
+      const res = await json<{ text: string }>(
+        'providers/' + r.providerId + '/text-read',
+        { id: r.locationId, revision: r.revision, path },
+        controller.signal,
+      );
+      return { text: res.text, version: 'remote' };
+    }
+    return api<DocumentData>('read');
+  }
+
+  async function saveDoc(text: string, version: string): Promise<DocumentData> {
+    if (props.remote) {
+      const r = props.remote;
+      await json(
+        'providers/' + r.providerId + '/text-save',
+        { id: r.locationId, revision: r.revision, path, text, overwrite: true },
+        controller.signal,
+      );
+      return { text, version: 'remote' };
+    }
+    return api<DocumentData>('save', { text, version });
+  }
 
   async function run(task: () => Promise<void>) {
     if (busy()) return;
@@ -95,8 +138,10 @@ export default function Editor(props: Props) {
     finally { setBusy(false); }
   }
   function resetView() {
-    input.scrollTop = input.scrollLeft = 0;
-    input.setSelectionRange(0, 0);
+    if (input) {
+      input.scrollTop = input.scrollLeft = 0;
+      input.setSelectionRange(0, 0);
+    }
     setCursor(0);
     setScroll({ x: 0, y: 0 });
   }
@@ -110,9 +155,9 @@ export default function Editor(props: Props) {
   function reload() {
     if (dirty() && !confirm('重新加载将丢弃未保存的编辑，继续吗？')) return;
     void run(async () => {
-      accept(await api<DocumentData>('read'));
+      accept(await readDoc());
       setItems([]);
-      if (history()) await list();
+      if (history() && !props.remote) await list();
     });
   }
   function save() {
@@ -121,9 +166,9 @@ export default function Editor(props: Props) {
       const doc = current()!;
       const text = encodeLines(draft(), doc.text);
       if (new TextEncoder().encode(text).length > 4 * 1024 * 1024) throw Error('文件超过 4 MiB，无法保存');
-      setCurrent(await api<DocumentData>('save', { text, version: doc.version }));
+      setCurrent(await saveDoc(text, doc.version));
       if (!controller.signal.aborted) props.onRefresh();
-      if (history()) await list();
+      if (history() && !props.remote) await list();
     });
   }
   function restore() {
@@ -165,8 +210,10 @@ export default function Editor(props: Props) {
   }
   onMount(() => {
     dialog.showModal();
-    const observer = new ResizeObserver(() => setHeight(input.clientHeight));
-    observer.observe(input);
+    const observer = new ResizeObserver(() => {
+      if (input) setHeight(input.clientHeight || 600);
+    });
+    if (input) observer.observe(input);
     window.addEventListener('beforeunload', beforeUnload);
     onCleanup(() => {
       controller.abort();
@@ -175,7 +222,7 @@ export default function Editor(props: Props) {
       dialog.close();
     });
     reload();
-    input.focus();
+    if (viewMode() !== 'preview') input?.focus();
   });
 
   // Keep a compact offset table instead of building DOM nodes for the whole file.
@@ -208,18 +255,53 @@ export default function Editor(props: Props) {
     }
     return '行 ' + (lo + 1) + '，列 ' + (cursor() - starts[lo] + 1);
   });
-  const track = () => setCursor(input.selectionStart);
+  const track = () => {
+    if (input) setCursor(input.selectionStart);
+  };
   const top = () => first() * lineHeight - scroll().y + 12 + 'px';
 
   return <dialog class="files-editor" ref={dialog} aria-label={'文本编辑器 ' + name}
     on:cancel={e => { e.preventDefault(); close(); }} on:keydown={keydown}>
     <div class="doc-bar">
       <strong title={name}>{dirty() ? '● ' : ''}{name}</strong>
+      <Show when={props.remote}>
+        {(r) => <span class="doc-remote-pill">{r().label}</span>}
+      </Show>
+      <Show when={md}>
+        <div class="doc-mode-switch" role="group" aria-label="视图模式">
+          <button
+            type="button"
+            classList={{ active: viewMode() === 'preview' }}
+            aria-pressed={viewMode() === 'preview'}
+            onClick={() => setViewMode('preview')}
+          >
+            <Eye />预览
+          </button>
+          <button
+            type="button"
+            classList={{ active: viewMode() === 'split' }}
+            aria-pressed={viewMode() === 'split'}
+            onClick={() => setViewMode('split')}
+          >
+            <Columns2 />分屏
+          </button>
+          <button
+            type="button"
+            classList={{ active: viewMode() === 'code' }}
+            aria-pressed={viewMode() === 'code'}
+            onClick={() => setViewMode('code')}
+          >
+            <Code2 />源码
+          </button>
+        </div>
+      </Show>
       {props.actions}
-      <button disabled={busy() || !current()} aria-pressed={history()} onClick={() => {
-        if (history()) { back(); setHistory(false); }
-        else { setHistory(true); void run(async () => { await list(); }); }
-      }}><History/>历史</button>
+      <Show when={!props.remote}>
+        <button disabled={busy() || !current()} aria-pressed={history()} onClick={() => {
+          if (history()) { back(); setHistory(false); }
+          else { setHistory(true); void run(async () => { await list(); }); }
+        }}><History/>历史</button>
+      </Show>
       <Show when={props.writable}>
         <Show when={preview()} fallback={<button class="primary" title={formatKey(getEffectiveAppBinding('editor.save')) || 'Ctrl / ⌘ + S'} disabled={readonly() || !dirty()} onClick={save}><Save/>保存</button>}>
           <button class="primary" disabled={busy()} onClick={restore}><RotateCcw/>恢复</button>
@@ -228,8 +310,8 @@ export default function Editor(props: Props) {
       <button aria-label="关闭" disabled={busy()} onClick={close}><X/></button>
     </div>
     <Show when={error()}><div class="doc-error" role="alert">{error()}<button onClick={reload}>重新加载</button></div></Show>
-    <div class="doc-body">
-      <Show when={history()}>
+    <div class="doc-body" classList={{ 'is-split': md && viewMode() === 'split' }}>
+      <Show when={history() && !props.remote}>
         <div class="doc-history">
           <button disabled={busy()} aria-pressed={!preview()} onClick={back}>当前文件{dirty() ? '（有草稿）' : ''}</button>
           <For each={items()} fallback={<Show when={!busy() && !error()}>暂无历史版本</Show>}>{item =>
@@ -242,24 +324,31 @@ export default function Editor(props: Props) {
           }</For>
         </div>
       </Show>
-      <div class="doc-code" style={{'--gutter': Math.max(4, String(offsets().length).length + 2) + 'ch'}}>
-        <div class="doc-lines" aria-hidden="true" style={{top: top()}}>
-          <For each={rows()}>{row => <div>{row.number}</div>}</For>
-        </div>
-        <div class="doc-window" aria-hidden="true">
-          <div class="doc-paint" style={{top: top(), left: 12 - scroll().x + 'px'}}>
-            <For each={rows()}>{row => <div>{highlight(row.text, name)}</div>}</For>
+      <Show when={!md || viewMode() !== 'preview'}>
+        <div class="doc-code" style={{'--gutter': Math.max(4, String(offsets().length).length + 2) + 'ch'}}>
+          <div class="doc-lines" aria-hidden="true" style={{top: top()}}>
+            <For each={rows()}>{row => <div>{row.number}</div>}</For>
           </div>
+          <div class="doc-window" aria-hidden="true">
+            <div class="doc-paint" style={{top: top(), left: 12 - scroll().x + 'px'}}>
+              <For each={rows()}>{row => <div>{highlight(row.text, name)}</div>}</For>
+            </div>
+          </div>
+          <textarea ref={input} aria-label="文件内容" value={content()} readOnly={readonly()} wrap="off"
+            spellcheck={false} autocapitalize="off" autocomplete="off"
+            onInput={e => { setDraft(e.currentTarget.value); track(); }}
+            onSelect={track} onKeyUp={track} onClick={track}
+            onScroll={() => { if (input) setScroll({ x: input.scrollLeft, y: input.scrollTop }); }}/>
         </div>
-        <textarea ref={input} aria-label="文件内容" value={content()} readOnly={readonly()} wrap="off"
-          spellcheck={false} autocapitalize="off" autocomplete="off"
-          onInput={e => { setDraft(e.currentTarget.value); track(); }}
-          onSelect={track} onKeyUp={track} onClick={track}
-          onScroll={() => setScroll({ x: input.scrollLeft, y: input.scrollTop })}/>
-      </div>
+      </Show>
+      <Show when={md && viewMode() !== 'code'}>
+        <div class="doc-md-pane">
+          <MarkdownPreview text={content()} />
+        </div>
+      </Show>
     </div>
     <div class="doc-status" role="status">
-      <span>{busy() ? '处理中…' : preview() ? '历史预览 · 只读' : !props.writable ? '只读' : dirty() ? '尚未保存' : '当前版本'}</span>
+      <span>{busy() ? '处理中…' : preview() ? '历史预览 · 只读' : !props.writable ? '只读' : dirty() ? '尚未保存' : props.remote ? '已连接 · ' + props.remote.label : '当前版本'}</span>
       <span>{position()} · 共 {offsets().length} 行</span>
     </div>
   </dialog>;

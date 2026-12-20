@@ -648,10 +648,10 @@
       "api": 1,
       "id": "veracrypt",
       "name": "VeraCrypt 加密卷",
-      "description": "创建、挂载并直接读写标准 VeraCrypt 加密卷（支持 .hc/.tc/.vc 及任意无后缀容器文件）。挂载后出现在左侧栏位置中，支持浏览、上传、编辑与一键锁定，无需 root 权限。",
+      "description": "创建、挂载并直接读写标准 VeraCrypt 加密卷（支持 .hc/.tc/.vc 及任意无后缀容器文件），完整支持密钥文件（Keyfiles）、PIM、隐藏卷、AES/Serpent/Twofish 及其级联算法与 SHA-512/SHA-256/BLAKE2s/RIPEMD-160，无需 root 权限。",
       "version": "1.0.0",
       "file": "apps/veracrypt/index.ts",
-      "sha256": "5efdc3a98edd57535f7c664c573de0559f0a916ae190191594f699118b45b45e",
+      "sha256": "fd24e861c249ea57eac721a71ed36b81dedb77e08967a2a899354a048b375917",
       "permissions": [
         "storage.vault",
         "vault"
@@ -681,7 +681,50 @@
           "key": "password",
           "label": "卷密码",
           "type": "password",
-          "required": true
+          "required": false,
+          "hint": "使用密钥文件时可留空"
+        },
+        {
+          "key": "pim",
+          "label": "PIM 迭代倍数",
+          "type": "number",
+          "required": false,
+          "hint": "1 到 10000 之间的整数，留空使用默认值"
+        },
+        {
+          "key": "keyfiles",
+          "label": "本地密钥文件",
+          "type": "text",
+          "required": false,
+          "hint": "本地密钥文件路径 JSON 数组"
+        },
+        {
+          "key": "hash",
+          "label": "哈希算法",
+          "type": "select",
+          "required": false,
+          "default": "",
+          "options": [
+            { "label": "自动检测", "value": "" },
+            { "label": "SHA-512", "value": "sha512" },
+            { "label": "SHA-256", "value": "sha256" },
+            { "label": "BLAKE2s-256", "value": "blake2s" },
+            { "label": "RIPEMD-160", "value": "ripemd160" }
+          ]
+        },
+        {
+          "key": "hidden",
+          "label": "优先挂载隐藏卷",
+          "type": "checkbox",
+          "required": false,
+          "default": "false"
+        },
+        {
+          "key": "readOnly",
+          "label": "只读挂载",
+          "type": "checkbox",
+          "required": false,
+          "default": "false"
         }
       ],
       "actions": [
@@ -718,14 +761,31 @@
       "i18n": {
         "en": {
           "name": "VeraCrypt Vault",
-          "description": "Create, mount, and read/write standard VeraCrypt containers (.hc/.tc/.vc or extensionless files) in userspace—no root or FUSE required.",
+          "description": "Create, mount, and read/write VeraCrypt containers (.hc/.tc/.vc or extensionless files) in userspace with Keyfiles, PIM, hidden volumes, AES/Serpent/Twofish cascades, and SHA-512/SHA-256/BLAKE2s/RIPEMD-160—no root required.",
           "fields": {
             "path": {
               "label": "Vault File Path",
               "hint": "Path to a VeraCrypt container file, with or without an extension (e.g. HDD-Storage/small)"
             },
             "password": {
-              "label": "Vault Password"
+              "label": "Vault Password",
+              "hint": "Optional when using keyfiles"
+            },
+            "pim": {
+              "label": "PIM",
+              "hint": "Personal Iterations Multiplier (1-10000, empty for default)"
+            },
+            "keyfiles": {
+              "label": "Local Keyfiles"
+            },
+            "hash": {
+              "label": "Hash Algorithm (PRF)"
+            },
+            "hidden": {
+              "label": "Mount Hidden Volume"
+            },
+            "readOnly": {
+              "label": "Read-Only Mount"
             }
           },
           "actions": {

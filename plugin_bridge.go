@@ -336,15 +336,70 @@ func (s *server) services(a account, pluginID string, req sdk.Request, data plug
 			}
 			return media.Inspect(ctx, f, item.Name)
 		case "vault.inspect":
-			if item.Directory || info.Size < 256*1024 || !validSecret(req.Input) {
+			if item.Directory || info.Size < 256*1024 || strings.TrimSpace(req.Input) == "" {
 				return nil, plugins.ErrInvalid
 			}
-			// Pure userspace header inspection (no cryptsetup binary or root needed).
-			info, e := veracrypt.Inspect(f, req.Input)
+			// Pure userspace header inspection supporting plain password or JSON form
+			// {password, pim, keyfiles, hash, hidden}.
+			trimmed := strings.TrimSpace(req.Input)
+			if strings.HasPrefix(trimmed, "{") {
+				var form struct {
+					Password string `json:"password"`
+					PIM      any    `json:"pim"`
+					Keyfiles string `json:"keyfiles"`
+					Hash     string `json:"hash"`
+					Hidden   bool   `json:"hidden"`
+				}
+				if err := json.Unmarshal([]byte(trimmed), &form); err != nil {
+					return nil, plugins.ErrInvalid
+				}
+				if form.Password != "" && !validSecret(form.Password) {
+					return nil, plugins.ErrInvalid
+				}
+				var pim int
+				switch v := form.PIM.(type) {
+				case float64:
+					pim = int(v)
+				case string:
+					if s := strings.TrimSpace(v); s != "" {
+						n, err := strconv.Atoi(s)
+						if err != nil {
+							return nil, plugins.ErrInvalid
+						}
+						pim = n
+					}
+				}
+				if pim < 0 || pim > 10000 {
+					return nil, plugins.ErrInvalid
+				}
+				keyfiles, err := loadVaultKeyfiles(a, form.Keyfiles, nil)
+				if err != nil {
+					return nil, err
+				}
+				defer wipeKeyfiles(keyfiles)
+				if form.Password == "" && len(keyfiles) == 0 {
+					return nil, plugins.ErrInvalid
+				}
+				hdr, e := veracrypt.InspectWithOptions(f, veracrypt.OpenOptions{
+					Password: form.Password,
+					PIM:      pim,
+					Keyfiles: keyfiles,
+					Hash:     strings.ToLower(strings.TrimSpace(form.Hash)),
+					Hidden:   form.Hidden,
+				})
+				if e != nil {
+					return nil, e
+				}
+				return hdr.FormatText(), nil
+			}
+			if !validSecret(req.Input) {
+				return nil, plugins.ErrInvalid
+			}
+			hdr, e := veracrypt.Inspect(f, req.Input)
 			if e != nil {
 				return nil, e
 			}
-			return info.FormatText(), nil
+			return hdr.FormatText(), nil
 		}
 		return nil, plugins.ErrDenied
 	}

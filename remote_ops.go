@@ -334,7 +334,7 @@ func (s *server) runRemoteTransfer(ctx context.Context, user string, rec *jobRec
 		if !valid || !a.allow(vpath, "read") {
 			return plugins.ErrDenied
 		}
-		mv, err = s.ensureVaultMounted(a, rt.LocationID, vpath, baseIn.Secrets["password"], rt.Direction == "from-local")
+		mv, err = s.ensureVaultMounted(a, rt.LocationID, vpath, baseIn.Profile, baseIn.Secrets, nil, rt.Direction == "from-local")
 		if err != nil {
 			return err
 		}

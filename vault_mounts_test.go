@@ -142,3 +142,94 @@ func TestVeraCryptExtensionlessContainer(t *testing.T) {
 		t.Fatalf("expected extensionless connect to succeed: %s", connRaw)
 	}
 }
+
+func TestVeraCryptPIMKeyfilesSerpentCascade(t *testing.T) {
+	db, _ := newTestDB(t)
+	t.Setenv("FILES_MASTER_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	l := testLocal(t)
+	// Create a local keyfile inside the user's file tree.
+	if err := l.root.Mkdir("keys", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	kf, err := l.root.Create("keys/secret.key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = kf.Write([]byte("super-random-keyfile-entropy-0123456789"))
+	kf.Close()
+
+	app := testServer(t, db, l)
+	h := sessionHandler(t, app)
+	rev := seedPlugin(t, db, "veracrypt")
+
+	// 1. Keyfile-only (empty password!) + PIM=2 + Serpent + BLAKE2s container.
+	raw := api(t, h, "providers/veracrypt/create", object{
+		"revision": rev,
+		"path":     []string{"serpent-kf"},
+		"size":     4 << 20,
+		"cipher":   "serpent",
+		"hash":     "blake2s",
+		"pim":      2,
+		"profile":  map[string]string{"keyfiles": `["keys/secret.key"]`},
+		"secrets":  map[string]string{},
+		"remember": true,
+	}, 200)
+	var created struct {
+		Location plugins.Location `json:"location"`
+	}
+	if err := json.Unmarshal(raw, &created); err != nil || created.Location.ID == "" {
+		t.Fatalf("unexpected create response: %s", raw)
+	}
+	locID := created.Location.ID
+
+	// Save a markdown note inside the Serpent+BLAKE2s+PIM+Keyfile volume.
+	api(t, h, "providers/veracrypt/text-save", object{
+		"id": locID, "revision": rev, "path": []string{"diary.md"}, "text": "# Hello\n**Serpent + Keyfile + PIM**", "overwrite": true,
+	}, 200)
+
+	// Unmount and auto-remount via list (reuses saved keyfile path + PIM + hash!).
+	api(t, h, "providers/veracrypt/unmount", object{"id": locID, "revision": rev}, 200)
+	listResp := string(api(t, h, "providers/veracrypt/list", object{"id": locID, "revision": rev}, 200))
+	if !strings.Contains(listResp, "diary.md") {
+		t.Fatalf("expected diary.md after auto-remount with keyfile+PIM: %s", listResp)
+	}
+
+	// Verify stat reports cipher=serpent, hash=blake2s, pim=2.
+	statResp := string(api(t, h, "providers/veracrypt/stat", object{"id": locID, "revision": rev}, 200))
+	if !strings.Contains(statResp, `"cipher":"serpent"`) || !strings.Contains(statResp, `"hash":"blake2s"`) || !strings.Contains(statResp, `"pim":2`) {
+		t.Fatalf("unexpected stat: %s", statResp)
+	}
+
+	// 2. Uploaded temporary keyfile + AES-Twofish-Serpent cascade + read-only mount.
+	uploadedKF := base64.StdEncoding.EncodeToString([]byte("ephemeral-upload-keyfile-bytes"))
+	raw2 := api(t, h, "providers/veracrypt/create", object{
+		"revision":    rev,
+		"path":        []string{"cascade.hc"},
+		"size":        4 << 20,
+		"cipher":      "aes-twofish-serpent",
+		"hash":        "sha256",
+		"pim":         1,
+		"secrets":     map[string]string{"password": "pw-cascade"},
+		"keyfileData": []string{uploadedKF},
+	}, 200)
+	var created2 struct {
+		Location plugins.Location `json:"location"`
+	}
+	if err := json.Unmarshal(raw2, &created2); err != nil || created2.Location.ID == "" {
+		t.Fatalf("unexpected cascade create: %s", raw2)
+	}
+	api(t, h, "providers/veracrypt/unmount", object{"id": created2.Location.ID, "revision": rev}, 200)
+	// Reconnect read-only with uploaded keyfile + PIM=1.
+	roResp := string(api(t, h, "providers/veracrypt/connect", object{
+		"id":          created2.Location.ID,
+		"revision":    rev,
+		"profile":     map[string]string{"path": "cascade.hc", "pim": "1", "hash": "sha256", "hidden": "false", "readOnly": "true"},
+		"secrets":     map[string]string{"password": "pw-cascade"},
+		"keyfileData": []string{uploadedKF},
+	}, 200))
+	if !strings.Contains(roResp, `"mounted":true`) {
+		t.Fatalf("expected cascade read-only mount to succeed: %s", roResp)
+	}
+	// Attempting to write to read-only mount must fail with 403.
+	api(t, h, "providers/veracrypt/mkdir", object{"id": created2.Location.ID, "revision": rev, "path": []string{"blocked"}}, 403)
+}

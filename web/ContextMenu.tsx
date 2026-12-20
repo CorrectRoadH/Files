@@ -125,6 +125,10 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
                   <Shield />
                   <span class="menu-item-label">新建加密卷</span>
                 </button>
+                <button onClick={() => props.ctx.openDialog('vault-mount')}>
+                  <Shield />
+                  <span class="menu-item-label">挂载加密卷…</span>
+                </button>
               </Show>
               <button onClick={() => props.ctx.openDialog('upload')}>
                 <Upload />

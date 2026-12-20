@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -144,23 +145,145 @@ func (m *vaultManager) UnmountUser(user string) {
 	}
 }
 
-func (s *server) ensureVaultMounted(a account, locID string, vaultPath []string, password string, writable bool) (*mountedVault, error) {
+const (
+	maxVaultKeyfileBytes = 1 << 20
+	maxVaultKeyfiles     = 32
+	maxUploadedKeyfiles  = 8
+)
+
+func wipeKeyfiles(keys [][]byte) {
+	for _, k := range keys {
+		for i := range k {
+			k[i] = 0
+		}
+	}
+}
+
+func parseVaultKeyfilePaths(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	var out []string
+	if strings.HasPrefix(trimmed, "[") {
+		if err := json.Unmarshal([]byte(trimmed), &out); err != nil {
+			return nil, veracrypt.ErrInvalidVolume
+		}
+	} else {
+		for _, part := range strings.Split(trimmed, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	if len(out) > maxVaultKeyfiles {
+		return nil, veracrypt.ErrInvalidVolume
+	}
+	return out, nil
+}
+
+func loadVaultKeyfiles(a account, localSpec string, uploadedB64 []string) ([][]byte, error) {
+	localPaths, err := parseVaultKeyfilePaths(localSpec)
+	if err != nil {
+		return nil, err
+	}
+	if len(uploadedB64) > maxUploadedKeyfiles || len(localPaths)+len(uploadedB64) > maxVaultKeyfiles {
+		return nil, veracrypt.ErrInvalidVolume
+	}
+	var result [][]byte
+	for _, rawPath := range localPaths {
+		parts, ok := plugins.ParseVaultPath(rawPath)
+		if !ok {
+			wipeKeyfiles(result)
+			return nil, veracrypt.ErrInvalidVolume
+		}
+		if !a.allow(parts, "download") {
+			wipeKeyfiles(result)
+			return nil, os.ErrPermission
+		}
+		f, st, err := a.local.open(parts)
+		if err != nil {
+			wipeKeyfiles(result)
+			return nil, err
+		}
+		if st.Directory {
+			f.Close()
+			wipeKeyfiles(result)
+			return nil, veracrypt.ErrInvalidVolume
+		}
+		buf, rerr := io.ReadAll(io.LimitReader(f, maxVaultKeyfileBytes))
+		f.Close()
+		if rerr != nil {
+			wipeKeyfiles(result)
+			return nil, rerr
+		}
+		result = append(result, buf)
+	}
+	for _, b64 := range uploadedB64 {
+		clean := strings.TrimSpace(b64)
+		if clean == "" {
+			continue
+		}
+		if len(clean) > 2<<20 {
+			wipeKeyfiles(result)
+			return nil, veracrypt.ErrInvalidVolume
+		}
+		decoded, err := base64.StdEncoding.DecodeString(clean)
+		if err != nil || len(decoded) > maxVaultKeyfileBytes {
+			wipeKeyfiles(result)
+			return nil, veracrypt.ErrInvalidVolume
+		}
+		result = append(result, decoded)
+	}
+	return result, nil
+}
+
+func parseVaultOpenOptions(a account, profile, secrets plugins.Profile, uploadedB64 []string, writable bool) (veracrypt.OpenOptions, error) {
+	password := secrets["password"]
+	var pim int
+	if rawPIM := strings.TrimSpace(profile["pim"]); rawPIM != "" {
+		n, err := strconv.Atoi(rawPIM)
+		if err != nil || n < 0 || n > 10000 {
+			return veracrypt.OpenOptions{}, veracrypt.ErrInvalidVolume
+		}
+		pim = n
+	}
+	keyfiles, err := loadVaultKeyfiles(a, profile["keyfiles"], uploadedB64)
+	if err != nil {
+		return veracrypt.OpenOptions{}, err
+	}
+	if password == "" && len(keyfiles) == 0 {
+		return veracrypt.OpenOptions{}, veracrypt.ErrInvalidPassword
+	}
+	readOnly := !writable || profile["readOnly"] == "true"
+	return veracrypt.OpenOptions{
+		Password: password,
+		PIM:      pim,
+		Keyfiles: keyfiles,
+		Hash:     strings.ToLower(strings.TrimSpace(profile["hash"])),
+		Hidden:   profile["hidden"] == "true",
+		ReadOnly: readOnly,
+	}, nil
+}
+
+func (s *server) ensureVaultMounted(a account, locID string, vaultPath []string, profile, secrets plugins.Profile, uploadedB64 []string, writable bool) (*mountedVault, error) {
+	wantReadOnly := !writable || profile["readOnly"] == "true"
 	if mv, ok := s.vaults.Get(a.Username, locID); ok {
-		if slices.Equal(mv.vaultPath, vaultPath) && (!writable || !mv.vol.ReadOnly()) {
+		if slices.Equal(mv.vaultPath, vaultPath) && (wantReadOnly || !mv.vol.ReadOnly()) {
 			return mv, nil
 		}
 		s.vaults.Unmount(a.Username, locID)
 	}
-	if password == "" {
-		return nil, veracrypt.ErrInvalidPassword
+	opts, err := parseVaultOpenOptions(a, profile, secrets, uploadedB64, writable)
+	if err != nil {
+		return nil, err
 	}
+	defer wipeKeyfiles(opts.Keyfiles)
 	var f *os.File
-	var err error
-	readOnly := !writable
-	if writable {
+	if !opts.ReadOnly {
 		f, _, err = a.local.openRW(vaultPath)
 		if err != nil && errors.Is(err, os.ErrPermission) {
-			readOnly = true
+			opts.ReadOnly = true
 			f, _, err = a.local.open(vaultPath)
 		}
 	} else {
@@ -169,7 +292,7 @@ func (s *server) ensureVaultMounted(a account, locID string, vaultPath []string,
 	if err != nil {
 		return nil, err
 	}
-	vol, err := veracrypt.Open(f, password, readOnly)
+	vol, err := veracrypt.OpenWithOptions(f, opts)
 	if err != nil {
 		f.Close()
 		return nil, err
@@ -256,8 +379,31 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 			return
 		}
 		password := in.Secrets["password"]
-		if !validSecret(password) {
+		if password != "" && !validSecret(password) {
 			httpx.Fail(w, 400, "请输入有效的加密卷密码")
+			return
+		}
+		pim := in.PIM
+		if pim == 0 && strings.TrimSpace(in.Profile["pim"]) != "" {
+			n, err := strconv.Atoi(strings.TrimSpace(in.Profile["pim"]))
+			if err != nil || n < 0 || n > 10000 {
+				httpx.Fail(w, 400, "PIM 需为 1 到 10000 之间的整数")
+				return
+			}
+			pim = n
+		}
+		if pim < 0 || pim > 10000 {
+			httpx.Fail(w, 400, "PIM 需为 1 到 10000 之间的整数")
+			return
+		}
+		keyfiles, err := loadVaultKeyfiles(a, in.Profile["keyfiles"], in.KeyfileData)
+		if err != nil {
+			vaultError(w, err)
+			return
+		}
+		defer wipeKeyfiles(keyfiles)
+		if password == "" && len(keyfiles) == 0 {
+			httpx.Fail(w, 400, "请输入卷密码或至少选择一个密钥文件")
 			return
 		}
 		sizeBytes := in.Size
@@ -278,7 +424,19 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 		if volLabel == "" {
 			volLabel = trimVaultExt(fileName)
 		}
-		vol, err := veracrypt.Create(f, sizeBytes, password, volLabel)
+		hashName := strings.ToLower(strings.TrimSpace(in.Hash))
+		if hashName == "" {
+			hashName = strings.ToLower(strings.TrimSpace(in.Profile["hash"]))
+		}
+		vol, err := veracrypt.CreateWithOptions(f, veracrypt.CreateOptions{
+			TotalSize: sizeBytes,
+			Password:  password,
+			PIM:       pim,
+			Keyfiles:  keyfiles,
+			Cipher:    strings.ToLower(strings.TrimSpace(in.Cipher)),
+			Hash:      hashName,
+			Label:     volLabel,
+		})
 		if err != nil {
 			f.Close()
 			if d, derr := a.local.directory(dirParts); derr == nil {
@@ -295,11 +453,27 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 			return
 		}
 		relPath := strings.Join(in.Path, "/")
+		pimStr := ""
+		if pim > 0 {
+			pimStr = strconv.Itoa(pim)
+		}
+		saveProfile := plugins.Profile{
+			"path":     relPath,
+			"pim":      pimStr,
+			"hash":     vol.Info().Hash,
+			"keyfiles": strings.TrimSpace(in.Profile["keyfiles"]),
+			"hidden":   "false",
+			"readOnly": "false",
+		}
+		saveSecrets := plugins.Profile{}
+		if password != "" {
+			saveSecrets["password"] = password
+		}
 		saveIn := plugins.Input{
 			Label:    volLabel,
-			Profile:  plugins.Profile{"path": relPath},
-			Secrets:  plugins.Profile{"password": password},
-			Remember: plugins.CanRemember(),
+			Profile:  saveProfile,
+			Secrets:  saveSecrets,
+			Remember: plugins.CanRemember() && len(in.KeyfileData) == 0,
 		}
 		loc, err := data.Save(ctx, p, saveIn)
 		if err != nil {
@@ -328,13 +502,18 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 			return
 		}
 		writable := !a.Conservative() && a.allow(vaultPath, "write")
-		// Verify unlock BEFORE saving location so bad passwords never pollute sidebar.
+		opts, err := parseVaultOpenOptions(a, resolved.Profile, resolved.Secrets, in.KeyfileData, writable)
+		if err != nil {
+			vaultError(w, err)
+			return
+		}
+		defer wipeKeyfiles(opts.Keyfiles)
+		// Verify unlock BEFORE saving location so bad passwords/keyfiles/PIM never pollute sidebar.
 		var f *os.File
-		readOnly := !writable
-		if writable {
+		if !opts.ReadOnly {
 			f, _, err = a.local.openRW(vaultPath)
 			if err != nil && errors.Is(err, os.ErrPermission) {
-				readOnly = true
+				opts.ReadOnly = true
 				f, _, err = a.local.open(vaultPath)
 			}
 		} else {
@@ -344,7 +523,7 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 			vaultError(w, err)
 			return
 		}
-		vol, err := veracrypt.Open(f, resolved.Secrets["password"], readOnly)
+		vol, err := veracrypt.OpenWithOptions(f, opts)
 		if err != nil {
 			f.Close()
 			vaultError(w, err)
@@ -358,6 +537,9 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 		}
 		if resolved.Label == "" && in.ID == "" {
 			resolved.Label = trimVaultExt(vaultPath[len(vaultPath)-1])
+		}
+		if len(in.KeyfileData) > 0 {
+			resolved.Remember = false
 		}
 		loc, err := data.Save(ctx, p, resolved)
 		if err != nil {
@@ -397,7 +579,7 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 			return
 		}
 		writable := !a.Conservative() && a.allow(vaultPath, "write")
-		mv, err = s.ensureVaultMounted(a, in.ID, vaultPath, resolved.Secrets["password"], writable)
+		mv, err = s.ensureVaultMounted(a, in.ID, vaultPath, resolved.Profile, resolved.Secrets, in.KeyfileData, writable)
 		if err != nil {
 			vaultError(w, err)
 			return
@@ -437,6 +619,8 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 			"readOnly": mv.vol.ReadOnly(),
 			"cipher":   info.Cipher,
 			"hash":     info.Hash,
+			"pim":      info.PIM,
+			"hidden":   info.Hidden,
 			"path":     strings.Join(mv.vaultPath, "/"),
 		})
 	case "read":

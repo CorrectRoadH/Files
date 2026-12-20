@@ -343,20 +343,26 @@ func TestVeraCryptPlugin(t *testing.T) {
 		t.Fatalf("veracrypt should not match tiny text file: %+v %v", r, err)
 	}
 
-	// Empty input -> password prompt.
+	// Empty input -> structured 5-field inspect form (password, pim, keyfiles, hash, hidden).
 	r, err = prog.Call(ctx, sdk.Request{Hook: "run", Action: "inspect", Items: hc}, nil)
-	if err != nil || !r.Password || r.Prompt == "" {
-		t.Fatalf("expected password prompt: %+v %v", r, err)
+	if err != nil || r.View == nil || r.View.Kind != "form" || r.View.Form == nil || len(r.View.Form.Fields) != 5 {
+		t.Fatalf("expected 5-field inspect form: %+v %v", r, err)
+	}
+	wantFields := []string{"password", "pim", "keyfiles", "hash", "hidden"}
+	for i, id := range wantFields {
+		if r.View.Form.Fields[i].ID != id {
+			t.Fatalf("inspect form field %d = %q, want %q", i, r.View.Form.Fields[i].ID, id)
+		}
 	}
 
-	// With password -> vault.inspect formatted as structured detail metadata.
-	r, err = prog.Call(ctx, sdk.Request{Hook: "run", Action: "inspect", Items: hc, Input: "passphrase"}, func(_ context.Context, method string, _ []json.RawMessage) (any, error) {
+	// With form JSON (or plain password) -> vault.inspect formatted as structured detail metadata.
+	r, err = prog.Call(ctx, sdk.Request{Hook: "run", Action: "inspect", Items: hc, Input: `{"password":"passphrase","pim":"2","keyfiles":"","hash":"blake2s","hidden":false}`}, func(_ context.Context, method string, _ []json.RawMessage) (any, error) {
 		if method == "vault.inspect" {
-			return "Version: 5\nCipher chain: aes\nCipher mode: xts-plain64\nPBKDF2 hash: sha512", nil
+			return "Version: 5\nCipher chain: aes\nCipher mode: xts-plain64\nPBKDF2 hash: blake2s\nPIM: 2", nil
 		}
 		return nil, nil
 	})
-	if err != nil || r.View == nil || r.View.Kind != "detail" || len(r.View.Detail.Metadata) < 7 || r.Toast == nil || r.Toast.Tone != "success" {
+	if err != nil || r.View == nil || r.View.Kind != "detail" || len(r.View.Detail.Metadata) < 8 || r.Toast == nil || r.Toast.Tone != "success" {
 		t.Fatalf("veracrypt inspect detail: %+v %v", r, err)
 	}
 	if r.View.Detail.Metadata[3].Label != "卷版本" || r.View.Detail.Metadata[3].Value != "5" {

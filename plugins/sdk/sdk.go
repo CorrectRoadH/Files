@@ -94,6 +94,10 @@ type Input struct {
 	Path        []string          `json:"path,omitempty"`
 	Destination []string          `json:"destination,omitempty"`
 	Size        int64             `json:"size,omitempty"`
+	PIM         int               `json:"pim,omitempty"`
+	Cipher      string            `json:"cipher,omitempty"`
+	Hash        string            `json:"hash,omitempty"`
+	KeyfileData []string          `json:"keyfileData,omitempty"`
 	Profile     map[string]string `json:"profile,omitempty"`
 	Secrets     map[string]string `json:"secrets,omitempty"`
 	Remember    bool              `json:"remember,omitempty"`

@@ -21,6 +21,8 @@ const FIELD_LABELS_ZH: Record<string, string> = {
   'Cipher chain': '加密算法链',
   'Cipher mode': '加密模式',
   'PBKDF2 hash': 'PBKDF2 摘要',
+  PIM: 'PIM 迭代倍数',
+  'Volume type': '卷类型',
   'Volume size': '数据区大小',
 };
 
@@ -47,13 +49,53 @@ export function matches(ctx: Files.Context): boolean {
 export function run(ctx: Files.Context): Files.Result {
   const en = isEn(ctx);
   if (!ctx.input) {
-    return ctx.ui.prompt(
-      en
-        ? 'Enter volume password to inspect header (read-only, does not mount).'
-        : '输入卷密码以查看卷信息（只读检查，不挂载）。',
-      true,
-    );
+    return ctx.ui.form({
+      title: en ? 'Inspect VeraCrypt Header' : '查看 VeraCrypt 卷信息',
+      description: en
+        ? 'Read-only header check without mounting. Leave password empty if using keyfiles only.'
+        : '只读验证卷头信息，不会挂载。如仅使用密钥文件，密码可留空。',
+      fields: [
+        {
+          id: 'password',
+          label: en ? 'Volume Password' : '卷密码（可选）',
+          type: 'password',
+          placeholder: en ? 'Password (optional with keyfiles)' : '输入卷密码',
+        },
+        {
+          id: 'pim',
+          label: en ? 'PIM (Optional)' : 'PIM 迭代倍数（可选）',
+          type: 'number',
+          placeholder: en ? 'Leave empty for default' : '留空使用默认值',
+        },
+        {
+          id: 'keyfiles',
+          label: en ? 'Local Keyfile Paths (Optional)' : '本地密钥文件路径（可选）',
+          type: 'text',
+          placeholder: en ? 'e.g. keys/vault.key (comma-separated)' : '例如 keys/my.key（多个用逗号分隔）',
+        },
+        {
+          id: 'hash',
+          label: en ? 'Hash Algorithm (PRF)' : '哈希算法（PRF）',
+          type: 'select',
+          defaultValue: '',
+          options: [
+            { value: '', label: en ? 'Auto-detect' : '自动检测' },
+            { value: 'sha512', label: 'SHA-512' },
+            { value: 'sha256', label: 'SHA-256' },
+            { value: 'blake2s', label: 'BLAKE2s-256' },
+            { value: 'ripemd160', label: 'RIPEMD-160' },
+          ],
+        },
+        {
+          id: 'hidden',
+          label: en ? 'Inspect Hidden Volume Header' : '优先检查隐藏卷（Hidden Volume）',
+          type: 'checkbox',
+        },
+      ],
+      submitLabel: en ? 'Inspect Header' : '检查卷头',
+    });
   }
+
   const item = ctx.items[0];
   const raw = ctx.vault.inspect(0);
   const fullPath = item.path && item.path.length ? '/' + item.path.join('/') : '/' + item.name;
@@ -66,7 +108,7 @@ export function run(ctx: Files.Context): Files.Result {
     },
     {
       label: en ? 'Status' : '状态',
-      tags: [{ text: en ? 'Passphrase Verified' : '口令已验证', tone: 'success' }],
+      tags: [{ text: en ? 'Header Verified' : '卷头已验证', tone: 'success' }],
     },
   ];
 
