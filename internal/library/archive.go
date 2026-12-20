@@ -13,6 +13,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/CorrectRoadH/Files/internal/fsroot"
 	"golang.org/x/sys/unix"
 )
 
@@ -313,7 +314,7 @@ func publishArchive(ctx context.Context, root *os.Root, destination []string, so
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	return unix.Renameat2(fd, tmp, fd, target, unix.RENAME_NOREPLACE)
+	return fsroot.RenameNoReplace(fd, tmp, fd, target)
 }
 
 func Zip(ctx context.Context, root *os.Root, paths [][]string, out io.Writer) error {

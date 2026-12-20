@@ -2,11 +2,13 @@ package fsroot
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/CorrectRoadH/Files/plugins"
+	"golang.org/x/sys/unix"
 )
 
 func TestSegmentAndPaths(t *testing.T) {
@@ -128,5 +130,48 @@ func TestDescend(t *testing.T) {
 
 	if d, err := Descend(nil, nil); d != nil || !errors.Is(err, ErrInvalid) {
 		t.Fatalf("Descend(nil): got %v, %v", d, err)
+	}
+}
+
+func TestRenameNoReplaceFallback(t *testing.T) {
+	dir, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	if err := dir.WriteFile("src.txt", []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.WriteFile("existing.txt", []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	df, err := dir.Open(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer df.Close()
+
+	// Simulate FUSE/bindfs rejecting renameat2(RENAME_NOREPLACE) with EINVAL.
+	orig := renameat2Fn
+	renameat2Fn = func(int, string, int, string, uint) error { return unix.EINVAL }
+	t.Cleanup(func() { renameat2Fn = orig })
+
+	// Must refuse to overwrite existing destination.
+	if err := RenameNoReplace(int(df.Fd()), "src.txt", int(df.Fd()), "existing.txt"); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("expected fs.ErrExist on conflict, got %v", err)
+	}
+	if b, err := dir.ReadFile("existing.txt"); err != nil || string(b) != "keep" {
+		t.Fatalf("existing file clobbered: %q %v", b, err)
+	}
+
+	// Must succeed when destination does not exist.
+	if err := RenameNoReplace(int(df.Fd()), "src.txt", int(df.Fd()), "dst.txt"); err != nil {
+		t.Fatalf("fallback rename failed: %v", err)
+	}
+	if b, err := dir.ReadFile("dst.txt"); err != nil || string(b) != "hello" {
+		t.Fatalf("renamed content mismatch: %q %v", b, err)
+	}
+	if _, err := dir.Lstat("src.txt"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("source still exists after rename: %v", err)
 	}
 }

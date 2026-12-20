@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
+	"slices"
+	"sync"
 
 	"golang.org/x/sys/unix"
 
@@ -33,6 +36,9 @@ func (l Local) parent(parts []string) (*os.Root, string, error) {
 	return dir, parts[n], err
 }
 
+// moveEntryFn allows tests to simulate EXDEV cross-mount rename failures.
+var moveEntryFn = move
+
 func move(src *os.Root, name string, dst *os.Root, target string) error {
 	info, err := src.Lstat(name)
 	if err != nil {
@@ -54,10 +60,28 @@ func move(src *os.Root, name string, dst *os.Root, target string) error {
 		return err
 	}
 	defer b.Close()
-	return unix.Renameat2(int(a.Fd()), name, int(b.Fd()), target, unix.RENAME_NOREPLACE)
+	return fsroot.RenameNoReplace(int(a.Fd()), name, int(b.Fd()), target)
 }
 
 func (l Local) Move(from, to []string) error {
+	return l.MoveContext(context.Background(), from, to)
+}
+
+func (l Local) MoveContext(ctx context.Context, from, to []string) error {
+	return l.MoveWithLock(ctx, from, to, "", nil)
+}
+
+// MoveWithLock moves from -> to. Same-filesystem moves use an atomic rename
+// under commitMu; cross-mount moves (EXDEV, e.g. across bindfs mountpoints)
+// stage a verified copy unlocked into to's parent directory and acquire
+// commitMu only for the final publish and source cleanup.
+func (l Local) MoveWithLock(ctx context.Context, from, to []string, expectedVersion string, commitMu *sync.Mutex) error {
+	if len(from) == 0 || len(to) == 0 {
+		return plugins.ErrInvalid
+	}
+	if len(to) >= len(from) && slices.Equal(to[:len(from)], from) {
+		return plugins.ErrInvalid
+	}
 	a, name, err := l.parent(from)
 	if err != nil {
 		return err
@@ -68,7 +92,52 @@ func (l Local) Move(from, to []string) error {
 		return err
 	}
 	defer b.Close()
-	return move(a, name, b, target)
+
+	// Fast same-filesystem path.
+	if commitMu != nil {
+		commitMu.Lock()
+	}
+	var item plugins.Entry
+	if expectedVersion != "" {
+		item, err = l.stat(from)
+		if err == nil && item.Version != expectedVersion {
+			err = plugins.ErrStale
+		}
+	}
+	if err == nil {
+		err = moveEntryFn(a, name, b, target)
+	}
+	if commitMu != nil {
+		commitMu.Unlock()
+	}
+	if err == nil || !errors.Is(err, unix.EXDEV) {
+		return err
+	}
+
+	// Cross-filesystem move (EXDEV): verify destination does not exist, stage
+	// copy unlocked, then publish and remove source under commitMu.
+	if _, statErr := b.Lstat(target); statErr == nil {
+		return unix.EEXIST
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
+	}
+	if expectedVersion == "" {
+		item, err = l.stat(from)
+		if err != nil {
+			return err
+		}
+	}
+	return l.copyToWithLock(ctx, item, from, to[:len(to)-1], target, commitMu, func() error {
+		if expectedVersion != "" {
+			cur, stErr := l.stat(from)
+			if stErr != nil || cur.Version != expectedVersion {
+				return plugins.ErrStale
+			}
+		}
+		return nil
+	}, func() error {
+		return a.RemoveAll(name)
+	})
 }
 
 func (l Local) Mkdir(parts []string) error {

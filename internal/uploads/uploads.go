@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/CorrectRoadH/Files/internal/fsroot"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -312,7 +311,7 @@ func (m *Manager) Complete(ctx context.Context, user string, rootScope []string,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := unix.Renameat2(int(dirFD.Fd()), tmpName, int(dirFD.Fd()), name, unix.RENAME_NOREPLACE); err != nil {
+	if err := fsroot.RenameNoReplace(int(dirFD.Fd()), tmpName, int(dirFD.Fd()), name); err != nil {
 		return nil, err
 	}
 

@@ -82,7 +82,85 @@ func moveNoReplace(src *os.Root, name string, dst *os.Root, target string) error
 		return err
 	}
 	defer dstDir.Close()
-	return unix.Renameat2(int(srcDir.Fd()), name, int(dstDir.Fd()), target, unix.RENAME_NOREPLACE)
+	return fsroot.RenameNoReplace(int(srcDir.Fd()), name, int(dstDir.Fd()), target)
+}
+
+// trashBases returns open handles to every existing .files-trash directory
+// under root: root/.files-trash plus <top-level-dir>/.files-trash for
+// separately mounted volumes (e.g. bindfs sub-mounts under a read-only root).
+func trashBases(root *os.Root) []*os.Root {
+	var bases []*os.Root
+	if b, err := fsroot.Descend(root, []string{DirName}); err == nil {
+		bases = append(bases, b)
+	}
+	f, err := root.Open(".")
+	if err != nil {
+		return bases
+	}
+	entries, _ := f.ReadDir(256)
+	f.Close()
+	for _, entry := range entries {
+		name := entry.Name()
+		if !fsroot.Segment(name) || strings.HasPrefix(name, ".files-") {
+			continue
+		}
+		st, err := root.Lstat(name)
+		if err != nil || !st.IsDir() {
+			continue
+		}
+		if b, err := fsroot.Descend(root, []string{name, DirName}); err == nil {
+			bases = append(bases, b)
+		}
+	}
+	return bases
+}
+
+// findSlot locates a trashed item across root/.files-trash and per-volume
+// .files-trash directories, returning open handles to both base and slot.
+func findSlot(root *os.Root, id string) (*os.Root, *os.Root, error) {
+	bases := trashBases(root)
+	var lastErr error = fs.ErrNotExist
+	for i, base := range bases {
+		slot, err := fsroot.Descend(base, []string{id})
+		if err == nil {
+			for j, other := range bases {
+				if j != i {
+					other.Close()
+				}
+			}
+			return base, slot, nil
+		}
+		base.Close()
+		lastErr = err
+	}
+	return nil, nil, lastErr
+}
+
+// trashParentFor chooses the container root for creating .files-trash when
+// trashing parts. On single-filesystem roots it uses root; when parts[0] lives
+// on a separate mountpoint (st_dev differs, e.g. bindfs mounts) or root is
+// read-only, it keeps .files-trash on the same volume so Trash remains an O(1)
+// same-device rename without writing to a read-only parent or OS disk.
+func trashParentFor(root *os.Root, parts []string) (*os.Root, bool, error) {
+	if len(parts) >= 2 {
+		if vol, err := fsroot.Descend(root, parts[:1]); err == nil {
+			if !fsroot.SameDevice(root, vol) {
+				return vol, true, nil
+			}
+			// Same device: check if root is writable; if not (e.g. read-only root
+			// over a writable sub-directory), fall back to vol.
+			if err := root.Mkdir(DirName, 0700); err == nil || errors.Is(err, fs.ErrExist) {
+				vol.Close()
+				return root, false, nil
+			} else if errors.Is(err, unix.EROFS) || errors.Is(err, fs.ErrPermission) {
+				return vol, true, nil
+			} else {
+				vol.Close()
+				return nil, false, err
+			}
+		}
+	}
+	return root, false, nil
 }
 
 func readSlot(slot *os.Root, id string) (Record, error) {
@@ -109,15 +187,11 @@ func Inspect(root *os.Root, id string) (Record, error) {
 	if !ValidID(id) {
 		return Record{}, ErrInvalid
 	}
-	base, err := fsroot.Descend(root, []string{DirName})
+	base, slot, err := findSlot(root, id)
 	if err != nil {
 		return Record{}, err
 	}
 	defer base.Close()
-	slot, err := fsroot.Descend(base, []string{id})
-	if err != nil {
-		return Record{}, err
-	}
 	defer slot.Close()
 	return readSlot(slot, id)
 }
@@ -140,10 +214,17 @@ func Trash(root *os.Root, parts []string) error {
 	if !(info.IsDir() || info.Mode().IsRegular()) {
 		return ErrInvalid
 	}
-	if err = root.Mkdir(DirName, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+	container, owned, err := trashParentFor(root, parts)
+	if err != nil {
 		return err
 	}
-	base, err := fsroot.Descend(root, []string{DirName})
+	if owned {
+		defer container.Close()
+	}
+	if err = container.Mkdir(DirName, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	base, err := fsroot.Descend(container, []string{DirName})
 	if err != nil {
 		return err
 	}
@@ -188,15 +269,11 @@ func Restore(root *os.Root, id string) ([]string, error) {
 	if !ValidID(id) {
 		return nil, ErrInvalid
 	}
-	base, err := fsroot.Descend(root, []string{DirName})
+	base, slot, err := findSlot(root, id)
 	if err != nil {
 		return nil, err
 	}
 	defer base.Close()
-	slot, err := fsroot.Descend(base, []string{id})
-	if err != nil {
-		return nil, err
-	}
 	defer slot.Close()
 	rec, err := readSlot(slot, id)
 	if err != nil {
@@ -221,44 +298,53 @@ func List(ctx context.Context, root *os.Root) ([]Record, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if _, err := root.Lstat(DirName); errors.Is(err, fs.ErrNotExist) {
-		return records, nil
-	}
-	base, err := fsroot.Descend(root, []string{DirName})
-	if err != nil {
-		return nil, err
-	}
-	defer base.Close()
-	f, err := base.Open(".")
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	items, err := f.ReadDir(MaxList + 1)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
-	}
-	if len(items) > MaxList {
-		items = items[:MaxList]
-	}
-	for _, item := range items {
+	bases := trashBases(root)
+	seen := make(map[string]struct{})
+	for _, base := range bases {
+		func() {
+			defer base.Close()
+			f, err := base.Open(".")
+			if err != nil {
+				return
+			}
+			defer f.Close()
+			items, err := f.ReadDir(MaxList + 1)
+			if err != nil && !errors.Is(err, io.EOF) {
+				return
+			}
+			if len(items) > MaxList {
+				items = items[:MaxList]
+			}
+			for _, item := range items {
+				if ctx.Err() != nil {
+					return
+				}
+				if !idPattern.MatchString(item.Name()) {
+					continue
+				}
+				if _, dup := seen[item.Name()]; dup {
+					continue
+				}
+				slot, err := fsroot.Descend(base, []string{item.Name()})
+				if err != nil {
+					continue
+				}
+				rec, err := readSlot(slot, item.Name())
+				slot.Close()
+				if err == nil {
+					seen[item.Name()] = struct{}{}
+					records = append(records, rec)
+				}
+			}
+		}()
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !idPattern.MatchString(item.Name()) {
-			continue
-		}
-		slot, err := fsroot.Descend(base, []string{item.Name()})
-		if err != nil {
-			continue
-		}
-		rec, err := readSlot(slot, item.Name())
-		slot.Close()
-		if err == nil {
-			records = append(records, rec)
-		}
 	}
 	sort.Slice(records, func(i, j int) bool { return records[i].Deleted.After(records[j].Deleted) })
+	if len(records) > MaxList {
+		records = records[:MaxList]
+	}
 	return records, nil
 }
 
@@ -270,15 +356,11 @@ func Purge(ctx context.Context, root *os.Root, id string) error {
 	if !idPattern.MatchString(id) {
 		return ErrInvalid
 	}
-	base, err := fsroot.Descend(root, []string{DirName})
+	base, slot, err := findSlot(root, id)
 	if err != nil {
 		return err
 	}
 	defer base.Close()
-	slot, err := fsroot.Descend(base, []string{id})
-	if err != nil {
-		return err
-	}
 	_, err = readSlot(slot, id)
 	slot.Close()
 	if err != nil {
@@ -287,20 +369,27 @@ func Purge(ctx context.Context, root *os.Root, id string) error {
 	return base.RemoveAll(id)
 }
 
-// Empty permanently deletes all valid trash items inside root.
+// Empty permanently deletes all valid trash items inside root and per-volume trash dirs.
 func Empty(ctx context.Context, root *os.Root) (EmptyResult, error) {
 	var res EmptyResult
 	if err := ctx.Err(); err != nil {
 		return res, err
 	}
-	if _, err := root.Lstat(DirName); errors.Is(err, fs.ErrNotExist) {
-		return res, nil
+	bases := trashBases(root)
+	for _, base := range bases {
+		part, err := emptyBase(ctx, base)
+		base.Close()
+		res.Deleted += part.Deleted
+		res.Skipped += part.Skipped
+		if err != nil {
+			return res, err
+		}
 	}
-	base, err := fsroot.Descend(root, []string{DirName})
-	if err != nil {
-		return res, err
-	}
-	defer base.Close()
+	return res, nil
+}
+
+func emptyBase(ctx context.Context, base *os.Root) (EmptyResult, error) {
+	var res EmptyResult
 	// Re-open the directory handle across deletion passes so removing entries
 	// never causes filesystems to skip remaining entries past a ReadDir batch.
 	seenSkipped := make(map[string]struct{})
@@ -375,7 +464,7 @@ func Empty(ctx context.Context, root *os.Root) (EmptyResult, error) {
 }
 
 // RestoreTo moves a trashed item into destinationDir (with optional newName; defaults to original basename)
-// using atomic renameat2(RENAME_NOREPLACE) so existing files are never overwritten.
+// using atomic renameat2(RENAME_NOREPLACE) (with FUSE/bindfs fallback) so existing files are never overwritten.
 func RestoreTo(ctx context.Context, root *os.Root, id string, destinationDir []string, newName string) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -383,15 +472,11 @@ func RestoreTo(ctx context.Context, root *os.Root, id string, destinationDir []s
 	if !idPattern.MatchString(id) || !fsroot.LocalPath(destinationDir) {
 		return nil, ErrInvalid
 	}
-	base, err := fsroot.Descend(root, []string{DirName})
+	base, slot, err := findSlot(root, id)
 	if err != nil {
 		return nil, err
 	}
 	defer base.Close()
-	slot, err := fsroot.Descend(base, []string{id})
-	if err != nil {
-		return nil, err
-	}
 	defer slot.Close()
 	rec, err := readSlot(slot, id)
 	if err != nil {
@@ -426,15 +511,11 @@ func ListEntries(ctx context.Context, root *os.Root, id string, relPath []string
 	if !idPattern.MatchString(id) || !fsroot.LocalPath(relPath) {
 		return nil, ErrInvalid
 	}
-	base, err := fsroot.Descend(root, []string{DirName})
+	base, slot, err := findSlot(root, id)
 	if err != nil {
 		return nil, err
 	}
 	defer base.Close()
-	slot, err := fsroot.Descend(base, []string{id})
-	if err != nil {
-		return nil, err
-	}
 	defer slot.Close()
 	rec, err := readSlot(slot, id)
 	if err != nil || !rec.Directory {
@@ -487,15 +568,11 @@ func ReadText(ctx context.Context, root *os.Root, id string, relPath []string) (
 	if !idPattern.MatchString(id) || !fsroot.LocalPath(relPath) {
 		return "", ErrInvalid
 	}
-	base, err := fsroot.Descend(root, []string{DirName})
+	base, slot, err := findSlot(root, id)
 	if err != nil {
 		return "", err
 	}
 	defer base.Close()
-	slot, err := fsroot.Descend(base, []string{id})
-	if err != nil {
-		return "", err
-	}
 	defer slot.Close()
 	rec, err := readSlot(slot, id)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CorrectRoadH/Files/internal/fsroot"
 	"golang.org/x/sys/unix"
 )
 
@@ -277,14 +278,12 @@ func publish(ctx context.Context, dir *os.File, name, text string, old *source, 
 	if err != nil {
 		return document{}, err
 	}
-	flags := uint(unix.RENAME_NOREPLACE)
 	if old != nil {
 		finish, err := h.stage(old, identity(st), text)
 		if err != nil {
 			return document{}, err
 		}
 		defer func() { finish(committed) }()
-		flags = 0
 		// Recheck after staging in case an external writer changed the file.
 		check, err := open(dir, name, unix.O_PATH)
 		if err != nil {
@@ -299,7 +298,12 @@ func publish(ctx context.Context, dir *os.File, name, text string, old *source, 
 	if err = ctx.Err(); err != nil {
 		return document{}, err
 	}
-	if err = unix.Renameat2(fd(dir), tmp, fd(dir), name, flags); err != nil {
+	if old == nil {
+		err = fsroot.RenameNoReplace(fd(dir), tmp, fd(dir), name)
+	} else {
+		err = unix.Renameat(fd(dir), tmp, fd(dir), name)
+	}
+	if err != nil {
 		return document{}, err
 	}
 	committed = true

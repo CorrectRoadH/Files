@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log"
 	"net/http"
 	"slices"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/CorrectRoadH/Files/plugins"
 	"github.com/CorrectRoadH/Files/plugins/sdk"
+	"golang.org/x/sys/unix"
 )
 
 const jobsSchema = `CREATE TABLE IF NOT EXISTS files_jobs (
@@ -265,20 +267,34 @@ func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
 				a.local.root.Close()
 				return plugins.ErrDenied
 			}
-			s.mutations.Lock()
-			item, e := a.local.stat(path)
-			if e == nil && (i >= len(input.Versions) || item.Version != input.Versions[i]) {
-				e = plugins.ErrStale
-			}
-			dest := input.Destination
-			if input.Operation == "move" {
-				dest = appendCopy(dest, item.Name)
-			}
+			var item plugins.Entry
 			var ev pendingEvent
-			if e == nil {
-				ev, e = s.mutate(ctx, a, input.Operation, path, dest)
+			if input.Operation == "move" {
+				item, e = a.local.stat(path)
+				if e == nil && (i >= len(input.Versions) || item.Version != input.Versions[i]) {
+					e = plugins.ErrStale
+				}
+				dest := appendCopy(input.Destination, item.Name)
+				if e == nil && !a.canMutate("move", item, path, dest) {
+					e = plugins.ErrDenied
+				}
+				if e == nil {
+					if e = a.local.MoveWithLock(ctx, path, dest, input.Versions[i], &s.mutations); e == nil {
+						ev = pendingEvent{kind: "moved", path: path, to: dest}
+					}
+				}
+			} else {
+				s.mutations.Lock()
+				item, e = a.local.stat(path)
+				if e == nil && (i >= len(input.Versions) || item.Version != input.Versions[i]) {
+					e = plugins.ErrStale
+				}
+				dest := input.Destination
+				if e == nil {
+					ev, e = s.mutate(ctx, a, input.Operation, path, dest)
+				}
+				s.mutations.Unlock()
 			}
-			s.mutations.Unlock()
 			if e == nil && ev.kind != "" {
 				s.fileEvent(a, ev.kind, ev.path, ev.to)
 			}
@@ -301,6 +317,7 @@ func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
 	event := "jobCompleted"
 	j.Status, j.Progress, j.Message = "done", 100, "已完成"
 	if e != nil {
+		log.Printf("job failed id=%s op=%s err=%v", j.ID, input.Operation, e)
 		j.Status, j.Message, j.Retry, event = "failed", "操作失败，请检查文件和权限", true, "jobFailed"
 		if len(input.Paths) > 0 {
 			j.Progress = input.Completed * 100 / len(input.Paths)
@@ -318,6 +335,16 @@ func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
 		case errors.Is(e, plugins.ErrStale):
 			j.Message = "文件或插件版本已改变，请重新选择"
 			j.Retry = false
+		case errors.Is(e, fs.ErrPermission) || errors.Is(e, plugins.ErrDenied):
+			j.Message = "权限不足，无法完成此操作"
+		case errors.Is(e, fs.ErrNotExist):
+			j.Message = "源文件或目标目录不存在"
+		case errors.Is(e, unix.ENOSPC):
+			j.Message = "目标存储空间不足"
+		case errors.Is(e, unix.EROFS):
+			j.Message = "目标目录为只读，无法写入"
+		case errors.Is(e, plugins.ErrInvalid):
+			j.Message = "路径无效或不能移动到自身子目录"
 		}
 	}
 	_ = q.save(context.Background(), user, *rec, false)

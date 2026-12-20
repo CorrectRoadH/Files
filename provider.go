@@ -207,6 +207,10 @@ func (l Local) publish(ctx context.Context, destination []string, name string, i
 }
 
 func (l Local) publishWithLock(ctx context.Context, destination []string, name string, input io.Reader, size int64, commitMu *sync.Mutex) error {
+	return l.publishWithHooks(ctx, destination, name, input, size, commitMu, nil, nil)
+}
+
+func (l Local) publishWithHooks(ctx context.Context, destination []string, name string, input io.Reader, size int64, commitMu *sync.Mutex, preCommit, postCommit func() error) error {
 	if !fsroot.LocalPath(appendCopy(destination, name)) {
 		return plugins.ErrInvalid
 	}
@@ -239,8 +243,17 @@ func (l Local) publishWithLock(ctx context.Context, destination []string, name s
 		commitMu.Lock()
 	}
 	e = ctx.Err()
+	if e == nil && preCommit != nil {
+		e = preCommit()
+	}
 	if e == nil {
 		e = dir.Link(tmp, name)
+		if errors.Is(e, unix.EPERM) || errors.Is(e, unix.EOPNOTSUPP) || errors.Is(e, unix.ENOSYS) {
+			e = move(dir, tmp, dir, name)
+		}
+	}
+	if e == nil && postCommit != nil {
+		e = postCommit()
 	}
 	if commitMu != nil {
 		commitMu.Unlock()

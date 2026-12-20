@@ -202,7 +202,7 @@ func (s *server) mutate(ctx context.Context, a account, op string, path, to []st
 			return pendingEvent{kind: "trashed", path: path}, nil
 		}
 	case "move":
-		if e = a.local.Move(path, to); e == nil {
+		if e = a.local.MoveContext(ctx, path, to); e == nil {
 			return pendingEvent{kind: "moved", path: path, to: to}, nil
 		}
 	case "import":
@@ -249,13 +249,17 @@ func (l Local) copyWithLock(ctx context.Context, path, dest []string, commitMu *
 }
 
 func (l Local) copyItemWithLock(ctx context.Context, item plugins.Entry, path, dest []string, commitMu *sync.Mutex) error {
+	return l.copyToWithLock(ctx, item, path, dest, item.Name, commitMu, nil, nil)
+}
+
+func (l Local) copyToWithLock(ctx context.Context, item plugins.Entry, path, dest []string, targetName string, commitMu *sync.Mutex, preCommit, postCommit func() error) error {
 	if !item.Directory {
 		f, st, e := l.open(path)
 		if e != nil {
 			return e
 		}
 		defer f.Close()
-		return l.publishWithLock(ctx, dest, item.Name, f, st.Size, commitMu)
+		return l.publishWithHooks(ctx, dest, targetName, f, st.Size, commitMu, preCommit, postCommit)
 	}
 	if len(dest) >= len(path) && slices.Equal(dest[:len(path)], path) {
 		return plugins.ErrInvalid
@@ -283,8 +287,14 @@ func (l Local) copyItemWithLock(ctx context.Context, item plugins.Entry, path, d
 		commitMu.Lock()
 	}
 	e = ctx.Err()
+	if e == nil && preCommit != nil {
+		e = preCommit()
+	}
 	if e == nil {
-		e = move(parent, tmp, parent, item.Name)
+		e = move(parent, tmp, parent, targetName)
+	}
+	if e == nil && postCommit != nil {
+		e = postCommit()
 	}
 	if commitMu != nil {
 		commitMu.Unlock()

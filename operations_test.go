@@ -12,6 +12,7 @@ import (
 
 	"github.com/CorrectRoadH/Files/internal/trash"
 	"github.com/CorrectRoadH/Files/plugins"
+	"golang.org/x/sys/unix"
 )
 
 func testLocal(t *testing.T) Local {
@@ -288,5 +289,67 @@ func TestCopyStagesUnlockedAndLocksOnlyCommit(t *testing.T) {
 	}
 	if b, err := l.root.ReadFile("dest/src/sub/data.txt"); err != nil || string(b) != "payload" {
 		t.Fatalf("unexpected copied file: %q %v", b, err)
+	}
+}
+
+func TestMoveCrossMountEXDEV(t *testing.T) {
+	l := testLocal(t)
+	if err := l.root.MkdirAll("Home/backups/sub", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.root.WriteFile("Home/backups/sub/a.txt", []byte("backup-data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.root.WriteFile("Home/solo.txt", []byte("solo-data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.root.MkdirAll("HDD-Storage", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.root.WriteFile("HDD-Storage/taken.txt", []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	orig := moveEntryFn
+	moveEntryFn = func(src *os.Root, name string, dst *os.Root, target string) error {
+		return unix.EXDEV
+	}
+	t.Cleanup(func() { moveEntryFn = orig })
+
+	ctx := t.Context()
+	// 1. Refuse overwriting existing destination and preserve source.
+	if err := l.MoveContext(ctx, []string{"Home", "solo.txt"}, []string{"HDD-Storage", "taken.txt"}); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("expected fs.ErrExist, got %v", err)
+	}
+	if b, err := l.root.ReadFile("Home/solo.txt"); err != nil || string(b) != "solo-data" {
+		t.Fatalf("source lost after conflict: %q %v", b, err)
+	}
+
+	// 2. Refuse moving a directory into its own descendant.
+	if err := l.MoveContext(ctx, []string{"Home", "backups"}, []string{"Home", "backups", "sub", "backups"}); !errors.Is(err, plugins.ErrInvalid) {
+		t.Fatalf("expected ErrInvalid on self-descendant move, got %v", err)
+	}
+
+	// 3. Cross-mount move of a regular file succeeds and deletes source.
+	var mu sync.Mutex
+	if err := l.MoveWithLock(ctx, []string{"Home", "solo.txt"}, []string{"HDD-Storage", "solo.txt"}, "", &mu); err != nil {
+		t.Fatalf("cross-mount file move failed: %v", err)
+	}
+	if b, err := l.root.ReadFile("HDD-Storage/solo.txt"); err != nil || string(b) != "solo-data" {
+		t.Fatalf("moved file content mismatch: %q %v", b, err)
+	}
+	if _, err := l.root.Lstat("Home/solo.txt"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("source file still exists: %v", err)
+	}
+
+	// 4. Cross-mount move of a nested directory succeeds and deletes source tree.
+	if err := l.MoveWithLock(ctx, []string{"Home", "backups"}, []string{"HDD-Storage", "backups"}, "", &mu); err != nil {
+		t.Fatalf("cross-mount dir move failed: %v", err)
+	}
+	if b, err := l.root.ReadFile("HDD-Storage/backups/sub/a.txt"); err != nil || string(b) != "backup-data" {
+		t.Fatalf("moved dir content mismatch: %q %v", b, err)
+	}
+	if _, err := l.root.Lstat("Home/backups"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("source dir still exists: %v", err)
 	}
 }

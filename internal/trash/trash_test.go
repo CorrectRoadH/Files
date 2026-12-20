@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -233,5 +234,50 @@ func TestTrashAndRestoreRoundTrip(t *testing.T) {
 	}
 	if _, err := Restore(r, "../bad"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("Restore accepted invalid id: %v", err)
+	}
+}
+
+func TestPerVolumeTrashUnderReadOnlyRoot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses 0555 directory permission checks")
+	}
+	rootDir := t.TempDir()
+	volDir := filepath.Join(rootDir, "HDD-Storage")
+	if err := os.MkdirAll(filepath.Join(volDir, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(volDir, "sub", "note.txt"), []byte("hello-nas"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Make root read-only like ZimaCube's /srv/files while HDD-Storage stays writable.
+	if err := os.Chmod(rootDir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(rootDir, 0700) })
+
+	r, err := os.OpenRoot(rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	if err := Trash(r, []string{"HDD-Storage", "sub", "note.txt"}); err != nil {
+		t.Fatalf("Trash under read-only root failed: %v", err)
+	}
+	ctx := t.Context()
+	list, err := List(ctx, r)
+	if err != nil || len(list) != 1 || len(list[0].Path) != 3 || list[0].Path[0] != "HDD-Storage" {
+		t.Fatalf("List per-volume trash: %+v %v", list, err)
+	}
+	text, err := ReadText(ctx, r, list[0].ID, nil)
+	if err != nil || text != "hello-nas" {
+		t.Fatalf("ReadText per-volume trash: %q %v", text, err)
+	}
+	restored, err := Restore(r, list[0].ID)
+	if err != nil || len(restored) != 3 || restored[2] != "note.txt" {
+		t.Fatalf("Restore per-volume trash: %v %v", restored, err)
+	}
+	if b, err := r.ReadFile("HDD-Storage/sub/note.txt"); err != nil || string(b) != "hello-nas" {
+		t.Fatalf("restored content mismatch: %q %v", b, err)
 	}
 }
