@@ -191,7 +191,7 @@ func TestPluginCommandsEventsAndJobs(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if len(list) != 1 || list[0].ID != out.Job || list[0].Result == nil || len(list[0].Result.Rows) != 2 {
+	if len(list) != 1 || list[0].ID != out.Job || list[0].Result == nil || list[0].Result.View == nil || list[0].Result.View.Kind != "list" || len(list[0].Result.View.List.Items) != 2 {
 		t.Fatal(list)
 	}
 	var result struct{ Items []plugins.Entry }

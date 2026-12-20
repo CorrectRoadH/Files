@@ -161,6 +161,11 @@ func validateForm(f *sdk.FormView) error {
 		if field.Type == "password" && field.DefaultValue != "" {
 			return ErrInvalid
 		}
+		for _, opt := range field.Options {
+			if !validText(opt.Label, 128) || len(opt.Value) > 512 {
+				return ErrInvalid
+			}
+		}
 		seen[field.ID] = true
 	}
 	if err := validateActions(f.Actions, 8); err != nil {

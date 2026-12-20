@@ -74,7 +74,7 @@ func TestCatalog(t *testing.T) {
 				}
 				return "abcd", nil
 			})
-			if e != nil || len(r.Rows) != 1 || r.Rows[0][1] != "abcd" {
+			if e != nil || r.View == nil || r.View.Kind != "list" || len(r.View.List.Items) != 1 || r.View.List.Items[0].Subtitle != "abcd" || r.View.List.Items[0].Detail == nil {
 				t.Fatal(r, e)
 			}
 		}
@@ -156,10 +156,10 @@ func TestInstallLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 	result, e := pr.Call(life, sdk.Request{Hook: "page"}, d.Call)
-	if e != nil || len(result.Rows) != 1 || result.Rows[0][1] != "新建" || result.Rows[0][2] != "file" {
+	if e != nil || result.View == nil || result.View.Kind != "list" || len(result.View.List.Items) != 1 || result.View.List.Items[0].Title != "file" || len(result.View.List.Items[0].Tags) == 0 || result.View.List.Items[0].Tags[0].Text != "新建" {
 		t.Fatal(result, e)
 	}
-	p.Version = "1.1.0"
+	p.Version = "1.2.0"
 	upgrade := refresh()
 	if m.Install(ctx, "a", c) == nil {
 		t.Fatal("stale consent")
@@ -207,7 +207,7 @@ func TestInstallLifecycle(t *testing.T) {
 	}
 	defer stop()
 	result, e = pr.Call(life, sdk.Request{Hook: "page"}, m.Data("a", p.ID, upgrade.Revision).Call)
-	if e != nil || len(result.Rows) != 1 {
+	if e != nil || result.View == nil || result.View.Kind != "list" || len(result.View.List.Items) != 1 {
 		t.Fatal(result, e)
 	}
 	if _, e = m.db.Exec("UPDATE files_extensions SET script='broken'"); e != nil {
