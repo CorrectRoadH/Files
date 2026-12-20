@@ -78,7 +78,7 @@ func allowedAll(names, allowed []string) bool {
 	return true
 }
 func (p Package) valid() bool {
-	if p.API != sdk.Protocol || p.ID == "local" || !idPattern.MatchString(p.ID) || !versionPattern.MatchString(p.Version) || len(p.File) > 256 || !safeFile.MatchString(p.File) || !digestRE.MatchString(p.SHA256) || !validText(p.Name, 128) || len(p.Description) > 1024 || len(p.Fields) > 32 || len(p.Actions) > 32 || len(p.Page) > 128 || !allowedAll(p.Permissions, grants) || !allowedAll(p.Events, Events) {
+	if p.API != sdk.Protocol || p.ID == "local" || !idPattern.MatchString(p.ID) || !versionPattern.MatchString(p.Version) || len(p.File) > 256 || !safeFile.MatchString(p.File) || !digestRE.MatchString(p.SHA256) || !validText(p.Name, 128) || len(p.Description) > 1024 || len(p.Tags) > 4 || !allowedAll(p.Tags, officialTagIDs) || len(p.I18n) > 16 || len(p.Fields) > 32 || len(p.Actions) > 32 || len(p.Page) > 128 || !allowedAll(p.Permissions, grants) || !allowedAll(p.Events, Events) {
 		return false
 	}
 	transports := 0
@@ -115,6 +115,30 @@ func (p Package) valid() bool {
 	for _, ext := range p.Preview {
 		if !Segment(ext) {
 			return false
+		}
+	}
+	for lang, pack := range p.I18n {
+		if !localeKeyPattern.MatchString(lang) {
+			return false
+		}
+		if pack.Name != "" && !validText(pack.Name, 128) {
+			return false
+		}
+		if len(pack.Description) > 1024 || strings.ContainsAny(pack.Description, "\x00\r\n") {
+			return false
+		}
+		if pack.Page != "" && !validText(pack.Page, 128) {
+			return false
+		}
+		for fk, fl := range pack.Fields {
+			if !fields[fk] || (fl.Label != "" && !validText(fl.Label, 128)) || len(fl.Hint) > 512 || strings.ContainsAny(fl.Hint, "\x00\r\n") {
+				return false
+			}
+		}
+		for ak, al := range pack.Actions {
+			if !actions[ak] || (al != "" && !validText(al, 128)) {
+				return false
+			}
 		}
 	}
 	return true

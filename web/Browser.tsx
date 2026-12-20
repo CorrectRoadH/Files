@@ -226,8 +226,7 @@ export function Browser(props: {
   const [dragOver, setDragOver] = createSignal('');
   const selected = (entry: Entry) => props.selected.some((s) => s.name === entry.name);
   const download = (entry: Entry) =>
-    !entry.directory &&
-    (props.local ? entry.rights?.includes('download') : entry.size <= 32 * 1024 * 1024);
+    !entry.directory && (props.local ? entry.rights?.includes('download') : true);
   createEffect(() => {
     if (props.prefs.view !== 'columns' || !props.local || !props.path.length) {
       setColumns([]);
@@ -410,8 +409,25 @@ export function Browser(props: {
                 <ArrowLeft />
               </button>
               <div class="dir-summary">
-                <strong>{props.path.at(-1) || props.rootLabel}</strong>
-                <span>{props.rows.length} 项</span>
+                <nav class="breadcrumbs top-breadcrumbs" aria-label="当前路径">
+                  <For each={[props.rootLabel, ...props.path]}>
+                    {(part, i) => (
+                      <>
+                        <Show when={i()}>
+                          <span class="crumb-sep">/</span>
+                        </Show>
+                        <button
+                          title={part}
+                          disabled={props.busy}
+                          onClick={() => props.go(props.path.slice(0, i()))}
+                        >
+                          {part}
+                        </button>
+                      </>
+                    )}
+                  </For>
+                </nav>
+                <span class="dir-count">{props.rows.length} 项</span>
               </div>
               <Show when={props.local && props.path.length}>
                 <button
@@ -576,29 +592,15 @@ export function Browser(props: {
           </div>
         </div>
       </div>
-      <footer class="path-footer">
-        <nav class="breadcrumbs" aria-label="当前位置">
-          <For each={[props.rootLabel, ...props.path]}>
-            {(part, i) => (
-              <>
-                <Show when={i()}>
-                  <span class="crumb-sep">/</span>
-                </Show>
-                <button title={part} onClick={() => props.go(props.path.slice(0, i()))}>
-                  {part}
-                </button>
-              </>
-            )}
-          </For>
-        </nav>
-        <Show when={props.prefs.view === 'grid'}>
+      <Show when={props.prefs.view === 'grid'}>
+        <footer class="path-footer">
           <div class="footer-sorts">
             <Sort type="name" label="名称" />
             <Sort type="size" label="大小" />
             <Sort type="modified" label="日期" />
           </div>
-        </Show>
-      </footer>
+        </footer>
+      </Show>
     </div>
   );
 }

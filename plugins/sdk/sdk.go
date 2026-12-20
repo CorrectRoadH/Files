@@ -26,19 +26,32 @@ type Action struct {
 	Background bool     `json:"background,omitempty"`
 	Threshold  int64    `json:"threshold,omitempty"`
 }
+type FieldLocale struct {
+	Label string `json:"label,omitempty"`
+	Hint  string `json:"hint,omitempty"`
+}
+type LocalePack struct {
+	Name        string                 `json:"name,omitempty"`
+	Description string                 `json:"description,omitempty"`
+	Page        string                 `json:"page,omitempty"`
+	Fields      map[string]FieldLocale `json:"fields,omitempty"`
+	Actions     map[string]string      `json:"actions,omitempty"`
+}
 type Manifest struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Version     string   `json:"version"`
-	Description string   `json:"description"`
-	Permissions []string `json:"permissions"`
-	Provider    bool     `json:"provider,omitempty"`
-	LabelKey    string   `json:"labelKey,omitempty"`
-	Fields      []Field  `json:"fields,omitempty"`
-	Actions     []Action `json:"actions,omitempty"`
-	Events      []string `json:"events,omitempty"`
-	Preview     []string `json:"preview,omitempty"`
-	Page        string   `json:"page,omitempty"`
+	ID          string                `json:"id"`
+	Name        string                `json:"name"`
+	Version     string                `json:"version"`
+	Description string                `json:"description"`
+	Tags        []string              `json:"tags,omitempty"`
+	I18n        map[string]LocalePack `json:"i18n,omitempty"`
+	Permissions []string              `json:"permissions"`
+	Provider    bool                  `json:"provider,omitempty"`
+	LabelKey    string                `json:"labelKey,omitempty"`
+	Fields      []Field               `json:"fields,omitempty"`
+	Actions     []Action              `json:"actions,omitempty"`
+	Events      []string              `json:"events,omitempty"`
+	Preview     []string              `json:"preview,omitempty"`
+	Page        string                `json:"page,omitempty"`
 }
 type Entry struct {
 	Name      string   `json:"name"`

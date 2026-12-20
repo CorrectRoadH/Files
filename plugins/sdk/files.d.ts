@@ -13,6 +13,23 @@ declare namespace Files {
     rights?: Right[];
   };
   type Item = Entry & { path: Path };
+  type OfficialTag =
+    | 'storage'
+    | 'security'
+    | 'productivity'
+    | 'analysis'
+    | 'media'
+    | 'developer'
+    | 'backup'
+    | 'automation';
+  type FieldLocale = { label?: string; hint?: string };
+  type LocalePack = {
+    name?: string;
+    description?: string;
+    page?: string;
+    fields?: Record<string, FieldLocale>;
+    actions?: Record<string, string>;
+  };
   type Choice = { label: string; value: string };
   type TagTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger';
   type ToastTone = 'info' | 'success' | 'warning' | 'danger';

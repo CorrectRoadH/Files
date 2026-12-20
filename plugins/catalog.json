@@ -55,7 +55,39 @@
           "required": false,
           "default": "WORKGROUP"
         }
-      ]
+      ],
+      "tags": [
+        "storage",
+        "automation"
+      ],
+      "i18n": {
+        "en": {
+          "name": "SMB Shares",
+          "description": "Connect NAS, Windows, or Samba servers. Leave Share empty to browse all server shares. Supports background copy and full read/write via rclone.",
+          "fields": {
+            "host": {
+              "label": "Server Host",
+              "hint": "NAS hostname or IP address"
+            },
+            "port": {
+              "label": "Port"
+            },
+            "share": {
+              "label": "Share Name (Optional)",
+              "hint": "Leave blank to list all shares on the server"
+            },
+            "user": {
+              "label": "Username"
+            },
+            "domain": {
+              "label": "Domain"
+            },
+            "password": {
+              "label": "Password"
+            }
+          }
+        }
+      }
     },
     {
       "api": 1,
@@ -90,7 +122,28 @@
           "type": "password",
           "required": true
         }
-      ]
+      ],
+      "tags": [
+        "storage",
+        "automation"
+      ],
+      "i18n": {
+        "en": {
+          "name": "WebDAV",
+          "description": "Mount WebDAV directories in the sidebar with streaming preview, background copy, and full read/write via rclone.",
+          "fields": {
+            "url": {
+              "label": "WebDAV URL"
+            },
+            "user": {
+              "label": "Username"
+            },
+            "password": {
+              "label": "Password"
+            }
+          }
+        }
+      }
     },
     {
       "api": 1,
@@ -137,7 +190,35 @@
           "type": "password",
           "required": true
         }
-      ]
+      ],
+      "tags": [
+        "storage",
+        "backup",
+        "automation"
+      ],
+      "i18n": {
+        "en": {
+          "name": "S3 Object Storage",
+          "description": "Browse S3-compatible buckets with streaming download, background sync/copy, and object management via rclone.",
+          "fields": {
+            "endpoint": {
+              "label": "Endpoint URL"
+            },
+            "bucket": {
+              "label": "Bucket"
+            },
+            "region": {
+              "label": "Region"
+            },
+            "accessKey": {
+              "label": "Access Key"
+            },
+            "password": {
+              "label": "Secret Key"
+            }
+          }
+        }
+      }
     },
     {
       "api": 1,
@@ -164,7 +245,20 @@
           ],
           "multiple": true
         }
-      ]
+      ],
+      "tags": [
+        "security",
+        "automation"
+      ],
+      "i18n": {
+        "en": {
+          "name": "SHA-256 Checksum",
+          "description": "Stream-hash one or more files. Large files run automatically in Background Jobs.",
+          "actions": {
+            "hash": "Compute SHA-256"
+          }
+        }
+      }
     },
     {
       "api": 1,
@@ -189,7 +283,20 @@
           ],
           "multiple": true
         }
-      ]
+      ],
+      "tags": [
+        "analysis",
+        "automation"
+      ],
+      "i18n": {
+        "en": {
+          "name": "Selection Size",
+          "description": "Recursively calculate total byte size of selected files and folders.",
+          "actions": {
+            "size": "Calculate Total Size"
+          }
+        }
+      }
     },
     {
       "api": 1,
@@ -243,7 +350,22 @@
           ],
           "multiple": false
         }
-      ]
+      ],
+      "tags": [
+        "productivity"
+      ],
+      "i18n": {
+        "en": {
+          "name": "Path & Name Clipboard",
+          "description": "Copy file names or logical paths to clipboard with searchable history.",
+          "actions": {
+            "name": "Copy Name",
+            "path": "Copy Path",
+            "folder": "Copy Folder Path",
+            "history": "Clipboard History"
+          }
+        }
+      }
     },
     {
       "api": 1,
@@ -306,7 +428,28 @@
         "restored",
         "jobCompleted",
         "jobFailed"
-      ]
+      ],
+      "tags": [
+        "productivity",
+        "analysis"
+      ],
+      "i18n": {
+        "en": {
+          "name": "File Activity",
+          "description": "Track recent file changes and background jobs with configurable retention.",
+          "page": "Activity",
+          "fields": {
+            "limit": {
+              "label": "Recent Items Limit"
+            }
+          },
+          "actions": {
+            "version": "Version Details",
+            "recent": "Recent Activity",
+            "clear": "Clear Activity"
+          }
+        }
+      }
     },
     {
       "api": 1,
@@ -322,7 +465,16 @@
       ],
       "preview": [
         "epub"
-      ]
+      ],
+      "tags": [
+        "media"
+      ],
+      "i18n": {
+        "en": {
+          "name": "EPUB Reader",
+          "description": "Read EPUB chapters in order with per-book reading progress."
+        }
+      }
     },
     {
       "api": 1,
@@ -367,7 +519,28 @@
             "hc"
           ]
         }
-      ]
+      ],
+      "tags": [
+        "security",
+        "storage"
+      ],
+      "i18n": {
+        "en": {
+          "name": "VeraCrypt Vault",
+          "description": "Create, mount, and read/write standard VeraCrypt (.hc) containers in userspace—no root or FUSE required.",
+          "fields": {
+            "path": {
+              "label": "Vault Path (.hc)"
+            },
+            "password": {
+              "label": "Vault Password"
+            }
+          },
+          "actions": {
+            "inspect": "Inspect Vault Header"
+          }
+        }
+      }
     },
     {
       "api": 1,
@@ -390,7 +563,20 @@
           ],
           "multiple": true
         }
-      ]
+      ],
+      "tags": [
+        "analysis",
+        "automation"
+      ],
+      "i18n": {
+        "en": {
+          "name": "Duplicate Finder",
+          "description": "Quick-filter selected files by size, then group exact duplicates by SHA-256.",
+          "actions": {
+            "scan": "Scan Duplicates"
+          }
+        }
+      }
     },
     {
       "api": 1,
@@ -454,7 +640,27 @@
             "rar"
           ]
         }
-      ]
+      ],
+      "tags": [
+        "analysis",
+        "automation"
+      ],
+      "i18n": {
+        "en": {
+          "name": "Disk Usage Analyzer",
+          "description": "Visualize space ranking, file type distribution, and archive contents.",
+          "fields": {
+            "top": {
+              "label": "Top Items"
+            }
+          },
+          "actions": {
+            "rank": "Space Ranking",
+            "dir-types": "File Type Breakdown",
+            "archive-report": "Archive Report"
+          }
+        }
+      }
     },
     {
       "api": 1,
@@ -507,7 +713,22 @@
           ],
           "multiple": true
         }
-      ]
+      ],
+      "tags": [
+        "developer",
+        "productivity"
+      ],
+      "i18n": {
+        "en": {
+          "name": "Text & Diff Tools",
+          "description": "Word/line counts, JSON formatter, CSV/TSV preview, Markdown outline, and two-file diff.",
+          "actions": {
+            "stats": "Text Stats",
+            "structure": "Format / Outline",
+            "diff": "Compare Two Files"
+          }
+        }
+      }
     },
     {
       "api": 1,
@@ -568,7 +789,27 @@
         "moved",
         "trashed",
         "restored"
-      ]
+      ],
+      "tags": [
+        "productivity"
+      ],
+      "i18n": {
+        "en": {
+          "name": "File Notes & Tags",
+          "description": "Attach notes and #tags to any file or folder without modifying it, synced on move/delete.",
+          "page": "Notes",
+          "fields": {
+            "limit": {
+              "label": "List Limit"
+            }
+          },
+          "actions": {
+            "edit": "Edit Note",
+            "view": "View Note",
+            "filter": "Filter by Tag"
+          }
+        }
+      }
     }
   ]
 }

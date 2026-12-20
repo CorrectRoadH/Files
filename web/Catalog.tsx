@@ -70,6 +70,7 @@ export default function Catalog(props: {
   const [tab, setTab] = createSignal<Tab>('插件市场');
   const [sources, setSources] = createSignal<Source[]>([]);
   const [filter, setFilter] = createSignal('');
+  const [activeTag, setActiveTag] = createSignal('');
   const [newSource, setNewSource] = createSignal('');
   const [checking, setChecking] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
@@ -86,11 +87,17 @@ export default function Catalog(props: {
   const ctrl = new AbortController();
   const apps = () => props.session.apps;
   const all = createMemo(() => sources().flatMap((s) => s.packages || []));
-  const match = (item: Package) =>
-    [item.name, item.description, item.id]
+  const officialTags = () => props.session.pluginTags || [];
+  const tagLabel = (id: string) => officialTags().find((t) => t.id === id)?.label || id;
+  const match = (item: Package) => {
+    if (activeTag() && !(item.tags || []).includes(activeTag())) return false;
+    const q = filter().trim().toLowerCase();
+    if (!q) return true;
+    return [item.name, item.description, item.id, ...(item.tags || []).map(tagLabel)]
       .join(' ')
       .toLowerCase()
-      .includes(filter().trim().toLowerCase());
+      .includes(q);
+  };
   const installed = (id: string) => apps().find((a) => a.id === id);
   const isConfigurable = (id: string) =>
     !!props.session.providers.find((p) => p.id === id)?.configurable;
@@ -227,6 +234,7 @@ export default function Catalog(props: {
                 onClick={() => {
                   setTab(name);
                   setFilter('');
+                  setActiveTag('');
                   setNotice('');
                   setError('');
                 }}
@@ -287,6 +295,28 @@ export default function Catalog(props: {
             {updates() ? ' · ' + updates() + ' 个可更新' : ''}
           </small>
         </div>
+        <Show when={officialTags().length > 0}>
+          <div class="tag-bar" role="group" aria-label="按标签筛选插件">
+            <button
+              type="button"
+              classList={{ active: activeTag() === '' }}
+              onClick={() => setActiveTag('')}
+            >
+              全部
+            </button>
+            <For each={officialTags()}>
+              {(tag) => (
+                <button
+                  type="button"
+                  classList={{ active: activeTag() === tag.id }}
+                  onClick={() => setActiveTag(activeTag() === tag.id ? '' : tag.id)}
+                >
+                  {tag.label}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
       </Show>
       <Show when={tab() === '插件市场'}>
         <div class="market-grid">
@@ -309,17 +339,32 @@ export default function Catalog(props: {
                   </div>
                   <p>{p.description}</p>
                   <div class="card-actions">
-                    <small>
-                      {p.id === 'veracrypt'
-                        ? '文件加密'
-                        : p.provider
-                          ? '远程存储'
-                          : p.preview?.length
-                            ? '预览'
-                            : p.page
-                              ? '页面'
-                              : '文件工具'}
-                    </small>
+                    <div class="plugin-tags">
+                      <For
+                        each={p.tags || []}
+                        fallback={
+                          <span class="plugin-tag">
+                            {p.provider
+                              ? '远程存储'
+                              : p.preview?.length
+                                ? '预览'
+                                : p.page
+                                  ? '页面'
+                                  : '文件工具'}
+                          </span>
+                        }
+                      >
+                        {(t) => (
+                          <button
+                            type="button"
+                            class="plugin-tag"
+                            onClick={() => setActiveTag(activeTag() === t ? '' : t)}
+                          >
+                            {tagLabel(t)}
+                          </button>
+                        )}
+                      </For>
+                    </div>
                     <Show
                       when={own()?.source === p.source && !p.update && !own()?.damaged}
                       fallback={

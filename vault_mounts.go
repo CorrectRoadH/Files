@@ -417,7 +417,7 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 		}
 		sdkEntries := vaultEntriesToSDK(rawEntries, !mv.vol.ReadOnly())
 		// Run plugin list hook when available so plugin sorting/filtering applies consistently.
-		req := sdk.Request{Hook: "list", User: a.Username, Locale: "zh-CN", Directory: in.Path}
+		req := sdk.Request{Hook: "list", User: a.Username, Locale: plugins.RequestLocale(r), Directory: in.Path}
 		called := false
 		bridge := func(ctx context.Context, method string, args []json.RawMessage) (any, error) {
 			if method == "storage.list" && !called && len(args) == 0 {

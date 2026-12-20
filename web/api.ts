@@ -44,6 +44,7 @@ export type Manifest = {
   name: string;
   version: string;
   description: string;
+  tags?: string[];
   permissions: string[];
   provider?: boolean;
   fields?: Field[];
@@ -79,11 +80,14 @@ export type Provider = {
   revision?: string;
   locations?: Connection[];
 };
+export type PluginTag = { id: string; label: string };
 export type Session = {
   user: string;
   admin: boolean;
   providers: Provider[];
   apps: App[];
+  pluginTags?: PluginTag[];
+  locale?: string;
   canRemember: boolean;
   rights: Right[];
   restricted: boolean;

@@ -210,7 +210,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 				httpx.Deny(w)
 				return
 			}
-			s.session(ctx, w, p)
+			s.session(ctx, w, r, p)
 		}
 		return
 	}
@@ -221,7 +221,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	defer a.local.root.Close()
 	switch r.URL.Path {
 	case "/api/session":
-		s.session(ctx, w, a.Principal)
+		s.session(ctx, w, r, a.Principal)
 		return
 	case "/api/logout":
 		c, e := r.Cookie("files_session")
@@ -311,8 +311,9 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *server) session(ctx context.Context, w http.ResponseWriter, p identity.Principal) {
+func (s *server) session(ctx context.Context, w http.ResponseWriter, r *http.Request, p identity.Principal) {
 	a := account{Principal: p}
+	locale := plugins.RequestLocale(r)
 	cap := s.local.Info()
 	cap.Writable = a.allow(nil, "write")
 	caps := []plugins.Capability{cap}
@@ -324,7 +325,9 @@ func (s *server) session(ctx context.Context, w http.ResponseWriter, p identity.
 			httpx.Fail(w, 500, "无法加载插件")
 			return
 		}
-		for _, app := range apps {
+		for i := range apps {
+			apps[i].Manifest = plugins.LocalizeManifest(apps[i].Manifest, locale)
+			app := apps[i]
 			if !app.Enabled {
 				continue
 			}
@@ -335,14 +338,15 @@ func (s *server) session(ctx context.Context, w http.ResponseWriter, p identity.
 			}
 			isVault := plugins.TransportKind(app.Manifest) == "vault"
 			if isVault {
-				for i := range locations {
-					locations[i].Mounted = s.vaults.IsMounted(p.Username, locations[i].ID)
+				for j := range locations {
+					locations[j].Mounted = s.vaults.IsMounted(p.Username, locations[j].ID)
 				}
 			}
-			caps = append(caps, plugins.Capability{ID: app.ID, Label: app.Name, Manifest: &app.Manifest, Enabled: true, Configurable: !isVault && (len(app.Fields) > 0 || app.Provider), Locations: locations, Importable: app.Provider, Writable: app.Provider && a.allow(nil, "write") && !a.Conservative(), Revision: app.Revision})
+			m := app.Manifest
+			caps = append(caps, plugins.Capability{ID: app.ID, Label: m.Name, Manifest: &m, Enabled: true, Configurable: !isVault && (len(m.Fields) > 0 || m.Provider), Locations: locations, Importable: m.Provider, Writable: m.Provider && a.allow(nil, "write") && !a.Conservative(), Revision: app.Revision})
 		}
 	}
-	httpx.Send(w, 200, map[string]any{"user": p.Username, "admin": a.adminBrowser(), "providers": caps, "apps": apps, "canRemember": a.adminBrowser() && plugins.CanRemember(), "rights": a.rights(nil), "restricted": a.Conservative()})
+	httpx.Send(w, 200, map[string]any{"user": p.Username, "admin": a.adminBrowser(), "providers": caps, "apps": apps, "pluginTags": plugins.LocalizedTags(locale), "locale": locale, "canRemember": a.adminBrowser() && plugins.CanRemember(), "rights": a.rights(nil), "restricted": a.Conservative()})
 }
 
 func pluginFailure(w http.ResponseWriter, e error) {

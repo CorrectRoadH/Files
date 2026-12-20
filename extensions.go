@@ -47,6 +47,10 @@ func (s *server) pluginAPI(w http.ResponseWriter, r *http.Request, a account) {
 			pluginFailure(w, e)
 			return
 		}
+		locale := plugins.RequestLocale(r)
+		for i := range cat.Packages {
+			cat.Packages[i].Manifest = plugins.LocalizeManifest(cat.Packages[i].Manifest, locale)
+		}
 		send(w, 200, cat)
 		return
 	case "add-source", "remove-source":
@@ -69,7 +73,7 @@ func (s *server) pluginAPI(w http.ResponseWriter, r *http.Request, a account) {
 			s.vaults.UnmountUser(user)
 		}
 	}
-	s.session(ctx, w, a.Principal)
+	s.session(ctx, w, r, a.Principal)
 }
 
 func (s *server) remoteAPI(w http.ResponseWriter, r *http.Request, a account, id string, in plugins.Input) {
@@ -120,7 +124,7 @@ func (s *server) remoteAPI(w http.ResponseWriter, r *http.Request, a account, id
 		pluginFailure(w, e)
 		return
 	}
-	req := sdk.Request{User: a.Username, Locale: "zh-CN", Profile: in.Profile, Directory: in.Path}
+	req := sdk.Request{User: a.Username, Locale: plugins.RequestLocale(r), Profile: in.Profile, Directory: in.Path}
 	if (action == "save" || action == "connect") && prog.Has("settings") {
 		req.Hook = "settings"
 		if _, e = prog.Call(ctx, req, data.Call); e != nil {
@@ -219,6 +223,7 @@ type invocation struct {
 	Versions  []string   `json:"versions"`
 	Input     string     `json:"input"`
 	Browse    []string   `json:"browse"`
+	Locale    string     `json:"locale,omitempty"`
 }
 
 func (a account) selection(in invocation) ([]sdk.Item, error) {
@@ -281,6 +286,7 @@ func (s *server) invoke(w http.ResponseWriter, r *http.Request, a account) {
 		badInput(w)
 		return
 	}
+	in.Locale = plugins.RequestLocale(r)
 	out, e := s.execute(r.Context(), a, in, nil)
 	if e != nil {
 		pluginFailure(w, e)
@@ -302,7 +308,11 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 		return out, e
 	}
 	data := s.apps.Data(a.Username, p.ID, in.Revision)
-	req := sdk.Request{User: a.Username, Locale: "zh-CN", Items: items, Directory: in.Directory, Action: in.Action, Input: in.Input, Browse: in.Browse}
+	locale := in.Locale
+	if locale == "" {
+		locale = "zh-CN"
+	}
+	req := sdk.Request{User: a.Username, Locale: locale, Items: items, Directory: in.Directory, Action: in.Action, Input: in.Input, Browse: in.Browse}
 	if !p.Provider {
 		locs, e := data.Locations(ctx)
 		if e != nil {
