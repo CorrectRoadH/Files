@@ -443,9 +443,16 @@ export default function Workspace(props: {
         );
         if (signal.aborted) return;
         setEntries(rows);
-        if (provider.id === 'veracrypt' && !loc.mounted) {
+        if (provider.mountable && !loc.mounted) {
           const nextSession = await json<Session>('session', {}, signal);
-          if (!signal.aborted) props.update(nextSession);
+          if (!signal.aborted) {
+            props.update(nextSession);
+            const freshProv = nextSession.providers.find((x) => x.id === provider.id);
+            const freshLoc = freshProv?.locations?.find((x) => x.id === loc.id);
+            if (freshProv && freshLoc) {
+              setRemote({ provider: freshProv, location: freshLoc, secrets: {} });
+            }
+          }
         }
       } catch (e) {
         if (!signal.aborted) {
@@ -1883,6 +1890,7 @@ export default function Workspace(props: {
         plugin={plugin()}
         remote={remote()}
         favorites={prefs().favorites}
+        locationIcons={prefs().locationIcons}
         activeJobs={activeJobs().length}
         sidebarOpen={sidebar()}
         theme={prefs().theme || 'system'}
@@ -1892,6 +1900,12 @@ export default function Workspace(props: {
         onConnect={(provider, loc) => void connect(provider, loc)}
         onUnmountVault={(provider, loc) => void unmountVault(provider, loc)}
         onForgetVault={(provider, loc) => void forgetVault(provider, loc)}
+        onSetLocationIcon={(key, icon) => {
+          const next = { ...(prefs().locationIcons || {}) };
+          if (icon) next[key] = icon;
+          else delete next[key];
+          save({ locationIcons: next });
+        }}
         onSelectLocal={selectLocal}
         onStar={star}
         onDrop={(e, dir) => void drop(e, dir)}

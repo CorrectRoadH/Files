@@ -27,6 +27,7 @@ export type Preferences = {
   hidden: boolean;
   hideVersions: boolean;
   theme?: ThemeMode;
+  locationIcons?: Record<string, string>;
 };
 export const defaults: Preferences = {
   view: 'list',

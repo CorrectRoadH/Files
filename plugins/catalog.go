@@ -127,8 +127,20 @@ func allowedAll(names, allowed []string) bool {
 	}
 	return true
 }
+var allowedIcons = []string{
+	"activity", "archive", "book-open", "box", "boxes", "cloud", "copy",
+	"database", "disc", "edit", "file-check", "file-text", "film", "folder",
+	"folder-lock", "folder-open", "globe", "hard-drive", "image", "key",
+	"layers", "lock", "network", "palette", "puzzle", "search", "server",
+	"shield", "shield-check", "sparkles", "tag", "terminal", "usb", "wrench",
+}
+
+func validIcon(name string) bool {
+	return name == "" || slices.Contains(allowedIcons, name)
+}
+
 func (p Package) valid() bool {
-	if p.API != sdk.Protocol || p.ID == "local" || !idPattern.MatchString(p.ID) || !versionPattern.MatchString(p.Version) || len(p.File) > 256 || !safeFile.MatchString(p.File) || !digestRE.MatchString(p.SHA256) || !validText(p.Name, 128) || len(p.Description) > 1024 || len(p.Tags) > 4 || !allowedAll(p.Tags, officialTagIDs) || len(p.I18n) > 16 || len(p.Fields) > 32 || len(p.Actions) > 32 || len(p.Page) > 128 || !allowedAll(p.Permissions, grants) || !allowedAll(p.Events, Events) {
+	if p.API != sdk.Protocol || p.ID == "local" || !idPattern.MatchString(p.ID) || !versionPattern.MatchString(p.Version) || len(p.File) > 256 || !safeFile.MatchString(p.File) || !digestRE.MatchString(p.SHA256) || !validText(p.Name, 128) || len(p.Description) > 1024 || !validIcon(p.Icon) || !validIcon(p.MountIcon) || !validIcon(p.MountedIcon) || len(p.Tags) > 4 || !allowedAll(p.Tags, officialTagIDs) || len(p.I18n) > 16 || len(p.Fields) > 32 || len(p.Actions) > 32 || len(p.Page) > 128 || !allowedAll(p.Permissions, grants) || !allowedAll(p.Events, Events) {
 		return false
 	}
 	transports := 0

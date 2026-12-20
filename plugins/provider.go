@@ -34,6 +34,7 @@ type Capability struct {
 	Enabled      bool          `json:"enabled"`
 	Importable   bool          `json:"importable"`
 	Writable     bool          `json:"writable"`
+	Mountable    bool          `json:"mountable,omitempty"`
 	SavedSecret  bool          `json:"savedSecret"`
 	Manifest     *sdk.Manifest `json:"manifest,omitempty"`
 	Revision     string        `json:"revision,omitempty"`

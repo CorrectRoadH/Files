@@ -51,6 +51,9 @@ type Manifest struct {
 	Name        string                `json:"name"`
 	Version     string                `json:"version"`
 	Description string                `json:"description"`
+	Icon        string                `json:"icon,omitempty"`
+	MountIcon   string                `json:"mountIcon,omitempty"`
+	MountedIcon string                `json:"mountedIcon,omitempty"`
 	Tags        []string              `json:"tags,omitempty"`
 	I18n        map[string]LocalePack `json:"i18n,omitempty"`
 	Permissions []string              `json:"permissions"`

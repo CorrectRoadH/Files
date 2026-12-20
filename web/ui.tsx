@@ -1,4 +1,5 @@
 import { createSignal, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { Dynamic } from 'solid-js/web';
 import {
   BookOpen,
   Boxes,
@@ -11,6 +12,7 @@ import {
   X,
 } from 'lucide-solid';
 import type { Manifest } from './api';
+import { resolveIconComponent } from './icons';
 
 export function Modal(props: {
   title: string;
@@ -57,9 +59,11 @@ export function Modal(props: {
 
 export function AppIcon(props: { app: Manifest }) {
   const p = () => props.app.permissions || [];
-  const pick = () =>
+  const fallback = () =>
     props.app.provider
-      ? Cloud
+      ? p().includes('storage.vault')
+        ? Shield
+        : Cloud
       : props.app.preview?.length
         ? BookOpen
         : props.app.page
@@ -73,10 +77,9 @@ export function AppIcon(props: { app: Manifest }) {
                 : p().includes('collections')
                   ? Database
                   : Puzzle;
-  const Icon = pick();
   return (
     <div class="app-icon" data-hue={props.app.id.charCodeAt(0) % 5}>
-      <Icon />
+      <Dynamic component={resolveIconComponent(props.app.icon, fallback())} />
     </div>
   );
 }

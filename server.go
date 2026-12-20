@@ -347,7 +347,7 @@ func (s *server) session(ctx context.Context, w http.ResponseWriter, r *http.Req
 				}
 			}
 			m := app.Manifest
-			caps = append(caps, plugins.Capability{ID: app.ID, Label: m.Name, Manifest: &m, Enabled: true, Configurable: !isVault && (len(m.Fields) > 0 || m.Provider), Locations: locations, Importable: m.Provider, Writable: m.Provider && a.allow(nil, "write") && !a.Conservative(), Revision: app.Revision})
+			caps = append(caps, plugins.Capability{ID: app.ID, Label: m.Name, Manifest: &m, Enabled: true, Configurable: !isVault && (len(m.Fields) > 0 || m.Provider), Locations: locations, Importable: m.Provider, Writable: m.Provider && a.allow(nil, "write") && !a.Conservative(), Mountable: isVault, Revision: app.Revision})
 		}
 	}
 	httpx.Send(w, 200, map[string]any{"user": p.Username, "admin": a.adminBrowser(), "providers": caps, "apps": apps, "pluginTags": plugins.LocalizedTags(locale), "locale": locale, "canRemember": a.adminBrowser() && plugins.CanRemember(), "rights": a.rights(nil), "restricted": a.Conservative()})

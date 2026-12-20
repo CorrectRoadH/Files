@@ -1,6 +1,6 @@
-import { createEffect, For, on, Show, type JSX } from 'solid-js';
+import { createEffect, createSignal, For, on, onCleanup, Show, type JSX } from 'solid-js';
+import { Portal } from 'solid-js/web';
 import {
-  Cloud,
   HardDrive,
   Keyboard,
   Link2,
@@ -8,13 +8,14 @@ import {
   Lock,
   LogOut,
   Moon,
+  MoreHorizontal,
+  Palette,
   Plug,
   Plus,
-  Puzzle,
+  RotateCcw,
   Search,
   Settings2,
   Shield,
-  ShieldCheck,
   Star,
   Sun,
   SunMoon,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-solid';
 import type { Connection, Provider, Session } from './api';
 import { formatAriaKey, formatKey, getEffectiveAppBinding, Kbd } from './hotkeys';
+import { MOUNT_ICON_CHOICES, PluginIcon } from './icons';
 import type { Remote } from './PluginSettings';
 import type { ThemeMode } from './theme';
 
@@ -38,12 +40,40 @@ export type Page =
   | 'shares'
   | 'jobs';
 
+type LocMenu = {
+  provider: Provider;
+  location: Connection;
+  x: number;
+  y: number;
+  pickingIcon: boolean;
+};
+
+export function locationIconKey(providerId: string, locationId: string): string {
+  return providerId + ':' + locationId;
+}
+
+function resolveLocationIcon(
+  provider: Provider,
+  location: Connection,
+  customIcons?: Record<string, string>,
+): string {
+  const custom = customIcons?.[locationIconKey(provider.id, location.id)];
+  if (custom) return custom;
+  const m = provider.manifest;
+  if (location.mounted && m?.mountedIcon) return m.mountedIcon;
+  if (m?.mountIcon) return m.mountIcon;
+  if (m?.icon) return m.icon;
+  if (provider.mountable) return location.mounted ? 'shield-check' : 'shield';
+  return 'cloud';
+}
+
 export default function Sidebar(props: {
   session: Session;
   view: Page;
   plugin: string;
   remote?: Remote;
   favorites: string[][];
+  locationIcons?: Record<string, string>;
   activeJobs: number;
   sidebarOpen: boolean;
   theme: ThemeMode;
@@ -53,6 +83,7 @@ export default function Sidebar(props: {
   onConnect: (provider: Provider, location: Connection) => void;
   onUnmountVault: (provider: Provider, location: Connection) => void;
   onForgetVault: (provider: Provider, location: Connection) => void;
+  onSetLocationIcon: (key: string, icon: string | undefined) => void;
   onSelectLocal: (dir: string[]) => void;
   onStar: (dir: string[]) => void;
   onDrop: (e: DragEvent, dir: string[]) => void;
@@ -62,7 +93,41 @@ export default function Sidebar(props: {
   onLogout: () => void;
 }) {
   let navList!: HTMLDivElement;
+  const [locMenu, setLocMenu] = createSignal<LocMenu | null>(null);
   const enabled = () => props.session.providers.filter((p) => p.manifest && p.enabled);
+
+  function closeLocMenu() {
+    setLocMenu(null);
+  }
+
+  function openLocMenu(provider: Provider, location: Connection, x: number, y: number) {
+    const maxW = 248;
+    const maxH = 340;
+    const clampedX = Math.max(8, Math.min(x, window.innerWidth - maxW - 8));
+    const clampedY = Math.max(8, Math.min(y, window.innerHeight - maxH - 8));
+    setLocMenu({ provider, location, x: clampedX, y: clampedY, pickingIcon: false });
+  }
+
+  createEffect(() => {
+    if (!locMenu()) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.side-loc-popover')) return;
+      closeLocMenu();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        closeLocMenu();
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    onCleanup(() => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    });
+  });
 
   // After connecting from a settings page the location may be far above
   // the scrolled menu. Recheck when the mobile drawer becomes visible too.
@@ -70,7 +135,7 @@ export default function Sidebar(props: {
     on(
       () => [props.view, props.plugin, props.remote, props.sidebarOpen] as const,
       () => {
-        const active = navList?.querySelector('button[aria-current]');
+        const active = navList?.querySelector('[aria-current]');
         active?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       },
     ),
@@ -136,86 +201,82 @@ export default function Sidebar(props: {
               <For
                 each={provider.locations}
                 fallback={
-                  <Show when={provider.id !== 'veracrypt'}>
+                  <Show when={!provider.mountable}>
                     <button onClick={() => props.onConfigure(provider.id)}>
-                      <Cloud />
+                      <PluginIcon name={provider.manifest?.mountIcon || provider.manifest?.icon} fallback="cloud" />
                       <span>{provider.label}</span>
                       <Plus />
                     </button>
                   </Show>
                 }
               >
-                {(location) => (
-                  <Show
-                    when={provider.id === 'veracrypt'}
-                    fallback={
-                      <button
-                        classList={{ active: props.remote?.location.id === location.id }}
-                        aria-current={
-                          props.remote?.location.id === location.id ? 'location' : undefined
-                        }
-                        title={provider.label + ' · ' + location.label}
-                        onClick={() => props.onConnect(provider, location)}
-                      >
-                        <Cloud />
-                        <span>{location.label}</span>
-                        <Show when={props.remote?.location.id === location.id}>
-                          <i />
-                        </Show>
-                      </button>
-                    }
-                  >
-                    <div class="side-loc-row">
-                      <button
-                        classList={{ active: props.remote?.location.id === location.id }}
-                        aria-current={
-                          props.remote?.location.id === location.id ? 'location' : undefined
-                        }
-                        title={
-                          provider.label +
-                          ' · ' +
-                          location.label +
-                          (location.mounted ? '（已挂载）' : '（已锁定，点击解锁挂载）')
-                        }
-                        onClick={() => props.onConnect(provider, location)}
-                      >
-                        <Show when={location.mounted} fallback={<Shield />}>
-                          <ShieldCheck />
-                        </Show>
-                        <span>{location.label}</span>
-                        <Show when={location.mounted}>
-                          <i />
-                        </Show>
-                      </button>
-                      <Show when={location.mounted}>
-                        <button
-                          type="button"
-                          class="side-loc-act side-loc-unmount"
-                          title="锁定并卸载加密卷 (Unmount)"
-                          aria-label={'锁定并卸载 ' + location.label}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            props.onUnmountVault(provider, location);
-                          }}
-                        >
-                          <Lock />
-                        </button>
-                      </Show>
+                {(location) => {
+                  const isActive = () =>
+                    props.view === 'remote' && props.remote?.location.id === location.id;
+                  const menuOpen = () => locMenu()?.location.id === location.id;
+                  const isMounted = () =>
+                    !!location.mounted || (provider.mountable && isActive());
+                  const iconName = () =>
+                    resolveLocationIcon(
+                      provider,
+                      isMounted() ? { ...location, mounted: true } : location,
+                      props.locationIcons,
+                    );
+                  const tip = () =>
+                    provider.label +
+                    ' · ' +
+                    location.label +
+                    (provider.mountable
+                      ? isMounted()
+                        ? '（已挂载，右键可卸载或更换图标）'
+                        : '（已锁定，点击解锁挂载，右键管理）'
+                      : '（右键可设置或更换图标）');
+                  return (
+                    <div
+                      class="side-loc-row"
+                      classList={{ active: isActive(), 'menu-open': menuOpen() }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        openLocMenu(provider, location, e.clientX, e.clientY);
+                      }}
+                    >
                       <button
                         type="button"
-                        class="side-loc-act fav-remove"
-                        title="从侧栏移除（不删除原加密卷文件）"
-                        aria-label={'从侧栏移除 ' + location.label}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          props.onForgetVault(provider, location);
-                        }}
+                        class="side-loc-main"
+                        aria-current={isActive() ? 'location' : undefined}
+                        title={tip()}
+                        onClick={() => props.onConnect(provider, location)}
                       >
-                        <X />
+                        <PluginIcon name={iconName()} fallback="cloud" />
+                        <span>{location.label}</span>
                       </button>
+                      <div class="side-loc-tail">
+                        <Show when={isActive() || isMounted()}>
+                          <i class="side-loc-dot" aria-hidden="true" />
+                        </Show>
+                        <button
+                          type="button"
+                          class="side-loc-more"
+                          title="位置操作与自定义图标"
+                          aria-label={location.label + ' 更多操作'}
+                          aria-haspopup="menu"
+                          aria-expanded={menuOpen()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (menuOpen()) {
+                              closeLocMenu();
+                              return;
+                            }
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            openLocMenu(provider, location, rect.right + 6, rect.top);
+                          }}
+                        >
+                          <MoreHorizontal />
+                        </button>
+                      </div>
                     </div>
-                  </Show>
-                )}
+                  );
+                }}
               </For>
             )}
           </For>
@@ -225,8 +286,10 @@ export default function Sidebar(props: {
             <small>收藏</small>
             <For each={props.favorites}>
               {(dir) => (
-                <div class="fav-row">
+                <div class="side-loc-row fav-row">
                   <button
+                    type="button"
+                    class="side-loc-main"
                     title={dir.join(' / ')}
                     onClick={() => props.onSelectLocal(dir)}
                     onDragOver={(e) => e.preventDefault()}
@@ -235,17 +298,20 @@ export default function Sidebar(props: {
                     <Star />
                     <span>{dir.at(-1)}</span>
                   </button>
-                  <button
-                    class="fav-remove"
-                    title="移除收藏"
-                    aria-label={'取消收藏 ' + dir.join(' / ')}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      props.onStar(dir);
-                    }}
-                  >
-                    <X />
-                  </button>
+                  <div class="side-loc-tail">
+                    <button
+                      type="button"
+                      class="side-loc-more"
+                      title="移除收藏"
+                      aria-label={'取消收藏 ' + dir.join(' / ')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onStar(dir);
+                      }}
+                    >
+                      <X />
+                    </button>
+                  </div>
                 </div>
               )}
             </For>
@@ -259,7 +325,14 @@ export default function Sidebar(props: {
             <Nav page="trash" label="回收站" icon={<Trash2 />} />
           </Show>
           <For each={props.session.apps.filter((a) => a.page && a.enabled)}>
-            {(app) => <Nav page="page" id={app.id} label={app.page!} icon={<Puzzle />} />}
+            {(app) => (
+              <Nav
+                page="page"
+                id={app.id}
+                label={app.page!}
+                icon={<PluginIcon name={app.icon} fallback="puzzle" />}
+              />
+            )}
           </For>
         </section>
         <section class="side-card">
@@ -313,7 +386,14 @@ export default function Sidebar(props: {
           aria-label="切换主题"
           onClick={props.onCycleTheme}
         >
-          <Show when={props.theme === 'dark'} fallback={props.theme === 'light' ? <Sun /> : <SunMoon />}>
+          <Show
+            when={props.theme === 'dark'}
+            fallback={
+              <Show when={props.theme === 'light'} fallback={<SunMoon />}>
+                <Sun />
+              </Show>
+            }
+          >
             <Moon />
           </Show>
         </button>
@@ -327,6 +407,135 @@ export default function Sidebar(props: {
           <LogOut />
         </button>
       </div>
+
+      <Show when={locMenu()}>
+        {(m) => {
+          const key = () => locationIconKey(m().provider.id, m().location.id);
+          const currentCustom = () => props.locationIcons?.[key()];
+          const isMounted = () =>
+            !!m().location.mounted ||
+            (m().provider.mountable &&
+              props.view === 'remote' &&
+              props.remote?.location.id === m().location.id);
+          return (
+            <Portal>
+              <div
+                class="menu side-loc-popover"
+                role="menu"
+                style={{ left: m().x + 'px', top: m().y + 'px' }}
+              >
+                <div class="side-loc-pop-head">
+                  <strong>{m().location.label}</strong>
+                  <small>{m().provider.label}</small>
+                </div>
+                <Show when={m().provider.mountable && isMounted()}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const { provider, location } = m();
+                      closeLocMenu();
+                      props.onUnmountVault(provider, location);
+                    }}
+                  >
+                    <Lock />
+                    <span class="menu-item-label">锁定并卸载 (Unmount)</span>
+                  </button>
+                </Show>
+                <Show when={m().provider.mountable && !isMounted()}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const { provider, location } = m();
+                      closeLocMenu();
+                      props.onConnect(provider, location);
+                    }}
+                  >
+                    <Shield />
+                    <span class="menu-item-label">解锁并挂载…</span>
+                  </button>
+                </Show>
+                <Show when={m().provider.configurable}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const { provider, location } = m();
+                      closeLocMenu();
+                      props.onConfigure(provider.id, location.id);
+                    }}
+                  >
+                    <Settings2 />
+                    <span class="menu-item-label">连接设置</span>
+                  </button>
+                </Show>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => setLocMenu((prev) => (prev ? { ...prev, pickingIcon: !prev.pickingIcon } : null))}
+                >
+                  <Palette />
+                  <span class="menu-item-label">自定义图标</span>
+                </button>
+                <Show when={m().pickingIcon}>
+                  <div class="side-icon-picker">
+                    <div class="side-icon-grid">
+                      <For each={MOUNT_ICON_CHOICES}>
+                        {(item) => (
+                          <button
+                            type="button"
+                            class="side-icon-choice"
+                            classList={{ active: currentCustom() === item.id }}
+                            title={item.label}
+                            aria-label={item.label}
+                            onClick={() => {
+                              props.onSetLocationIcon(key(), item.id);
+                              closeLocMenu();
+                            }}
+                          >
+                            <PluginIcon name={item.id} />
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                    <Show when={currentCustom()}>
+                      <button
+                        type="button"
+                        class="side-icon-reset"
+                        onClick={() => {
+                          props.onSetLocationIcon(key(), undefined);
+                          closeLocMenu();
+                        }}
+                      >
+                        <RotateCcw />
+                        <span>恢复插件默认图标</span>
+                      </button>
+                    </Show>
+                  </div>
+                </Show>
+                <Show when={m().provider.mountable}>
+                  <div class="menu-sep" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="danger"
+                    title="仅从侧栏移除，不删除原加密卷文件"
+                    onClick={() => {
+                      const { provider, location } = m();
+                      closeLocMenu();
+                      props.onForgetVault(provider, location);
+                    }}
+                  >
+                    <Trash2 />
+                    <span class="menu-item-label">从侧栏移除</span>
+                  </button>
+                </Show>
+              </div>
+            </Portal>
+          );
+        }}
+      </Show>
     </aside>
   );
 }

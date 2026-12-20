@@ -59,6 +59,7 @@ export function run(ctx: Files.Context): Files.Result {
 | --- | --- | --- |
 | `api` / `id` / `version` | `api` 固定为 `1`；`id` 匹配 `^[a-z][a-z0-9_-]{0,63}$`（不能为 `local`）；`version` 为三段语义版本 | — |
 | `name` / `description` | 默认语言名称（≤128 字节）与简介（≤1024 字节） | — |
+| `icon` / `mountIcon` / `mountedIcon` | 插件主图标与侧栏挂载点图标（未挂载 / 已挂载两态，均从宿主安全图标库中选取，如 `server`、`globe`、`database`、`shield`、`shield-check`、`hard-drive`、`folder-lock` 等；用户可在侧栏右键任意挂载点自行覆盖图标） | — |
 | `tags` | **官方精选标签数组**（最多 4 个，不可自造标签），用于市场分类筛选 | — |
 | `i18n` | 清单静态文案的多语言覆盖表（见第 4 节） | — |
 | `permissions` | 权限白名单：`files.metadata`、`files.read`、`store`、`collections`、`cache`、`secrets`、`events`、`vault`、`services`、`exec`、`network`、`storage.{smb,webdav,s3,vault}` | — |

@@ -53,6 +53,9 @@ export type Manifest = {
   name: string;
   version: string;
   description: string;
+  icon?: string;
+  mountIcon?: string;
+  mountedIcon?: string;
   tags?: string[];
   permissions: string[];
   provider?: boolean;
@@ -88,6 +91,7 @@ export type Provider = {
   enabled: boolean;
   importable: boolean;
   writable: boolean;
+  mountable?: boolean;
   manifest?: Manifest;
   revision?: string;
   locations?: Connection[];
