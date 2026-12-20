@@ -34,19 +34,30 @@ const grants: Record<string, string> = {
   cache: '临时缓存数据',
   vault: '验证卷并读取卷信息',
   services: '将所选项目交给管理员授权的本机服务',
+  exec: '执行本机命令（PATH 中的 CLI 工具）',
+  network: '访问外部 HTTPS 网络接口',
 };
 export const grantLabel = (key: string) =>
   grants[key] ||
   (key.startsWith('storage.') ? '访问 ' + key.slice(8).toUpperCase() + ' 服务器' : key);
 function shortSource(url: string) {
+  if (url === 'local://dev') return '本地开发';
   try {
     const u = new URL(url);
-    return u.host === 'raw.githubusercontent.com'
-      ? u.pathname.split('/').slice(1, 3).join('/')
-      : u.host;
+    if (u.host === 'raw.githubusercontent.com' || u.host === 'github.com') {
+      return u.pathname.split('/').slice(1, 3).join('/');
+    }
+    const parts = u.pathname.split('/').filter(Boolean);
+    if (parts.length === 2) return u.host + ' · ' + parts.join('/');
+    return u.host;
   } catch {
     return url;
   }
+}
+function scriptLocation(source: string, file: string) {
+  if (source === 'local://dev') return 'local://dev/' + file;
+  if (source.endsWith('/catalog.json')) return new URL(file, source).href;
+  return source.replace(/\/$/, '') + '/' + file;
 }
 
 export default function Catalog(props: {
@@ -451,10 +462,10 @@ export default function Catalog(props: {
           }}
         >
           <label>
-            添加 GitHub 仓库或受信任的目录地址
+            添加 GitHub / Gitea 插件仓库或受信任的目录地址
             <input
               required
-              placeholder="owner/repository 或 https://…/catalog.json"
+              placeholder="owner/repo 或 https://git.example.com/owner/repo"
               value={newSource()}
               onInput={(e) => setNewSource(e.currentTarget.value)}
             />
@@ -469,7 +480,13 @@ export default function Catalog(props: {
             <article class="source-line">
               <Globe />
               <div>
-                <h3>{s.official ? '官方源' : shortSource(s.url)}</h3>
+                <h3>
+                  {s.url === 'local://dev'
+                    ? '本地开发目录'
+                    : s.official
+                      ? '官方源'
+                      : shortSource(s.url)}
+                </h3>
                 <code>{s.url}</code>
                 <small>
                   {s.packages?.length ?? 0} 个插件 ·{' '}
@@ -497,7 +514,7 @@ export default function Catalog(props: {
               <p>{p().description}</p>
               <div class="technical">
                 <small>下载地址</small>
-                <code>{new URL(p().file, p().source).href}</code>
+                <code>{scriptLocation(p().source, p().file)}</code>
                 <small>版本</small>
                 <code>
                   {p().installed ? p().installed + ' → ' : ''}

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -46,6 +48,7 @@ type Manager struct {
 	db      *sql.DB
 	client  http.Client
 	origins []string
+	devDir  string
 	mu      sync.Mutex
 	active  map[scope]*instance
 }
@@ -85,8 +88,20 @@ type Change struct {
 }
 
 func NewManager(db *sql.DB, origins string) *Manager {
+	devDir := strings.TrimSpace(os.Getenv("FILES_PLUGIN_DEV"))
+	if devDir != "" {
+		if abs, err := filepath.Abs(devDir); err == nil {
+			if st, err := os.Stat(abs); err == nil && st.IsDir() {
+				devDir = abs
+			} else {
+				devDir = ""
+			}
+		} else {
+			devDir = ""
+		}
+	}
 	return &Manager{db: db, client: http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		origins: strings.FieldsFunc(origins, func(r rune) bool { return r == ',' || r == ' ' }), active: make(map[scope]*instance)}
+		origins: strings.FieldsFunc(origins, func(r rune) bool { return r == ',' || r == ' ' }), devDir: devDir, active: make(map[scope]*instance)}
 }
 func (m *Manager) Close() {
 	m.mu.Lock()
@@ -109,12 +124,15 @@ func (m *Manager) Sources(ctx context.Context, user string) ([]string, error) {
 	}
 	defer rows.Close()
 	urls := []string{Official}
+	if m.devDir != "" {
+		urls = append(urls, LocalDev)
+	}
 	for rows.Next() {
 		var u string
 		if e := rows.Scan(&u); e != nil {
 			return nil, e
 		}
-		if u != Official {
+		if u != Official && u != LocalDev {
 			urls = append(urls, u)
 		}
 	}
@@ -122,7 +140,7 @@ func (m *Manager) Sources(ctx context.Context, user string) ([]string, error) {
 }
 func (m *Manager) Source(ctx context.Context, user, source string, remove bool) error {
 	u, e := Normalize(source, m.origins)
-	if e != nil || u == Official {
+	if e != nil || u == Official || u == LocalDev {
 		return invalid
 	}
 	m.mu.Lock()
@@ -140,9 +158,9 @@ func (m *Manager) Source(ctx context.Context, user, source string, remove bool) 
 }
 
 func (m *Manager) Catalog(ctx context.Context, user, source, token string, refresh bool) (Source, error) {
-	out := Source{URL: source, Official: source == Official, Packages: []Listing{}}
+	out := Source{URL: source, Official: source == Official || source == LocalDev, Packages: []Listing{}}
 	u, e := Normalize(source, m.origins)
-	if e != nil || source != u {
+	if e != nil || source != u || (u == LocalDev && m.devDir == "") {
 		return out, invalid
 	}
 	var cached string
@@ -150,7 +168,7 @@ func (m *Manager) Catalog(ctx context.Context, user, source, token string, refre
 	if e != nil && (!out.Official || !errors.Is(e, sql.ErrNoRows)) {
 		return out, invalid
 	}
-	if refresh {
+	if refresh || (u == LocalDev && cached == "") {
 		data, err := m.download(ctx, u, "", token, maxCatalog)
 		if err == nil {
 			_, err = parse(data)
@@ -200,7 +218,7 @@ func (m *Manager) Catalog(ctx context.Context, user, source, token string, refre
 				entry.Conflict = item.Source != u
 				if !entry.Conflict {
 					entry.Installed = item.Version
-					entry.Update = newer(p.Version, item.Version) || item.Damaged && p.Version == item.Version && entry.Revision == item.Revision
+					entry.Update = newer(p.Version, item.Version) || (u == LocalDev && entry.Revision != item.Revision) || item.Damaged && p.Version == item.Version && entry.Revision == item.Revision
 				}
 			}
 		}
@@ -311,7 +329,7 @@ func (m *Manager) Install(ctx context.Context, user string, c Change) error {
 			return ErrStale
 		}
 		var old Package
-		if previous != "" && revision != c.Revision && (json.Unmarshal([]byte(previous), &old) != nil || !newer(p.Version, old.Version)) {
+		if previous != "" && revision != c.Revision && (json.Unmarshal([]byte(previous), &old) != nil || (c.Source != LocalDev && !newer(p.Version, old.Version))) {
 			return ErrStale
 		}
 	} else {

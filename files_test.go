@@ -352,3 +352,119 @@ func TestStoreQuotaAndCascade(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+func TestExecAndHTTPPluginPrimitivesEndToEnd(t *testing.T) {
+	// Mock HTTP API + mock CLI executable to verify admin-approved exec/network plugins
+	// loaded directly via Raycast-style FILES_PLUGIN_DEV without Go adapters.
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"greeting":"hello-http"}`))
+	}))
+	defer apiServer.Close()
+
+	mockCLI := filepath.Join(t.TempDir(), "mock-tool")
+	cliScript := `#!/bin/sh
+set -eu
+read -r line
+test -f "$STATE_DIR/cred.json"
+content="$(cat "$1")"
+printf '%s|%s|%s' "$line" "$(basename "$1")" "$content"
+`
+	if err := os.WriteFile(mockCLI, []byte(cliScript), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	devDir := t.TempDir()
+	extDir := filepath.Join(devDir, "extensions", "demo")
+	if err := os.MkdirAll(extDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extDir, "manifest.json"), []byte(`{
+		"name": "Demo CLI+HTTP",
+		"description": "Test exec and network",
+		"version": "1.0.0",
+		"permissions": ["exec", "network"],
+		"actions": [{"id": "go", "label": "Run", "kind": "file", "slots": ["menu"]}]
+	}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	script := `export function run(ctx: Files.Context) {
+		const res = ctx.http.fetch(` + "`" + apiServer.URL + "`" + `);
+		if (!res.ok) throw Error('http failed');
+		const data = JSON.parse(res.text);
+		const cli = ctx.exec.run(` + "`" + mockCLI + "`" + `, ['{file}'], {
+			fileIndex: 0,
+			stdin: data.greeting + '\n',
+			stateDir: true,
+			stateFiles: { 'cred.json': '{"ok":true}' },
+			env: { STATE_DIR: '{stateDir}' },
+		});
+		if (cli.exitCode !== 0) throw Error('cli failed: ' + cli.stderr);
+		return ctx.ui.message(cli.stdout, 'ok');
+	}`
+	if err := os.WriteFile(filepath.Join(extDir, "index.ts"), []byte(script), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unprivileged plugin lacking exec/network must be denied.
+	deniedDir := filepath.Join(devDir, "extensions", "noperms")
+	if err := os.MkdirAll(deniedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deniedDir, "manifest.json"), []byte(`{
+		"name": "NoPerms",
+		"description": "Should be denied",
+		"version": "1.0.0",
+		"permissions": [],
+		"actions": [{"id": "try", "label": "Try", "kind": "background", "slots": ["toolbar"]}]
+	}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deniedDir, "index.ts"), []byte(`export function run(ctx: Files.Context) { return ctx.ui.message(ctx.exec.run('echo', ['hi']).stdout); }`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("FILES_PLUGIN_DEV", devDir)
+	t.Setenv("FILES_PLUGIN_STATE_DIR", t.TempDir())
+	db, _ := newTestDB(t)
+	if _, err := db.Exec("INSERT INTO files_sessions VALUES ($1,'a',9999999999)", tokenHash("test")); err != nil {
+		t.Fatal(err)
+	}
+	l := testLocal(t)
+	if err := l.root.WriteFile("book.epub", []byte("epub-bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := testServer(t, db, l)
+	h := srv.handler()
+	post := func(route, body string, want int) string {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/"+route, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Requested-With", "XMLHttpRequest")
+		req.AddCookie(&http.Cookie{Name: "files_session", Value: "test"})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s: got %d want %d body=%s", route, rec.Code, want, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+
+	rawCat := post("plugins/check-updates", `{"source":"local://dev"}`, 200)
+	var cat plugins.Source
+	if err := json.Unmarshal([]byte(rawCat), &cat); err != nil || len(cat.Packages) != 2 {
+		t.Fatalf("dev catalog: %s %v", rawCat, err)
+	}
+	revs := map[string]string{}
+	for _, pkg := range cat.Packages {
+		revs[pkg.ID] = pkg.Revision
+		post("plugins/install", `{"id":"`+pkg.ID+`","source":"local://dev","revision":"`+pkg.Revision+`"}`, 200)
+	}
+
+	out := post("plugins/invoke", `{"plugin":"demo","revision":"`+revs["demo"]+`","hook":"run","action":"go","directory":[],"paths":[["book.epub"]]}`, 200)
+	if !strings.Contains(out, "hello-http|book.epub|epub-bytes") {
+		t.Fatalf("unexpected invoke output: %s", out)
+	}
+	// Plugin without exec permission must be denied with 403.
+	post("plugins/invoke", `{"plugin":"noperms","revision":"`+revs["noperms"]+`","hook":"run","action":"try","directory":[],"paths":[]}`, 403)
+}

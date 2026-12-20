@@ -27,6 +27,8 @@ var methods = map[string][]string{
 	"storage":     {"list", "read"},
 	"vault":       {"inspect"},
 	"services":    {"request"},
+	"exec":        {"run"},
+	"http":        {"fetch"},
 	"ui":          {"message", "table", "prompt", "copy"},
 }
 
@@ -121,6 +123,10 @@ func (p *Program) allowed(group, method, hook string) bool {
 		return true
 	case "services", "vault":
 		return hook == "run" && slices.Contains(p.manifest.Permissions, group)
+	case "exec":
+		return (hook == "run" || hook == "page" || hook == "onOpen") && slices.Contains(p.manifest.Permissions, "exec")
+	case "http":
+		return (hook == "run" || hook == "page" || hook == "onOpen") && slices.Contains(p.manifest.Permissions, "network")
 	case "storage":
 		return p.manifest.Provider && hook == method
 	case "files":
@@ -193,7 +199,7 @@ func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out
 			obj["kind"] = "directory"
 		}
 	}
-	calls, budget := 0, 8<<20
+	calls, budget := 0, 16<<20
 	var cause error
 	for group, names := range methods {
 		ns := make(map[string]any)

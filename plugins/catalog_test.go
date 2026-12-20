@@ -373,3 +373,96 @@ func TestRetainedNamespace(t *testing.T) {
 		t.Fatal("retained data after erasure", e)
 	}
 }
+
+func TestRepoStoreDiscoveryAndLocalDev(t *testing.T) {
+	// 1. Normalize Raycast-style GitHub/Gitea repo URLs & wildcard origins.
+	if s, err := Normalize("acme/extensions", nil); err != nil || s != "https://github.com/acme/extensions" {
+		t.Fatalf("github shortcut: %q %v", s, err)
+	}
+	if s, err := Normalize("https://git.example.org/ctrdh/Files-plugins-internal.git", []string{"https://git.example.org"}); err != nil || s != "https://git.example.org/ctrdh/Files-plugins-internal" {
+		t.Fatalf("gitea repo: %q %v", s, err)
+	}
+	if s, err := Normalize("https://any.example/team/store", []string{"*"}); err != nil || s != "https://any.example/team/store" {
+		t.Fatalf("wildcard origin: %q %v", s, err)
+	}
+
+	// 2. Gitea repository auto-discovery (extensions/<id>/manifest.json + index.ts, zero catalog.json).
+	m := fixture(t)
+	ctx := t.Context()
+	repoURL := "https://git.example.org/ctrdh/internal"
+	if err := m.Source(ctx, "a", repoURL, false); err != nil {
+		t.Fatal(err)
+	}
+	version := "1.0.0"
+	script := `export function run(ctx: Files.Context) { return ctx.ui.message('hello v1'); }`
+	m.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "token gitea-secret" {
+			return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader("unauthorized"))}, nil
+		}
+		switch r.URL.Path {
+		case "/api/v1/repos/ctrdh/internal/contents/extensions":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`[{"name":"hello","type":"dir"}]`))}, nil
+		case "/api/v1/repos/ctrdh/internal/raw/extensions/hello/manifest.json":
+			manifest := `{"id":"hello","name":"Hello","description":"Raycast style","version":"` + version + `","permissions":[],"actions":[{"id":"greet","label":"Greet","kind":"background","slots":["toolbar"]}]}`
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(manifest))}, nil
+		case "/api/v1/repos/ctrdh/internal/raw/extensions/hello/index.ts":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(script))}, nil
+		default:
+			return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("not found"))}, nil
+		}
+	})
+	cat, err := m.Catalog(ctx, "a", repoURL, "gitea-secret", true)
+	if err != nil || cat.Error != "" || len(cat.Packages) != 1 || cat.Packages[0].ID != "hello" || cat.Packages[0].Version != "1.0.0" {
+		t.Fatalf("gitea discovery: %+v %v", cat, err)
+	}
+	if err := m.Install(ctx, "a", Change{ID: "hello", Source: repoURL, Revision: cat.Packages[0].Revision, Token: "gitea-secret"}); err != nil {
+		t.Fatalf("install from gitea repo: %v", err)
+	}
+	// Bump version in repo -> check updates -> upgrade.
+	version = "1.0.1"
+	script = `export function run(ctx: Files.Context) { return ctx.ui.message('hello v2'); }`
+	cat2, err := m.Catalog(ctx, "a", repoURL, "gitea-secret", true)
+	if err != nil || len(cat2.Packages) != 1 || !cat2.Packages[0].Update {
+		t.Fatalf("expected update: %+v %v", cat2, err)
+	}
+	if err := m.Install(ctx, "a", Change{ID: "hello", Source: repoURL, Revision: cat2.Packages[0].Revision, Token: "gitea-secret"}); err != nil {
+		t.Fatalf("upgrade from gitea repo: %v", err)
+	}
+
+	// 3. Local dev directory (FILES_PLUGIN_DEV) hot reload without bumping version.
+	devDir := t.TempDir()
+	extDir := filepath.Join(devDir, "extensions", "localdemo")
+	if err := os.MkdirAll(extDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extDir, "manifest.json"), []byte(`{"name":"Local Demo","description":"Dev","version":"1.0.0","actions":[{"id":"ping","label":"Ping","kind":"background","slots":["toolbar"]}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extDir, "index.ts"), []byte(`export function run(ctx: Files.Context) { return ctx.ui.message('dev-1'); }`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FILES_PLUGIN_DEV", devDir)
+	mDev := fixture(t)
+	sources, err := mDev.Sources(ctx, "a")
+	if err != nil || len(sources) < 2 || sources[1] != LocalDev {
+		t.Fatalf("expected local://dev source, got %v %v", sources, err)
+	}
+	devCat, err := mDev.Catalog(ctx, "a", LocalDev, "", true)
+	if err != nil || len(devCat.Packages) != 1 || devCat.Packages[0].ID != "localdemo" {
+		t.Fatalf("dev catalog: %+v %v", devCat, err)
+	}
+	if err := mDev.Install(ctx, "a", Change{ID: "localdemo", Source: LocalDev, Revision: devCat.Packages[0].Revision}); err != nil {
+		t.Fatalf("install dev plugin: %v", err)
+	}
+	// Modify index.ts in-place without bumping version -> refresh sees Update=true and reloads.
+	if err := os.WriteFile(filepath.Join(extDir, "index.ts"), []byte(`export function run(ctx: Files.Context) { return ctx.ui.message('dev-2'); }`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	devCat2, err := mDev.Catalog(ctx, "a", LocalDev, "", true)
+	if err != nil || len(devCat2.Packages) != 1 || !devCat2.Packages[0].Update {
+		t.Fatalf("expected dev reload update: %+v %v", devCat2, err)
+	}
+	if err := mDev.Install(ctx, "a", Change{ID: "localdemo", Source: LocalDev, Revision: devCat2.Packages[0].Revision}); err != nil {
+		t.Fatalf("reload dev plugin: %v", err)
+	}
+}

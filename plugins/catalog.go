@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -56,7 +55,7 @@ var sourcePath = regexp.MustCompile(`^/[a-zA-Z0-9_./-]+/catalog\.json$`)
 var invalid = errors.New("插件目录或校验信息无效")
 var ErrUnavailable = errors.New("无法下载，请检查来源、访问权限和网络")
 var ErrStale = errors.New("插件版本或来源已变化，请重新检查更新")
-var grants = []string{"files.read", "files.metadata", "store", "cache", "collections", "secrets", "storage.smb", "storage.webdav", "storage.s3", "events", "vault", "services"}
+var grants = []string{"files.read", "files.metadata", "store", "cache", "collections", "secrets", "storage.smb", "storage.webdav", "storage.s3", "events", "vault", "services", "exec", "network"}
 var Slots = []string{"menu", "selection", "background", "toolbar", "inspector", "preview", "result", "settings", "page"}
 var Events = []string{"created", "updated", "moved", "trashed", "restored", "jobCompleted", "jobFailed"}
 
@@ -155,31 +154,88 @@ func newer(version, current string) bool {
 	return false
 }
 
-// Normalize accepts owner/repository shortcuts and operator-approved HTTPS
-// catalog URLs. All artifacts are relative to the catalog, never arbitrary URLs.
+func originAllowed(host string, origins []string) bool {
+	return slices.Contains(origins, "*") || slices.Contains(origins, "https://"+host)
+}
+
+// Normalize accepts owner/repository shortcuts, Raycast-style GitHub/Gitea
+// repository URLs (auto-discovering extensions/<id>/manifest.json), and
+// operator-approved HTTPS catalog.json URLs.
 func Normalize(s string, origins []string) (string, error) {
 	s = strings.TrimSpace(s)
-	if strings.HasPrefix(s, "https://github.com/") {
-		s = strings.TrimPrefix(s, "https://github.com/")
+	if s == LocalDev {
+		return LocalDev, nil
 	}
-	if !strings.Contains(s, ":") && strings.Count(s, "/") == 1 {
-		s = "https://raw.githubusercontent.com/" + s + "/main/plugins/catalog.json"
+	if strings.HasPrefix(s, "https://github.com/") {
+		s = strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(s, "https://github.com/"), "/"), ".git")
+		if strings.EqualFold(s, "CorrectRoadH/Files") {
+			return Official, nil
+		}
+		if !strings.Contains(s, ":") && strings.Count(s, "/") == 1 {
+			s = "https://github.com/" + s
+		}
+	} else if !strings.Contains(s, ":") && strings.Count(s, "/") == 1 {
+		s = strings.TrimSuffix(s, ".git")
+		if strings.EqualFold(s, "CorrectRoadH/Files") {
+			return Official, nil
+		}
+		s = "https://github.com/" + s
 	}
 	u, err := url.Parse(s)
-	if err != nil || len(s) > 1024 || u.String() != s || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || !sourcePath.MatchString(u.Path) || !ValidPath(strings.Split(u.Path[1:], "/")) {
+	if err != nil || len(s) > 1024 || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
+		return "", invalid
+	}
+	// Accept Raycast-style GitHub / Gitea repository URLs: https://<host>/<owner>/<repo>
+	cleanPath := strings.TrimSuffix(strings.TrimSuffix(u.Path, "/"), ".git")
+	if !strings.HasSuffix(cleanPath, "/catalog.json") && repoSlug.MatchString(cleanPath) {
+		parts := strings.Split(cleanPath[1:], "/")
+		if !ValidPath(parts) {
+			return "", invalid
+		}
+		if u.Host != "github.com" && !originAllowed(u.Host, origins) {
+			return "", invalid
+		}
+		return "https://" + u.Host + cleanPath, nil
+	}
+	if u.String() != s || !sourcePath.MatchString(u.Path) || !ValidPath(strings.Split(u.Path[1:], "/")) {
 		return "", invalid
 	}
 	if u.Host == "raw.githubusercontent.com" {
 		if strings.Count(u.Path, "/") < 4 {
 			return "", invalid
 		}
-	} else if !slices.Contains(origins, "https://"+u.Host) {
+	} else if !originAllowed(u.Host, origins) {
 		return "", invalid
 	}
 	return u.String(), nil
 }
 
 func (m *Manager) download(ctx context.Context, source, file, token string, limit int) ([]byte, error) {
+	if source == LocalDev {
+		if file == "" {
+			return m.loadDevCatalog()
+		}
+		return m.readDevFile(file)
+	}
+	if isRepoSource(source) {
+		if file == "" {
+			return m.discoverRepoCatalog(ctx, source, token)
+		}
+		if !safeFile.MatchString(file) {
+			return nil, invalid
+		}
+		host, owner, repo, ok := parseRepo(source)
+		if !ok {
+			return nil, invalid
+		}
+		filePath := file
+		if !strings.HasPrefix(filePath, "extensions/") && !strings.HasPrefix(filePath, "plugins/") {
+			filePath = "plugins/" + filePath
+		}
+		target, accept := m.repoRawURL(host, owner, repo, filePath)
+		data, _, err := m.httpGet(ctx, target, token, accept, limit)
+		return data, err
+	}
 	if file != "" && !safeFile.MatchString(file) {
 		return nil, invalid
 	}
@@ -205,32 +261,10 @@ func (m *Manager) download(ctx context.Context, source, file, token string, limi
 		}
 		target = "https://api.github.com/repos/" + parts[0] + "/" + parts[1] + "/contents/" + parts[3] + "?ref=" + parts[2]
 	}
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	req, e := http.NewRequestWithContext(ctx, "GET", target, nil)
-	if e != nil {
-		return nil, invalid
-	}
+	accept := "application/json, text/plain, */*"
 	if strings.HasPrefix(target, "https://api.github.com/") || strings.HasPrefix(target, "https://raw.githubusercontent.com/") {
-		req.Header.Set("Accept", "application/vnd.github.raw+json")
-	} else {
-		req.Header.Set("Accept", "application/json, text/plain, */*")
+		accept = "application/vnd.github.raw+json"
 	}
-	req.Header.Set("Cache-Control", "no-cache")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, e := m.client.Do(req)
-	if e != nil {
-		return nil, ErrUnavailable
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, ErrUnavailable
-	}
-	b, e := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
-	if e != nil || len(b) > limit {
-		return nil, invalid
-	}
-	return b, nil
+	data, _, err := m.httpGet(ctx, target, token, accept, limit)
+	return data, err
 }

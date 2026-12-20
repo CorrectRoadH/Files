@@ -311,14 +311,14 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 			if hook == "matches" || hook == "match" || hook == "background" || hook == "onBeforeClose" || hook == "onClose" {
 				duration = 2 * time.Second
 			}
-			if hook == "run" && (slices.Contains(p.Permissions, "vault") || slices.Contains(p.Permissions, "services")) {
+			if hook == "run" && (slices.Contains(p.Permissions, "vault") || slices.Contains(p.Permissions, "services") || slices.Contains(p.Permissions, "exec") || slices.Contains(p.Permissions, "network")) {
 				duration = 60 * time.Second
 			}
 			var cancel context.CancelFunc
 			c, cancel = context.WithTimeout(ctx, duration)
 			defer cancel()
 		}
-		return prog.Call(c, req, s.services(a, req, data, progress, in.Revision))
+		return prog.Call(c, req, s.services(a, p.ID, req, data, progress, in.Revision))
 	}
 	switch in.Hook {
 	case "run", "matches":

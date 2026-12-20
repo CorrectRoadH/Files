@@ -71,6 +71,34 @@ declare namespace Files {
     vault: { inspect(index: number): string };
     /** Requires an operator binding for this account and exact installed revision. */
     services: { request(index: number): Result };
+    /** Available when manifest declares "exec" and admin approves installation. */
+    exec: {
+      run(
+        command: string,
+        args?: string[],
+        options?: {
+          stdin?: string;
+          env?: Record<string, string>;
+          fileIndex?: number;
+          maxBytes?: number;
+          timeoutSec?: number;
+          stateDir?: boolean;
+          stateFiles?: Record<string, string>;
+        },
+      ): { exitCode: number; stdout: string; stderr: string };
+    };
+    /** Available when manifest declares "network" and admin approves installation. */
+    http: {
+      fetch(
+        url: string,
+        options?: {
+          method?: string;
+          headers?: Record<string, string>;
+          body?: string;
+          timeoutSec?: number;
+        },
+      ): { status: number; ok: boolean; headers: Record<string, string>; text: string };
+    };
     ui: {
       message(text: string, title?: string): Result;
       table(columns: string[], rows: string[][], title?: string): Result;

@@ -91,9 +91,31 @@ ctx.cache.set('last-count', books.length, 300);
 
 ## 发布和更新
 
+支持两种分发方式，无需为插件打包压缩包或编译额外二进制：
+
+### 方式一：Raycast 风格扩展仓库（推荐，零手工哈希）
+
+在 GitHub 或自建 Gitea 仓库的 `extensions/` 下，每个插件一个独立目录，包含 `manifest.json` 和入口脚本（默认 `index.ts`）：
+
+```text
+extensions/
+  my-plugin/
+    manifest.json   # id、name、version、description、permissions、fields、actions
+    index.ts        # 纯 TypeScript / JavaScript 实现
+```
+
+1. 管理员在「插件 → 来源」直接添加 `owner/repo` 或 `https://git.example.com/owner/repo`（自建站点需在 `FILES_PLUGIN_ORIGINS` 中列出 origin，或设为 `*` 信任管理员添加的任意 HTTPS 仓库）。
+2. Files 通过 GitHub / Gitea API 自动发现 `extensions/*/manifest.json`、读取入口脚本并自动计算 SHA-256，在安装确认时锁定摘要。
+3. 升级只需修改脚本、递增 `manifest.json` 的 `version` 并推送仓库，用户在 Files 点击「检查更新」即可热更新，无需重启服务。
+4. 本地开发时可设置 `FILES_PLUGIN_DEV=/path/to/repo`，市场会自动显示「本地开发目录」源，修改源码后直接刷新重新安装即可调试。
+
+权限中的 `exec`（执行本机 PATH 中的 CLI，支持只读传入选中文件 `{fd}` / `{file}` 与隔离状态目录 `stateDir`）与 `network`（访问 HTTPS 或本机回环 HTTP 接口）需在清单声明，并由管理员在安装确认弹窗中显式授权后生效。
+
+### 方式二：集中式 `catalog.json` 目录（官方目录沿用）
+
 1. 保持 ID 稳定，使用递增的三段数字版本，例如 `1.0.1`。新建相应脚本文件，保留已发布版本。
 2. 更新目录中的 `file`、`version`、`sha256` 和所需权限。路径必须相对目录，不能跨源。一个目录最多 128 项、512 KiB。
 3. 在 Files 源码仓库执行 `make check-plugins` 和 `go test ./plugins/...`。目录测试会校验全部摘要、编译脚本并检查导出函数。
 4. 先发布脚本或与目录在同一提交发布。用户打开市场或点「检查更新」后，确认具体版本才会下载。GitHub 缓存可能使新目录稍晚出现。失败时已安装版继续可用，停用状态也会保留。
 
-自建源需由管理员在 `FILES_PLUGIN_ORIGINS` 中列出 HTTPS origin（逗号分隔），然后在 UI 添加完整的 `…/catalog.json` 地址。私有源可在目录刷新和安装时分别输入只读令牌，令牌不保存，不跟随重定向。摘要用于检测内容变化，来源的发布者仍须可信。
+私有源可在目录刷新和安装时分别输入只读令牌，令牌不保存，不跟随重定向。摘要用于检测内容变化，来源的发布者仍须可信。
