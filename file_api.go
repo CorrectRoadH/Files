@@ -377,8 +377,8 @@ func (s *server) library(w http.ResponseWriter, r *http.Request, a account) {
 		}
 		if action == "archive" {
 			items, e := library.ArchiveWithPassword(ctx, root, in.Path, in.Password)
-			if errors.Is(e, library.ErrPasswordRequired) {
-				httpx.Fail(w, 422, e.Error())
+			if msg, ok := library.UserMessage(e); ok {
+				httpx.Fail(w, 422, msg)
 				return
 			}
 			result(w, items, e)
@@ -389,8 +389,8 @@ func (s *server) library(w http.ResponseWriter, r *http.Request, a account) {
 			return
 		}
 		e := library.ExtractWithPassword(ctx, root, in.Path, in.Destination, in.Password)
-		if errors.Is(e, library.ErrPasswordRequired) {
-			httpx.Fail(w, 422, e.Error())
+		if msg, ok := library.UserMessage(e); ok {
+			httpx.Fail(w, 422, msg)
 			return
 		}
 		if e == nil {

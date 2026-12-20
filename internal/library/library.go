@@ -3,6 +3,8 @@
 package library
 
 import (
+	"archive/zip"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -14,13 +16,46 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/CorrectRoadH/Files/internal/fsroot"
 	"golang.org/x/sys/unix"
 )
 
 var (
 	errUnsafe = errors.New("路径或文件类型不受支持")
 	errLimit  = errors.New("超出文件数量、路径深度或大小限制")
+
+	ErrLimit             = errLimit
+	ErrUnsafePath        = errors.New("压缩包包含不安全的路径")
+	ErrUnsupportedEntry  = errors.New("压缩包包含符号链接或特殊文件，暂不支持解压")
+	ErrUnsupportedFormat = errors.New("仅支持 ZIP、TAR、TAR.GZ、7z 和 RAR 压缩包")
+	ErrCorruptArchive    = errors.New("压缩包损坏或格式无效")
+	ErrDuplicateEntry    = errors.New("压缩包包含重复或冲突的文件路径")
 )
+
+// UserMessage returns a user-facing Chinese error message when err is a known
+// library validation or archive error.
+func UserMessage(err error) (string, bool) {
+	switch {
+	case errors.Is(err, ErrPasswordRequired):
+		return ErrPasswordRequired.Error(), true
+	case errors.Is(err, ErrSevenZipMissing):
+		return ErrSevenZipMissing.Error(), true
+	case errors.Is(err, ErrLimit):
+		return ErrLimit.Error(), true
+	case errors.Is(err, ErrUnsafePath):
+		return ErrUnsafePath.Error(), true
+	case errors.Is(err, ErrUnsupportedEntry):
+		return ErrUnsupportedEntry.Error(), true
+	case errors.Is(err, ErrUnsupportedFormat):
+		return ErrUnsupportedFormat.Error(), true
+	case errors.Is(err, ErrCorruptArchive), errors.Is(err, zip.ErrChecksum), errors.Is(err, zip.ErrFormat), errors.Is(err, gzip.ErrChecksum), errors.Is(err, gzip.ErrHeader):
+		return ErrCorruptArchive.Error(), true
+	case errors.Is(err, ErrDuplicateEntry):
+		return ErrDuplicateEntry.Error(), true
+	default:
+		return "", false
+	}
+}
 
 func valid(parts []string) bool {
 	if len(parts) > 64 {
@@ -60,10 +95,18 @@ func child(parent *os.File, name string) (*os.File, error) {
 }
 
 func open(ctx context.Context, root *os.Root, parts []string) (*os.File, error) {
+	return openChecked(ctx, root, parts, valid)
+}
+
+func openLocal(ctx context.Context, root *os.Root, parts []string) (*os.File, error) {
+	return openChecked(ctx, root, parts, fsroot.LocalPath)
+}
+
+func openChecked(ctx context.Context, root *os.Root, parts []string, check func([]string) bool) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !valid(parts) {
+	if !check(parts) {
 		return nil, errUnsafe
 	}
 	f, err := root.Open(".")

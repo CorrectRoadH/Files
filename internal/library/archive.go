@@ -9,24 +9,32 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/CorrectRoadH/Files/internal/fsroot"
 	"golang.org/x/sys/unix"
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 const (
-	maxEntries  = 10000
-	maxExpanded = 1 << 30
-	maxArchive  = maxExpanded + 32<<20
+	maxEntries        = 100000
+	maxExpanded       = 4 << 30
+	maxArchive        = maxExpanded + 64<<20
+	maxPreviewArchive = 16 << 30
+	maxZipCentralDir  = 64 << 20
 )
+
+var errNeedSevenZip = errors.New("need 7z fallback")
 
 type ArchiveEntry struct {
 	Name      string `json:"name"`
 	Size      int64  `json:"size"`
 	Directory bool   `json:"directory"`
+	Symlink   bool   `json:"symlink,omitempty"`
 }
 
 // Limit central directory reads before archive/zip materializes its file list.
@@ -48,20 +56,66 @@ func (s *zipSource) ReadAt(p []byte, offset int64) (int, error) {
 	return n, err
 }
 
-func readZip(ctx context.Context, f *os.File, size int64) (*zip.Reader, error) {
-	if size > maxArchive {
+func readZip(ctx context.Context, f *os.File, size int64, preview bool) (*zip.Reader, error) {
+	limit := int64(maxArchive)
+	if preview {
+		limit = maxPreviewArchive
+	}
+	if size > limit {
 		return nil, errLimit
 	}
-	source := &zipSource{ctx, f, 4 << 20}
+	source := &zipSource{ctx, f, maxZipCentralDir}
 	z, err := zip.NewReader(source, size)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, errLimit) || ctx.Err() != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %v", ErrCorruptArchive, err)
 	}
 	if len(z.File) > maxEntries {
 		return nil, errLimit
 	}
-	source.left = maxArchive
+	source.left = limit
 	return z, nil
+}
+
+func decodeArchiveName(raw string) (string, error) {
+	if utf8.ValidString(raw) {
+		return raw, nil
+	}
+	decoded, err := simplifiedchinese.GB18030.NewDecoder().String(raw)
+	if err != nil || !utf8.ValidString(decoded) {
+		return "", ErrUnsafePath
+	}
+	return decoded, nil
+}
+
+func cleanArchivePath(raw string, isDir bool) (string, bool, error) {
+	n, err := decodeArchiveName(raw)
+	if err != nil {
+		return "", false, err
+	}
+	if isDir && (n == "." || n == "./") {
+		return "", true, nil
+	}
+	for strings.HasPrefix(n, "./") {
+		n = n[2:]
+	}
+	if isDir {
+		n = strings.TrimSuffix(n, "/")
+		if n == "" || n == "." {
+			return "", true, nil
+		}
+	}
+	return n, false, nil
+}
+
+func hasDrivePrefix(parts []string) bool {
+	if len(parts) == 0 {
+		return false
+	}
+	s := parts[0]
+	return len(s) >= 2 && s[1] == ':' && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z'))
 }
 
 type entryKind uint8
@@ -73,29 +127,41 @@ const (
 )
 
 type archiveLimits struct {
-	seen     map[string]entryKind
-	expanded int64
+	seen       map[string]entryKind
+	expanded   int64
+	ignoreSize bool
 }
 
 func (l *archiveLimits) add(e ArchiveEntry) error {
-	if e.Size < 0 || e.Size > maxExpanded-l.expanded {
-		return errLimit
+	_, err := l.addEntry(e)
+	return err
+}
+
+func (l *archiveLimits) addEntry(e ArchiveEntry) (bool, error) {
+	if e.Size < 0 || (!l.ignoreSize && e.Size > maxExpanded-l.expanded) {
+		return false, errLimit
 	}
-	if len(e.Name) > 4095 || !valid(strings.Split(e.Name, "/")) || strings.Contains(e.Name, ":") || (e.Directory && e.Size != 0) {
-		return errUnsafe
+	parts := strings.Split(e.Name, "/")
+	if len(e.Name) > 4095 || !fsroot.LocalPath(parts) || hasDrivePrefix(parts) || (e.Directory && e.Size != 0) {
+		return false, ErrUnsafePath
 	}
 	// Count implicit parents as well. An archive can otherwise create many
 	// times more inodes than its entry count suggests.
 	for parent := path.Dir(e.Name); parent != "."; parent = path.Dir(parent) {
 		switch l.seen[parent] {
 		case regularFile:
-			return errUnsafe
+			return false, ErrDuplicateEntry
 		case 0:
 			l.seen[parent] = implicitDir
 		}
 	}
-	if prev := l.seen[e.Name]; prev != 0 && !(prev == implicitDir && e.Directory) {
-		return errUnsafe
+	if prev := l.seen[e.Name]; prev != 0 {
+		if prev == explicitDir && e.Directory {
+			return false, nil
+		}
+		if !(prev == implicitDir && e.Directory) {
+			return false, ErrDuplicateEntry
+		}
 	}
 	if e.Directory {
 		l.seen[e.Name] = explicitDir
@@ -103,19 +169,21 @@ func (l *archiveLimits) add(e ArchiveEntry) error {
 		l.seen[e.Name] = regularFile
 	}
 	if len(l.seen) > maxEntries {
-		return errLimit
+		return false, errLimit
 	}
-	l.expanded += e.Size
-	return nil
+	if !l.ignoreSize {
+		l.expanded += e.Size
+	}
+	return true, nil
 }
 
 type consumeEntry func(ArchiveEntry, io.Reader) error
 
 func scan(ctx context.Context, root *os.Root, parts []string, needContent bool, consume consumeEntry) error {
 	if len(parts) == 0 {
-		return errUnsafe
+		return ErrUnsafePath
 	}
-	f, err := open(ctx, root, parts)
+	f, err := openLocal(ctx, root, parts)
 	if err != nil {
 		return err
 	}
@@ -127,16 +195,13 @@ func scan(ctx context.Context, root *os.Root, parts []string, needContent bool, 
 	if !info.Mode().IsRegular() {
 		return errUnsafe
 	}
-	if info.Size() > maxArchive {
-		return errLimit
-	}
-	limits := archiveLimits{seen: make(map[string]entryKind)}
 	name := strings.ToLower(info.Name())
 	if strings.HasSuffix(name, ".zip") {
-		z, err := readZip(ctx, f, info.Size())
+		z, err := readZip(ctx, f, info.Size(), !needContent)
 		if err != nil {
 			return err
 		}
+		limits := archiveLimits{seen: make(map[string]entryKind), ignoreSize: !needContent}
 		for _, item := range z.File {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -145,15 +210,36 @@ func scan(ctx context.Context, root *os.Root, parts []string, needContent bool, 
 			if item.Flags&1 != 0 {
 				return ErrPasswordRequired
 			}
-			if (!mode.IsRegular() && mode.Type() != os.ModeDir) || (item.Method != zip.Store && item.Method != zip.Deflate) {
-				return errUnsafe
+			isSymlink := mode.Type() == os.ModeSymlink
+			if !mode.IsRegular() && mode.Type() != os.ModeDir {
+				if !isSymlink || needContent {
+					return ErrUnsupportedEntry
+				}
 			}
-			if item.UncompressedSize64 > maxExpanded {
+			if needContent && item.Method != zip.Store && item.Method != zip.Deflate {
+				return errNeedSevenZip
+			}
+			if item.UncompressedSize64 > math.MaxInt64 || (needContent && item.UncompressedSize64 > maxExpanded) {
 				return errLimit
 			}
-			e := ArchiveEntry{strings.TrimSuffix(item.Name, "/"), int64(item.UncompressedSize64), mode.IsDir()}
-			if err := limits.add(e); err != nil {
+			cleanName, skip, err := cleanArchivePath(item.Name, mode.IsDir())
+			if err != nil {
 				return err
+			}
+			if skip {
+				continue
+			}
+			entrySize := int64(item.UncompressedSize64)
+			if isSymlink {
+				entrySize = 0
+			}
+			e := ArchiveEntry{Name: cleanName, Size: entrySize, Directory: mode.IsDir(), Symlink: isSymlink}
+			added, err := limits.addEntry(e)
+			if err != nil {
+				return err
+			}
+			if !added {
+				continue
 			}
 			if !needContent {
 				if err := consume(e, nil); err != nil {
@@ -163,7 +249,7 @@ func scan(ctx context.Context, root *os.Root, parts []string, needContent bool, 
 			}
 			r, err := item.Open()
 			if err != nil {
-				return err
+				return fmt.Errorf("%w: %v", ErrCorruptArchive, err)
 			}
 			err = consume(e, r)
 			closeErr := r.Close()
@@ -171,23 +257,30 @@ func scan(ctx context.Context, root *os.Root, parts []string, needContent bool, 
 				return err
 			}
 			if closeErr != nil {
-				return closeErr
+				return fmt.Errorf("%w: %v", ErrCorruptArchive, closeErr)
 			}
 		}
 		return ctx.Err()
 	}
+	if info.Size() > maxArchive {
+		return errLimit
+	}
+	limits := archiveLimits{seen: make(map[string]entryKind)}
 	var input io.Reader = checkedReader{ctx, f}
 	switch {
 	case strings.HasSuffix(name, ".tar.gz"), strings.HasSuffix(name, ".tgz"):
 		gz, err := gzip.NewReader(input)
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("%w: %v", ErrCorruptArchive, err)
 		}
 		defer gz.Close()
 		input = gz
 	case strings.HasSuffix(name, ".tar"):
 	default:
-		return errors.New("仅支持 ZIP、TAR 和 TAR.GZ")
+		return ErrUnsupportedFormat
 	}
 	// Include padding, extended headers and trailing gzip data in the budget.
 	stream := &io.LimitedReader{R: checkedReader{ctx, input}, N: maxArchive + 1}
@@ -196,7 +289,10 @@ func scan(ctx context.Context, root *os.Root, parts []string, needContent bool, 
 		h, err := tr.Next()
 		if err == io.EOF {
 			if _, err = io.Copy(io.Discard, stream); err != nil {
-				return err
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return fmt.Errorf("%w: %v", ErrCorruptArchive, err)
 			}
 			if stream.N == 0 {
 				return errLimit
@@ -204,24 +300,38 @@ func scan(ctx context.Context, root *os.Root, parts []string, needContent bool, 
 			return ctx.Err()
 		}
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("%w: %v", ErrCorruptArchive, err)
 		}
 		if count >= maxEntries {
 			return errLimit
 		}
+		isSymlink := h.Typeflag == tar.TypeSymlink || h.Typeflag == tar.TypeLink
 		if h.Typeflag != tar.TypeDir && h.Typeflag != tar.TypeReg {
-			return errUnsafe
-		}
-		n := strings.TrimPrefix(h.Name, "./")
-		if h.Typeflag == tar.TypeDir {
-			if h.Name == "." || (n == "" && h.Name == "./") {
-				continue
+			if !isSymlink || needContent {
+				return ErrUnsupportedEntry
 			}
-			n = strings.TrimSuffix(n, "/")
 		}
-		e := ArchiveEntry{n, h.Size, h.Typeflag == tar.TypeDir}
-		if err := limits.add(e); err != nil {
+		cleanName, skip, err := cleanArchivePath(h.Name, h.Typeflag == tar.TypeDir)
+		if err != nil {
 			return err
+		}
+		if skip {
+			continue
+		}
+		entrySize := h.Size
+		if isSymlink {
+			entrySize = 0
+		}
+		e := ArchiveEntry{Name: cleanName, Size: entrySize, Directory: h.Typeflag == tar.TypeDir, Symlink: isSymlink}
+		added, err := limits.addEntry(e)
+		if err != nil {
+			return err
+		}
+		if !added {
+			continue
 		}
 		if err := consume(e, tr); err != nil {
 			return err
@@ -255,10 +365,10 @@ func extractNative(ctx context.Context, root *os.Root, parts, destination []stri
 }
 
 func publishArchive(ctx context.Context, root *os.Root, destination []string, source func(consumeEntry) error) error {
-	if len(destination) == 0 || !valid(destination) {
-		return errUnsafe
+	if len(destination) == 0 || !fsroot.LocalPath(destination) {
+		return ErrUnsafePath
 	}
-	parent, err := open(ctx, root, destination[:len(destination)-1])
+	parent, err := openLocal(ctx, root, destination[:len(destination)-1])
 	if err != nil {
 		return err
 	}
@@ -342,7 +452,7 @@ func Zip(ctx context.Context, root *os.Root, paths [][]string, out io.Writer) er
 			if info.IsDir() {
 				size = 0
 			}
-			if err = limits.add(ArchiveEntry{h.Name, size, info.IsDir()}); err != nil {
+			if err = limits.add(ArchiveEntry{Name: h.Name, Size: size, Directory: info.IsDir()}); err != nil {
 				return err
 			}
 			if info.IsDir() {

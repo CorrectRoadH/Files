@@ -145,6 +145,10 @@ func TestMediaAndLibrary(t *testing.T) {
 	if b, e := l.root.ReadFile("new/doc.txt"); e != nil || string(b) != "A quick brown fox" {
 		t.Fatal("extraction")
 	}
+	l.root.WriteFile("corrupt.zip", []byte("not a zip archive"), 0600)
+	if b := api(t, h, "library/archive", object{"path": []string{"corrupt.zip"}}, 422); !bytes.Contains(b, []byte("压缩包损坏或格式无效")) {
+		t.Fatalf("expected specific archive error, got %s", b)
+	}
 	api(t, h, "documents/create", object{"path": []string{"notes.md"}, "text": "first"}, 200)
 	var doc struct{ Text, Version string }
 	json.Unmarshal(api(t, h, "documents/read", object{"path": []string{"notes.md"}}, 200), &doc)

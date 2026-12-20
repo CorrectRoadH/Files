@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 func check(t *testing.T, err error) {
@@ -193,7 +194,7 @@ func TestZipRoundtripAndNoReplace(t *testing.T) {
 }
 
 func TestInvalidZip(t *testing.T) {
-	for _, name := range []string{"../outside", "a/../b", "/etc/file", "C:/x", "a\\b", "a//b", ".files-trash/x", "a/.secret", "link", "fifo", "duplicate", "broken"} {
+	for _, name := range []string{"../outside", "a/../b", "/etc/file", "C:/x", "a\\b", "a//b", ".files-trash/x", ".files-versions/x", "link", "fifo", "duplicate", "broken"} {
 		t.Run(name, func(t *testing.T) {
 			r := fixture(t)
 			mode := os.FileMode(0600)
@@ -211,7 +212,13 @@ func TestInvalidZip(t *testing.T) {
 			}
 			check(t, r.WriteFile("test.zip", data, 0600))
 			src := []string{"test.zip"}
-			if _, err := Archive(t.Context(), r, src); err == nil && name != "broken" {
+			entries, err := Archive(t.Context(), r, src)
+			if name == "link" {
+				check(t, err)
+				if len(entries) != 2 || !entries[1].Symlink {
+					t.Fatalf("expected symlink entry in preview, got %+v", entries)
+				}
+			} else if err == nil && name != "broken" {
 				t.Fatal("preview accepted invalid path")
 			}
 			if err := Extract(t.Context(), r, src, []string{"out"}); err == nil {
@@ -225,6 +232,104 @@ func TestInvalidZip(t *testing.T) {
 		})
 	}
 }
+
+func TestRealWorldZipCompatibility(t *testing.T) {
+	r := fixture(t)
+	ctx := t.Context()
+
+	gbkName, err := simplifiedchinese.GB18030.NewEncoder().String("源码/说明文档.txt")
+	check(t, err)
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name string, mode os.FileMode, nonUTF8 bool, content string) {
+		h := &zip.FileHeader{Name: name, NonUTF8: nonUTF8}
+		h.SetMode(mode)
+		w, err := zw.CreateHeader(h)
+		check(t, err)
+		if content != "" {
+			_, err = io.WriteString(w, content)
+			check(t, err)
+		}
+	}
+	// Root ./, duplicate explicit dirs, dotfiles (.git, .gitignore, .DS_Store),
+	// leading ./, colon in non-drive name, and GBK-encoded Chinese path.
+	add("./", os.ModeDir|0755, false, "")
+	add("./src/", os.ModeDir|0755, false, "")
+	add("src/", os.ModeDir|0755, false, "")
+	add("./.gitignore", 0644, false, "dist/\n")
+	add(".git/HEAD", 0644, false, "ref: refs/heads/main\n")
+	add("src/.DS_Store", 0644, false, "mac")
+	add("src/log_12:30:00.txt", 0644, false, "ok")
+	add(gbkName, 0644, true, "你好世界")
+	check(t, zw.Close())
+
+	// Also place the archive inside a dotfolder to verify openLocal works.
+	check(t, r.MkdirAll(".archives", 0700))
+	check(t, r.WriteFile(".archives/huana.zip", buf.Bytes(), 0600))
+	src := []string{".archives", "huana.zip"}
+
+	entries, err := Archive(ctx, r, src)
+	check(t, err)
+	if len(entries) != 6 {
+		t.Fatalf("expected 6 deduplicated entries, got %d: %+v", len(entries), entries)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name)
+	}
+	for _, want := range []string{"src", ".gitignore", ".git/HEAD", "src/.DS_Store", "src/log_12:30:00.txt", "源码/说明文档.txt"} {
+		found := false
+		for _, got := range names {
+			if got == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing entry %q in %+v", want, names)
+		}
+	}
+
+	check(t, Extract(ctx, r, src, []string{".archives", "out"}))
+	got, err := r.ReadFile(".archives/out/源码/说明文档.txt")
+	check(t, err)
+	if string(got) != "你好世界" {
+		t.Fatalf("gbk extracted content = %q", got)
+	}
+	gotGit, err := r.ReadFile(".archives/out/.git/HEAD")
+	check(t, err)
+	if string(gotGit) != "ref: refs/heads/main\n" {
+		t.Fatalf(".git/HEAD = %q", gotGit)
+	}
+}
+
+func TestZipPreviewAllowsUnsupportedCompressionMethod(t *testing.T) {
+	r := fixture(t)
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	zw.RegisterCompressor(9, func(w io.Writer) (io.WriteCloser, error) {
+		return nopWriteCloser{w}, nil
+	})
+	h := &zip.FileHeader{Name: "src/.env", Method: 9}
+	h.SetMode(0644)
+	w, err := zw.CreateHeader(h)
+	check(t, err)
+	_, err = io.WriteString(w, "raw-bytes")
+	check(t, err)
+	check(t, zw.Close())
+
+	check(t, r.WriteFile("deflate64.zip", buf.Bytes(), 0600))
+	entries, err := Archive(t.Context(), r, []string{"deflate64.zip"})
+	check(t, err)
+	if len(entries) != 1 || entries[0].Name != "src/.env" {
+		t.Fatalf("unexpected entries: %+v", entries)
+	}
+}
+
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
 
 func TestTar(t *testing.T) {
 	for _, name := range []string{"ok.tar", "ok.tar.gz", "ok.tgz", "bad.tar", "link.tar", "large.tar", "bad.tgz"} {
@@ -281,6 +386,14 @@ func TestTar(t *testing.T) {
 				check(t, err)
 				if string(content) != "abc" {
 					t.Fatal(string(content))
+				}
+			} else if name == "link.tar" {
+				check(t, err)
+				if len(entries) != 1 || !entries[0].Symlink {
+					t.Fatalf("expected symlink in tar preview, got %+v", entries)
+				}
+				if !errors.Is(extractErr, ErrUnsupportedEntry) {
+					t.Fatalf("expected ErrUnsupportedEntry on extract, got %v", extractErr)
 				}
 			} else if err == nil || extractErr == nil {
 				t.Fatal(err, extractErr)

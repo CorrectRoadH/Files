@@ -12,7 +12,7 @@ type Props = {
   writable: boolean;
   restricted?: boolean;
 };
-type Entry = { name: string; size: number; directory: boolean };
+type Entry = { name: string; size: number; directory: boolean; symlink?: boolean };
 type Hit = Entry & { path: string[]; snippet: string };
 type Details = {
   size: number; modified: string; mode: string; owner: string;
@@ -70,7 +70,7 @@ function Row(props: { entry: Entry }) {
   return <>
     <Show when={props.entry.directory} fallback={<File size={17}/>}><Folder size={17}/></Show>
     <span>{props.entry.name}</span>
-    <small>{props.entry.directory ? '文件夹' : size(props.entry.size)}</small>
+    <small>{props.entry.symlink ? '符号链接' : props.entry.directory ? '文件夹' : size(props.entry.size)}</small>
   </>;
 }
 

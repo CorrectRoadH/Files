@@ -136,7 +136,7 @@ func documentText(ctx context.Context, f *os.File, info os.FileInfo, budget *int
 			return ""
 		}
 		*budget -= info.Size()
-		z, err := readZip(ctx, f, info.Size())
+		z, err := readZip(ctx, f, info.Size(), false)
 		if err != nil {
 			return ""
 		}

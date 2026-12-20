@@ -12,11 +12,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/CorrectRoadH/Files/internal/fsroot"
 )
 
 var (
 	ErrPasswordRequired = errors.New("压缩包已加密，请输入正确密码")
-	errSevenZipMissing  = errors.New("服务器未安装 7z/7zz，暂不支持加密压缩包或 7z/RAR 格式")
+	ErrSevenZipMissing  = errors.New("服务器未安装 7z/7zz，暂不支持加密压缩包或 7z/RAR 格式")
+	errSevenZipMissing  = ErrSevenZipMissing
 )
 
 var findSevenZip = sync.OnceValues(func() (string, error) {
@@ -59,6 +62,13 @@ func ArchiveWithPassword(ctx context.Context, root *os.Root, parts []string, pas
 		}
 		return listWithSevenZip(ctx, root, parts, password)
 	}
+	if errors.Is(err, ErrCorruptArchive) {
+		if _, toolErr := findSevenZip(); toolErr == nil {
+			if fallback, fbErr := listWithSevenZip(ctx, root, parts, password); fbErr == nil || errors.Is(fbErr, ErrPasswordRequired) {
+				return fallback, fbErr
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -70,8 +80,8 @@ func ExtractWithPassword(ctx context.Context, root *os.Root, parts, destination 
 	if !validPassword(password) {
 		return errUnsafe
 	}
-	if len(parts) == 0 || len(destination) == 0 || !valid(destination) {
-		return errUnsafe
+	if len(parts) == 0 || len(destination) == 0 || !fsroot.LocalPath(destination) {
+		return ErrUnsafePath
 	}
 	if isSevenZipExt(parts[len(parts)-1]) {
 		return extractWithSevenZip(ctx, root, parts, destination, password)
@@ -83,6 +93,16 @@ func ExtractWithPassword(ctx context.Context, root *os.Root, parts, destination 
 		}
 		return extractWithSevenZip(ctx, root, parts, destination, password)
 	}
+	if errors.Is(err, errNeedSevenZip) {
+		return extractWithSevenZip(ctx, root, parts, destination, password)
+	}
+	if errors.Is(err, ErrCorruptArchive) {
+		if _, toolErr := findSevenZip(); toolErr == nil {
+			if fbErr := extractWithSevenZip(ctx, root, parts, destination, password); fbErr == nil || errors.Is(fbErr, ErrPasswordRequired) {
+				return fbErr
+			}
+		}
+	}
 	return err
 }
 
@@ -91,7 +111,7 @@ func listWithSevenZip(ctx context.Context, root *os.Root, parts []string, passwo
 	if err != nil {
 		return nil, err
 	}
-	f, err := open(ctx, root, parts)
+	f, err := openLocal(ctx, root, parts)
 	if err != nil {
 		return nil, err
 	}
@@ -100,10 +120,10 @@ func listWithSevenZip(ctx context.Context, root *os.Root, parts []string, passwo
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, errUnsafe
 	}
-	if info.Size() > maxArchive {
+	if info.Size() > maxPreviewArchive {
 		return nil, errLimit
 	}
-	rawEntries, err := runSevenZipList(ctx, tool, f, password)
+	rawEntries, err := runSevenZipList(ctx, tool, f, password, true)
 	if err != nil {
 		return nil, err
 	}
@@ -114,13 +134,13 @@ func listWithSevenZip(ctx context.Context, root *os.Root, parts []string, passwo
 	return out, nil
 }
 
-func runSevenZipList(ctx context.Context, tool string, f *os.File, password string) ([]sevenZipEntry, error) {
+func runSevenZipList(ctx context.Context, tool string, f *os.File, password string, preview bool) ([]sevenZipEntry, error) {
 	subCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(subCtx, tool, "l", "-slt", "-ba", "-y", "-sccUTF-8", "--", "/proc/self/fd/3")
 	archiveCommand(cmd, f, password)
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &limitedWriter{w: &stdout, limit: 8 << 20}
+	cmd.Stdout = &limitedWriter{w: &stdout, limit: 64 << 20}
 	cmd.Stderr = &limitedWriter{w: &stderr, limit: 64 << 10}
 	err := cmd.Run()
 	if ctx.Err() != nil {
@@ -130,9 +150,9 @@ func runSevenZipList(ctx context.Context, tool string, f *os.File, password stri
 		if looksLikePasswordError(stderr.String()) || looksLikePasswordError(stdout.String()) {
 			return nil, ErrPasswordRequired
 		}
-		return nil, errUnsafe
+		return nil, ErrCorruptArchive
 	}
-	entries, encrypted, err := parseSevenZipListingRaw(stdout.Bytes())
+	entries, encrypted, err := parseSevenZipListingRaw(stdout.Bytes(), preview)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +176,7 @@ type sevenZipEntry struct {
 
 // parseSevenZipListing parses `7z l -slt -ba` output and validates all safety and size invariants.
 func parseSevenZipListing(raw []byte) ([]ArchiveEntry, bool, error) {
-	parsed, encrypted, err := parseSevenZipListingRaw(raw)
+	parsed, encrypted, err := parseSevenZipListingRaw(raw, false)
 	if err != nil {
 		return nil, false, err
 	}
@@ -167,8 +187,8 @@ func parseSevenZipListing(raw []byte) ([]ArchiveEntry, bool, error) {
 	return entries, encrypted, nil
 }
 
-func parseSevenZipListingRaw(raw []byte) ([]sevenZipEntry, bool, error) {
-	limits := archiveLimits{seen: make(map[string]entryKind)}
+func parseSevenZipListingRaw(raw []byte, preview bool) ([]sevenZipEntry, bool, error) {
+	limits := archiveLimits{seen: make(map[string]entryKind), ignoreSize: preview}
 	entries := []sevenZipEntry{}
 	encrypted := false
 
@@ -197,20 +217,30 @@ func parseSevenZipListingRaw(raw []byte) ([]sevenZipEntry, bool, error) {
 		if b.encrypted {
 			encrypted = true
 		}
-		if b.hasLink || strings.HasPrefix(b.mode, "l") || (!b.folder && !b.hasSize) {
-			return errUnsafe
+		isLink := b.hasLink || strings.HasPrefix(b.mode, "l")
+		if isLink && !preview {
+			return ErrUnsupportedEntry
 		}
-		clean := strings.TrimPrefix(b.path, "./")
-		if b.folder {
-			if b.path == "." || (clean == "" && b.path == "./") {
-				return nil
-			}
-			clean = strings.TrimSuffix(clean, "/")
+		if !b.folder && !b.hasSize && !isLink {
+			return ErrCorruptArchive
+		}
+		clean, skip, err := cleanArchivePath(b.path, b.folder)
+		if err != nil {
+			return err
+		}
+		if skip {
+			return nil
+		}
+		if b.folder || isLink {
 			b.size = 0
 		}
-		e := ArchiveEntry{Name: clean, Size: b.size, Directory: b.folder}
-		if err := limits.add(e); err != nil {
+		e := ArchiveEntry{Name: clean, Size: b.size, Directory: b.folder, Symlink: isLink}
+		added, err := limits.addEntry(e)
+		if err != nil {
 			return err
+		}
+		if !added {
+			return nil
 		}
 		entries = append(entries, sevenZipEntry{ArchiveEntry: e, rawPath: b.path})
 		return nil
@@ -282,7 +312,7 @@ func extractWithSevenZip(ctx context.Context, root *os.Root, parts, destination 
 	if err != nil {
 		return err
 	}
-	srcFile, err := open(ctx, root, parts)
+	srcFile, err := openLocal(ctx, root, parts)
 	if err != nil {
 		return err
 	}
@@ -294,7 +324,7 @@ func extractWithSevenZip(ctx context.Context, root *os.Root, parts, destination 
 	if info.Size() > maxArchive {
 		return errLimit
 	}
-	entries, err := runSevenZipList(ctx, tool, srcFile, password)
+	entries, err := runSevenZipList(ctx, tool, srcFile, password, false)
 	if err != nil {
 		return err
 	}
