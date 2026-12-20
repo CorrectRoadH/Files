@@ -6,10 +6,14 @@ import {
   ClipboardCheck,
   Copy,
   Folder,
+  Monitor,
+  Moon,
   RefreshCw,
+  Sun,
   X,
 } from 'lucide-solid';
 import { json, message, type Entry, type Job, type PluginResult } from './api';
+import type { ThemeMode } from './theme';
 import { Modal } from './ui';
 
 export type Preferences = {
@@ -21,6 +25,7 @@ export type Preferences = {
   separate: boolean;
   hidden: boolean;
   hideVersions: boolean;
+  theme?: ThemeMode;
 };
 export const defaults: Preferences = {
   view: 'list',
@@ -31,6 +36,7 @@ export const defaults: Preferences = {
   separate: false,
   hidden: false,
   hideVersions: false,
+  theme: 'system',
 };
 export function PreferencesPanel(props: {
   prefs: Preferences;
@@ -42,8 +48,42 @@ export function PreferencesPanel(props: {
     ['separate', '逐个下载多个文件', '选择文件夹时仍会打包为 ZIP'],
     ['hideVersions', '隐藏历史版本标记', '仍可从文件菜单打开版本记录'],
   ] as const;
+  const themes: { value: ThemeMode; label: string }[] = [
+    { value: 'system', label: '跟随系统' },
+    { value: 'light', label: '浅色' },
+    { value: 'dark', label: '深色' },
+  ];
+  const currentTheme = () => props.prefs.theme || 'system';
   return (
     <div class="prefs">
+      <div class="prefs-row">
+        <div>
+          <strong>外观主题</strong>
+          <p>选择浅色、深色或自动跟随系统外观</p>
+        </div>
+        <div class="theme-switch" role="radiogroup" aria-label="外观主题">
+          <For each={themes}>
+            {(item) => (
+              <button
+                type="button"
+                role="radio"
+                aria-checked={currentTheme() === item.value}
+                classList={{ active: currentTheme() === item.value }}
+                onClick={() => props.save({ theme: item.value })}
+              >
+                {item.value === 'system' ? (
+                  <Monitor />
+                ) : item.value === 'light' ? (
+                  <Sun />
+                ) : (
+                  <Moon />
+                )}
+                <span>{item.label}</span>
+              </button>
+            )}
+          </For>
+        </div>
+      </div>
       <For each={toggles}>
         {([key, label, hint]) => (
           <label>

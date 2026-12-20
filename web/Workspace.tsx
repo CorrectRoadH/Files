@@ -1,51 +1,24 @@
 import {
-  createEffect,
   createMemo,
   createSignal,
-  For,
   Match,
-  on,
   onCleanup,
   onMount,
   Show,
   Switch,
-  type JSX,
 } from 'solid-js';
 import {
-  Archive,
   ArrowDownToLine,
-  ArrowUpFromLine,
-  Check,
-  ChevronsUpDown,
   CircleAlert,
   CircleCheck,
   ClipboardPaste,
-  Cloud,
-  Copy,
   FilePlus2,
-  Folder,
   FolderPlus,
-  HardDrive,
-  History,
-  Info,
-  Link2,
-  ListChecks,
-  LogOut,
   Menu,
-  Move,
-  Pencil,
-  Plug,
   Plus,
   Puzzle,
-  RefreshCw,
-  Scissors,
-  Search,
   Settings2,
-  Share2,
-  Star,
-  Trash2,
   Upload,
-  UserRound,
   X,
 } from 'lucide-solid';
 import {
@@ -55,7 +28,6 @@ import {
   request,
   saveAs,
   size,
-  type App,
   type Connection,
   type Entry,
   type Job,
@@ -67,7 +39,7 @@ import { Modal } from './ui';
 import Catalog from './Catalog';
 import PluginSettings, { type Remote } from './PluginSettings';
 import { contributions } from './Contributions';
-import { Browser, EntryIcon } from './Browser';
+import { Browser } from './Browser';
 import {
   defaults,
   Destination,
@@ -76,25 +48,18 @@ import {
   Tasks,
   type Preferences,
 } from './Panels';
+import Sidebar, { type Page } from './Sidebar';
+import SearchDialog from './SearchDialog';
+import { ContextMenu, MenuActions, type MenuContext, type MenuState } from './ContextMenu';
+import { applyTheme, cycleTheme, getStoredTheme, type ThemeMode } from './theme';
 import Accounts from './identity/Accounts';
 import { Shares, CreateShare } from './sharing/Shares';
 import Viewer, { supportsMedia } from './media/Viewer';
 import Editor, { isText } from './documents/Editor';
-import { SearchPanel, ArchivePanel, InfoPanel } from './library/Library';
+import { ArchivePanel, InfoPanel } from './library/Library';
 import TrashPanel from './trash/TrashPanel';
 import Uploader, { droppedFiles, type Upload as UploadFile } from './uploads/Uploader';
 
-type Page =
-  | 'local'
-  | 'remote'
-  | 'plugins'
-  | 'settings'
-  | 'page'
-  | 'trash'
-  | 'account'
-  | 'preferences'
-  | 'shares'
-  | 'jobs';
 type Dialog =
   | 'upload'
   | 'search'
@@ -112,9 +77,9 @@ type Dialog =
   | 'media'
   | 'preview';
 type Focus = { kind: Dialog; items: Entry[]; uploads?: UploadFile[]; destination?: string[] };
-type MenuState = { items: Entry[]; x: number; y: number };
 type Clipboard = { directory: string[]; items: Entry[]; move: boolean };
 type Preview = { text?: string; url?: string };
+
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((s, i) => b[i] === s);
 const translated: Record<Page, string> = {
   local: '本地文件',
@@ -140,7 +105,7 @@ export default function Workspace(props: {
   const [path, setPath] = createSignal<string[]>([]);
   const [entries, setEntries] = createSignal<Entry[]>([]);
   const [busy, setBusy] = createSignal(false);
-  const [prefs, setPrefs] = createSignal<Preferences>(defaults);
+  const [prefs, setPrefs] = createSignal<Preferences>({ ...defaults, theme: getStoredTheme() });
   const [filter, setFilter] = createSignal('');
   const [selected, setSelected] = createSignal<Entry[]>([]);
   const [menu, setMenu] = createSignal<MenuState>();
@@ -156,12 +121,12 @@ export default function Workspace(props: {
   const [notice, setNotice] = createSignal('');
   const [jobs, setJobs] = createSignal<Job[]>([]);
   const [uploadBusy, setUploadBusy] = createSignal(false);
+
   const local = () => view() === 'local';
   const files = () => local() || view() === 'remote';
   const rootLabel = () => remote()?.location.label || '本地文件';
   const activeApp = () => props.session.apps.find((a) => a.id === plugin() && a.enabled);
   const currentProvider = () => props.session.providers.find((p) => p.id === plugin() && p.enabled);
-  const enabled = () => props.session.providers.filter((p) => p.manifest && p.enabled);
   const title = () =>
     view() === 'settings'
       ? (activeApp()?.name || '插件') + ' 设置'
@@ -179,8 +144,8 @@ export default function Workspace(props: {
   const pathOf = (e: Entry) => [...path(), e.name];
   const activeJobs = () => jobs().filter((j) => ['queued', 'running'].includes(j.status));
   const visible = createMemo(() => {
-    const q = filter().toLowerCase().trim(),
-      p = prefs();
+    const q = filter().toLowerCase().trim();
+    const p = prefs();
     return entries()
       .filter((e) => (p.hidden || !e.name.startsWith('.')) && e.name.toLowerCase().includes(q))
       .sort(
@@ -194,11 +159,16 @@ export default function Workspace(props: {
                 : a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' })),
       );
   });
+
   let pending: AbortController | undefined;
   const life = new AbortController();
-  let noticeTimer: number | undefined, idleTimer: number | undefined, jobTimer: number | undefined;
-  let anchor = '',
-    dragging: Clipboard | undefined;
+  let noticeTimer: number | undefined;
+  let idleTimer: number | undefined;
+  let jobTimer: number | undefined;
+  let anchor = '';
+  let dragging: Clipboard | undefined;
+  let main!: HTMLElement;
+
   function notify(text: string) {
     clearTimeout(noticeTimer);
     setNotice(text);
@@ -207,6 +177,7 @@ export default function Workspace(props: {
   function alert(e: unknown) {
     setError(message(e));
   }
+
   const ext = contributions(
     () => props.session,
     () => {
@@ -215,12 +186,19 @@ export default function Workspace(props: {
     },
     notify,
   );
+
   let saving = Promise.resolve();
   function save(changes: Partial<Preferences>) {
     const next = { ...prefs(), ...changes };
     setPrefs(next);
+    if ('theme' in changes && next.theme) {
+      applyTheme(next.theme, true);
+    }
+    const hasServerChanges = Object.keys(changes).some((key) => key !== 'theme');
+    if (!hasServerChanges) return;
+    const { theme: _theme, ...serverPrefs } = next;
     saving = saving
-      .then(() => json<Preferences>('workspace/save', next, life.signal))
+      .then(() => json<Preferences>('workspace/save', serverPrefs, life.signal))
       .then(() => {})
       .catch((e) => {
         if (!life.signal.aborted) alert(e);
@@ -270,12 +248,13 @@ export default function Workspace(props: {
   function dialog(kind: Dialog, items: Entry[] = []) {
     setMenu();
     setAdd(false);
+    setSidebar(false);
     setFocus({ kind, items });
   }
   function pick(entry: Entry, event?: MouseEvent) {
     if (event?.shiftKey && anchor) {
-      const a = visible().findIndex((e) => e.name === anchor),
-        b = visible().indexOf(entry);
+      const a = visible().findIndex((e) => e.name === anchor);
+      const b = visible().indexOf(entry);
       if (a >= 0 && b >= 0) {
         setSelected(visible().slice(Math.min(a, b), Math.max(a, b) + 1));
         return;
@@ -297,8 +276,6 @@ export default function Workspace(props: {
     setAdd(false);
     setMenu(m);
   }
-  let main!: HTMLElement;
-  let navList!: HTMLDivElement;
   function clearView() {
     if (main) main.scrollTop = 0;
     cancel();
@@ -388,7 +365,7 @@ export default function Workspace(props: {
   }
   function applyRows(dir: string[], rows: Entry[], push = true) {
     const changed = !same(dir, path());
-    if (changed) main.scrollTop = 0;
+    if (changed && main) main.scrollTop = 0;
     setEntries(rows);
     setPath(dir);
     setFilter('');
@@ -600,8 +577,9 @@ export default function Workspace(props: {
     }
   }
 
-  let loadingJobs = false,
-    refreshJobsAgain = false;
+  let loadingJobs = false;
+  let refreshJobsAgain = false;
+  let jobsInitialized = false;
   async function loadJobs() {
     if (loadingJobs) {
       refreshJobsAgain = true;
@@ -638,7 +616,7 @@ export default function Workspace(props: {
       refreshJobsAgain = false;
     }
   }
-  let jobsInitialized = false;
+
   async function logout() {
     try {
       await json('logout');
@@ -648,8 +626,17 @@ export default function Workspace(props: {
       alert(e);
     }
   }
+
+  function copyItems(items: Entry[], move: boolean) {
+    setClipboard({ items, directory: path(), move });
+    setMenu();
+    notify((move ? '已剪切 ' : '已复制 ') + items.length + ' 项，可在目标文件夹粘贴');
+  }
+
   function shortcut(e: KeyboardEvent) {
     idle();
+    const key = e.key.toLowerCase();
+    const hot = e.ctrlKey || e.metaKey;
     if (e.key === 'Escape') {
       if (e.isComposing || document.querySelector('dialog[open]') || e.defaultPrevented) return;
       if (menu()) setMenu();
@@ -660,6 +647,18 @@ export default function Workspace(props: {
       else clear();
       return;
     }
+    if (hot && key === 'k' && !e.isComposing && !document.querySelector('dialog[open]')) {
+      if (focus()?.kind === 'search') {
+        e.preventDefault();
+        closeDialog();
+        return;
+      }
+      if (!focus()) {
+        e.preventDefault();
+        dialog('search');
+        return;
+      }
+    }
     if (
       !files() ||
       focus() ||
@@ -669,9 +668,7 @@ export default function Workspace(props: {
         e.target.closest('input,textarea,select,[contenteditable],dialog'))
     )
       return;
-    const key = e.key.toLowerCase(),
-      hot = e.ctrlKey || e.metaKey,
-      items = selected();
+    const items = selected();
     if (hot && key === 'a') {
       e.preventDefault();
       selectAll();
@@ -689,8 +686,7 @@ export default function Workspace(props: {
       else if (key === 'arrowdown')
         nextIndex = currentIndex < 0 ? 0 : Math.min(listRows.length - 1, currentIndex + 1);
       else
-        nextIndex =
-          currentIndex < 0 ? listRows.length - 1 : Math.max(0, currentIndex - 1);
+        nextIndex = currentIndex < 0 ? listRows.length - 1 : Math.max(0, currentIndex - 1);
       const target = listRows[nextIndex];
       if (e.shiftKey && anchor) {
         const a = listRows.findIndex((r) => r.name === anchor);
@@ -714,17 +710,16 @@ export default function Workspace(props: {
       void list(path().slice(0, -1));
       return;
     }
-    if (key === 'enter' && items.length === 1 && !(e.target as Element)?.closest('button:not(.check)')) {
+    if (
+      key === 'enter' &&
+      items.length === 1 &&
+      !(e.target as Element)?.closest('button:not(.check)')
+    ) {
       e.preventDefault();
       void openEntry(items[0]);
       return;
     }
     if (!local()) return;
-    if (hot && key === 'k') {
-      e.preventDefault();
-      dialog('search');
-      return;
-    }
     if (hot && (key === 'c' || key === 'x') && items.length) {
       e.preventDefault();
       copyItems(items, key === 'x');
@@ -739,17 +734,14 @@ export default function Workspace(props: {
       dialog('rename', items);
     if (key === 'delete' && items.length && removable()) dialog('trash', items);
   }
-  function copyItems(items: Entry[], move: boolean) {
-    setClipboard({ items, directory: path(), move });
-    setMenu();
-    notify((move ? '已剪切 ' : '已复制 ') + items.length + ' 项，可在目标文件夹粘贴');
-  }
+
   function externalClick(e: PointerEvent) {
     const target = e.target as Element;
     if (!target.closest('.context-menu')) setMenu();
     if (!target.closest('.create-menu')) setAdd(false);
     idle();
   }
+
   async function checkSession() {
     if (document.hidden || life.signal.aborted) return;
     try {
@@ -777,27 +769,19 @@ export default function Workspace(props: {
                 p.enabled &&
                 p.locations?.some((l) => l.id === remote()?.location.id),
             ));
-        if (invalidView) {
-          navigate('local');
-        }
+        if (invalidView) navigate('local');
         notify('权限或插件状态已变化，已刷新');
       }
     } catch {
       /* Session expiry is handled by the shared client. */
     }
   }
+
   function hide() {
     clearView();
     setClipboard();
   }
-  // After connecting from a settings page the location may be far above
-  // the scrolled menu. Recheck when the mobile drawer becomes visible too.
-  createEffect(
-    on([view, plugin, remote, sidebar], () => {
-      const active = navList.querySelector('button[aria-current]');
-      active?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    }),
-  );
+
   function applyHash() {
     const [page, ...parts] = location.hash.replace(/^#\/?/, '').split('/');
     const app = props.session.apps.find((a) => a.enabled && a.id === parts[0]);
@@ -828,6 +812,7 @@ export default function Workspace(props: {
     }
     void list([], true, '', false);
   }
+
   let interval: number | undefined;
   onMount(async () => {
     window.addEventListener('keydown', shortcut);
@@ -837,7 +822,10 @@ export default function Workspace(props: {
     document.addEventListener('visibilitychange', checkSession);
     interval = window.setInterval(checkSession, 45000);
     try {
-      setPrefs(await json<Preferences>('workspace/preferences', {}, life.signal));
+      const loaded = await json<Preferences>('workspace/preferences', {}, life.signal);
+      const theme: ThemeMode = loaded.theme || getStoredTheme();
+      setPrefs({ ...defaults, ...loaded, theme });
+      applyTheme(theme, false);
     } catch (e) {
       if (!life.signal.aborted) alert(e);
     }
@@ -860,216 +848,31 @@ export default function Workspace(props: {
     if (preview()?.url) URL.revokeObjectURL(preview()!.url!);
   });
 
-  function MenuActions(p: { items: Entry[]; compact?: boolean }) {
-    const many = () => p.items.length > 1,
-      one = () => p.items[0];
-    const any = () => p.items.length > 0;
-    const all = (right: Right) => local() && p.items.every((e) => can(e, right));
-    const downloadOK = () =>
-      local() ? all('download') : p.items.every((e) => !e.directory && e.size <= 32 * 1024 * 1024);
-    const zipped = () => local() && (p.items.some((x) => x.directory) || (many() && !prefs().separate));
-
-    return (
-      <>
-        <Show
-          when={any()}
-          fallback={
-            <>
-              <Show when={writable()}>
-                <button onClick={() => dialog('new')}>
-                  <FilePlus2 />
-                  新建文件
-                </button>
-                <button onClick={() => dialog('mkdir')}>
-                  <FolderPlus />
-                  新建文件夹
-                </button>
-                <button onClick={() => dialog('upload')}>
-                  <Upload />
-                  上传
-                </button>
-                <Show when={clipboard()}>
-                  <button
-                    onClick={() => {
-                      setMenu();
-                      void transfer(clipboard()!, path()).catch(alert);
-                    }}
-                  >
-                    <ClipboardPaste />
-                    粘贴
-                  </button>
-                </Show>
-              </Show>
-              <button
-                onClick={() => {
-                  setMenu();
-                  reload();
-                }}
-              >
-                <RefreshCw />
-                刷新
-              </button>
-              <Show when={local()}>
-                <button onClick={() => dialog('info')}>
-                  <Info />
-                  当前位置详情
-                </button>
-                <ext.Actions
-                  slot="background"
-                  directory={path()}
-                  items={[]}
-                  done={() => setMenu()}
-                />
-              </Show>
-            </>
-          }
-        >
-          <Show when={!many() && !p.compact}>
-            <button onClick={() => void openEntry(one())}>
-              <Folder />
-              打开
-            </button>
-          </Show>
-          <Show when={downloadOK() && (!zipped() || !props.session.restricted)}>
-            <button
-              onClick={() => {
-                setMenu();
-                if (zipped()) zip(p.items);
-                else downloadMany(p.items);
-              }}
-            >
-              <ArrowDownToLine />
-              {zipped() ? '下载 ZIP' : '下载'}
-            </button>
-          </Show>
-          <Show
-            when={
-              many() &&
-              local() &&
-              downloadOK() &&
-              !props.session.restricted &&
-              !p.items.some((x) => x.directory)
-            }
-          >
-            <button
-              onClick={() => {
-                setMenu();
-                if (zipped()) downloadMany(p.items);
-                else zip(p.items);
-              }}
-            >
-              <Archive />
-              {zipped() ? '分别下载' : '下载 ZIP'}
-            </button>
-          </Show>
-          <Show when={downloadOK() && (!local() || writable())}>
-            <button onClick={() => dialog('import', p.items)}>
-              <Copy />
-              {local() ? '复制到…' : '复制到本地'}
-            </button>
-          </Show>
-          <Show when={all('delete') && writable() && downloadOK()}>
-            <button onClick={() => dialog('move', p.items)}>
-              <Move />
-              移动到…
-            </button>
-            <Show when={!many() && !p.compact}>
-              <button onClick={() => dialog('rename', p.items)}>
-                <Pencil />
-                重命名
-              </button>
-            </Show>
-          </Show>
-          <Show when={!p.compact && local() && downloadOK()}>
-            <button onClick={() => copyItems(p.items, false)}>
-              <Copy />
-              复制
-            </button>
-            <Show when={all('delete') && writable()}>
-              <button onClick={() => copyItems(p.items, true)}>
-                <Scissors />
-                剪切
-              </button>
-            </Show>
-          </Show>
-          <Show when={local() && !many()}>
-            <Show when={one().directory}>
-              <button
-                onClick={() => {
-                  star(pathOf(one()));
-                  setMenu();
-                }}
-              >
-                <Star />
-                {isFavorite(pathOf(one())) ? '取消收藏' : '收藏'}
-              </button>
-            </Show>
-            <Show when={downloadOK() && !props.session.restricted}>
-              <button onClick={() => dialog('share', p.items)}>
-                <Share2 />
-                分享
-              </button>
-            </Show>
-            <button onClick={() => dialog('info', p.items)}>
-              <Info />
-              详细信息
-            </button>
-            <Show when={!one().directory && downloadOK() && isText(one().name)}>
-              <button onClick={() => dialog('history', p.items)}>
-                <History />
-                历史版本
-              </button>
-            </Show>
-          </Show>
-          <Show when={local() && downloadOK()}>
-            <ext.Actions
-              slot={p.compact ? ['selection', 'toolbar'] : many() ? 'selection' : 'menu'}
-              items={p.items}
-              directory={path()}
-              done={() => setMenu()}
-            />
-          </Show>
-          <Show when={all('delete') && removable()}>
-            <button class="subtle-danger" onClick={() => dialog('trash', p.items)}>
-              <Trash2 />
-              移入回收站
-            </button>
-          </Show>
-        </Show>
-      </>
-    );
-  }
-  function ContextMenu(p: { m: MenuState }) {
-    let el!: HTMLDivElement;
-    onMount(() => {
-      const width = el.offsetWidth,
-        height = el.offsetHeight;
-      el.style.left = Math.max(8, Math.min(window.innerWidth - width - 10, p.m.x)) + 'px';
-      el.style.top = Math.max(8, Math.min(window.innerHeight - height - 10, p.m.y)) + 'px';
-      el.querySelector('button')?.focus({ preventScroll: true });
-    });
-    return (
-      <div
-        class="context-menu"
-        role="menu"
-        ref={el}
-        onContextMenu={(e) => e.preventDefault()}
-        onKeyDown={(e) => {
-          if (!['ArrowDown', 'ArrowUp'].includes(e.key)) return;
-          e.preventDefault();
-          const buttons = Array.from(
-            el.querySelectorAll('button:not(:disabled)'),
-          ) as HTMLButtonElement[];
-          const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
-          buttons[
-            (i + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
-          ]?.focus();
-        }}
-      >
-        <MenuActions items={p.m.items} />
-      </div>
-    );
-  }
+  const menuCtx: MenuContext = {
+    local,
+    writable,
+    removable,
+    restricted: () => !!props.session.restricted,
+    separate: () => prefs().separate,
+    hasClipboard: () => !!clipboard(),
+    path,
+    pathOf,
+    isFavorite,
+    closeMenu: () => setMenu(),
+    openDialog: (kind, items = []) => dialog(kind, items),
+    openEntry: (entry) => void openEntry(entry),
+    paste: () => {
+      if (clipboard()) void transfer(clipboard()!, path()).catch(alert);
+    },
+    reload,
+    zip,
+    downloadMany,
+    copyItems,
+    star,
+    renderExtensions: (slot, items) => (
+      <ext.Actions slot={slot} items={items} directory={path()} done={() => setMenu()} />
+    ),
+  };
 
   function DialogContent(p: { kind: Dialog }) {
     const current = () => focus();
@@ -1107,6 +910,14 @@ export default function Workspace(props: {
       actions: extra('inspector'),
     });
     switch (mode) {
+      case 'search':
+        return (
+          <SearchDialog
+            currentPath={local() ? path() : []}
+            onClose={() => closeDialog()}
+            onOpen={showPath}
+          />
+        );
       case 'new':
       case 'mkdir':
       case 'rename':
@@ -1123,7 +934,11 @@ export default function Workspace(props: {
               else {
                 const oldPath = openPath();
                 await json('providers/local/move', { path: oldPath, destination: next });
-                if (prefs().favorites.some((f) => f.length >= oldPath.length && oldPath.every((s, i) => f[i] === s))) {
+                if (
+                  prefs().favorites.some(
+                    (f) => f.length >= oldPath.length && oldPath.every((s, i) => f[i] === s),
+                  )
+                ) {
                   save({
                     favorites: prefs().favorites.map((f) =>
                       f.length >= oldPath.length && oldPath.every((s, i) => f[i] === s)
@@ -1193,10 +1008,15 @@ export default function Workspace(props: {
                       } else {
                         const target = openPath();
                         await json('providers/local/trash', { path: target });
-                        if (prefs().favorites.some((f) => f.length >= target.length && target.every((s, i) => f[i] === s))) {
+                        if (
+                          prefs().favorites.some(
+                            (f) => f.length >= target.length && target.every((s, i) => f[i] === s),
+                          )
+                        ) {
                           save({
                             favorites: prefs().favorites.filter(
-                              (f) => !(f.length >= target.length && target.every((s, i) => f[i] === s)),
+                              (f) =>
+                                !(f.length >= target.length && target.every((s, i) => f[i] === s)),
                             ),
                           });
                         }
@@ -1275,9 +1095,6 @@ export default function Workspace(props: {
             }}
           >
             <Switch>
-              <Match when={mode === 'search'}>
-                <SearchPanel {...common()} />
-              </Match>
               <Match when={mode === 'info'}>
                 <InfoPanel {...common()} />
               </Match>
@@ -1296,147 +1113,32 @@ export default function Workspace(props: {
         );
     }
   }
-  function Nav(p: { page: Page; label: string; icon: JSX.Element; id?: string; count?: number }) {
-    const active = () => view() === p.page && (!p.id || p.id === plugin());
-    return (
-      <button
-        classList={{ active: active() }}
-        aria-current={active() ? 'page' : undefined}
-        onClick={() => navigate(p.page, p.id)}
-      >
-        {p.icon}
-        <span>{p.label}</span>
-        <Show when={p.count}>
-          <b>{p.count}</b>
-        </Show>
-      </button>
-    );
-  }
+
   return (
     <div class="app" classList={{ 'show-nav': sidebar() }}>
       <Show when={sidebar()}>
         <button class="shade" aria-label="关闭导航" onClick={() => setSidebar(false)} />
       </Show>
-      <aside class="side">
-        <div class="brand">
-          <img src="/files.svg" width="31" height="31" alt="" />
-          <h1>Files</h1>
-          <button class="mobile-only" aria-label="收起侧栏" onClick={() => setSidebar(false)}>
-            <X />
-          </button>
-        </div>
-        <div class="side-scroll" ref={navList}>
-          <section class="side-card">
-            <small>位置</small>
-            <Nav page="local" icon={<HardDrive />} label="本地文件" />
-            <For each={enabled().filter((p) => p.manifest?.provider)}>
-              {(provider) => (
-                <For
-                  each={provider.locations}
-                  fallback={
-                    <button onClick={() => configure(provider.id)}>
-                      <Cloud />
-                      <span>{provider.label}</span>
-                      <Plus />
-                    </button>
-                  }
-                >
-                  {(location) => (
-                    <button
-                      classList={{ active: remote()?.location.id === location.id }}
-                      aria-current={remote()?.location.id === location.id ? 'location' : undefined}
-                      title={provider.label + ' · ' + location.label}
-                      onClick={() => void connect(provider, location)}
-                    >
-                      <Cloud />
-                      <span>{location.label}</span>
-                      <Show when={remote()?.location.id === location.id}>
-                        <i />
-                      </Show>
-                    </button>
-                  )}
-                </For>
-              )}
-            </For>
-          </section>
-          <Show when={prefs().favorites.length}>
-            <section class="side-card">
-              <small>收藏</small>
-              <For each={prefs().favorites}>
-                {(dir) => (
-                  <div class="fav-row">
-                    <button
-                      title={dir.join(' / ')}
-                      onClick={() => selectLocal(dir)}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={(e) => void drop(e, dir)}
-                    >
-                      <Star />
-                      <span>{dir.at(-1)}</span>
-                    </button>
-                    <button
-                      class="fav-remove"
-                      title="移除收藏"
-                      aria-label={'取消收藏 ' + dir.join(' / ')}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        star(dir);
-                      }}
-                    >
-                      <X />
-                    </button>
-                  </div>
-                )}
-              </For>
-            </section>
-          </Show>
-          <section class="side-card">
-            <small>工作区</small>
-            <Nav page="shares" label="分享" icon={<Link2 />} />
-            <Nav page="jobs" label="后台任务" icon={<ListChecks />} count={activeJobs().length} />
-            <Show when={props.session.rights.includes('delete') && !props.session.restricted}>
-              <Nav page="trash" label="回收站" icon={<Trash2 />} />
-            </Show>
-            <For each={props.session.apps.filter((a) => a.page && a.enabled)}>
-              {(app) => <Nav page="page" id={app.id} label={app.page!} icon={<Puzzle />} />}
-            </For>
-          </section>
-          <section class="side-card">
-            <small>设置</small>
-            <Nav page="preferences" label="偏好设置" icon={<Settings2 />} />
-            <Show when={props.session.admin}>
-              <Nav page="plugins" label="插件" icon={<Plug />} />
-              <For each={enabled().filter((p) => p.configurable)}>
-                {(provider) => (
-                  <Nav
-                    page="settings"
-                    id={provider.id}
-                    label={provider.label + ' 设置'}
-                    icon={<Settings2 />}
-                  />
-                )}
-              </For>
-            </Show>
-          </section>
-        </div>
-        <div class="identity-bar">
-          <button
-            class="profile"
-            classList={{ active: view() === 'account' }}
-            onClick={() => navigate('account')}
-            aria-label="账号与安全"
-          >
-            <div class="avatar">{props.session.user.slice(0, 1).toUpperCase()}</div>
-            <div>
-              <span>{props.session.user}</span>
-              <small>{props.session.admin ? '管理员' : '个人账号'}</small>
-            </div>
-          </button>
-          <button title="退出登录" aria-label="退出登录" onClick={() => void logout()}>
-            <LogOut />
-          </button>
-        </div>
-      </aside>
+      <Sidebar
+        session={props.session}
+        view={view()}
+        plugin={plugin()}
+        remote={remote()}
+        favorites={prefs().favorites}
+        activeJobs={activeJobs().length}
+        sidebarOpen={sidebar()}
+        theme={prefs().theme || 'system'}
+        onCloseMobile={() => setSidebar(false)}
+        onNavigate={(page, id) => navigate(page, id)}
+        onConfigure={(id, conn) => configure(id, conn)}
+        onConnect={(provider, loc) => void connect(provider, loc)}
+        onSelectLocal={selectLocal}
+        onStar={star}
+        onDrop={(e, dir) => void drop(e, dir)}
+        onSearch={() => dialog('search')}
+        onCycleTheme={() => save({ theme: cycleTheme(prefs().theme || 'system') })}
+        onLogout={() => void logout()}
+      />
       <main class="workspace" classList={{ 'is-browser': files() }} ref={main}>
         <Show when={!files()}>
           <header class="topbar">
@@ -1499,7 +1201,11 @@ export default function Workspace(props: {
                 <div class="header-actions">
                   <Show when={writable()}>
                     <div class="create-menu">
-                      <button class="secondary" aria-expanded={add()} onClick={() => setAdd(!add())}>
+                      <button
+                        class="secondary"
+                        aria-expanded={add()}
+                        onClick={() => setAdd(!add())}
+                      >
                         <Plus />
                         新建
                       </button>
@@ -1548,7 +1254,6 @@ export default function Workspace(props: {
               download={download}
               history={(e) => dialog('history', [e])}
               star={() => star(path())}
-              search={() => dialog('search')}
               drag={drag}
               drop={drop}
               toolbar={
@@ -1566,7 +1271,7 @@ export default function Workspace(props: {
               }
               actions={
                 <Show when={selected().length}>
-                  <MenuActions items={selected()} compact />
+                  <MenuActions items={selected()} compact ctx={menuCtx} />
                 </Show>
               }
             />
@@ -1617,7 +1322,7 @@ export default function Workspace(props: {
         </Switch>
       </main>
       <Show when={menu()} keyed>
-        {(m) => <ContextMenu m={m} />}
+        {(m) => <ContextMenu m={m} ctx={menuCtx} />}
       </Show>
       <Show when={focus()?.kind} keyed>
         {(kind) => <DialogContent kind={kind} />}

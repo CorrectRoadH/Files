@@ -148,29 +148,29 @@
   padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--line);
-  background: #f7f9fa;
+  background: var(--panel-3);
   color: var(--muted);
   white-space: nowrap;
 }
 .pui-tag.tone-accent {
-  border-color: #b2dbff;
-  background: #e5f3ff;
-  color: #0067c2;
+  border-color: rgba(43, 139, 242, 0.35);
+  background: var(--wash);
+  color: var(--accent);
 }
 .pui-tag.tone-success {
-  border-color: #bbf7d0;
-  background: #f0fdf4;
-  color: #15803d;
+  border-color: rgba(22, 163, 74, 0.32);
+  background: var(--success-bg);
+  color: var(--success-fg);
 }
 .pui-tag.tone-warning {
-  border-color: #fde68a;
-  background: #fffbeb;
-  color: #b45309;
+  border-color: rgba(217, 119, 6, 0.35);
+  background: rgba(217, 119, 6, 0.14);
+  color: var(--warning-fg);
 }
 .pui-tag.tone-danger {
-  border-color: #ffb899;
-  background: #ffeae1;
-  color: #d95016;
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger-text);
 }
 .pui-detail {
   display: flex;
@@ -195,7 +195,7 @@
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: #fafafa;
+  background: var(--panel-2);
 }
 .pui-meta-row {
   display: grid;
@@ -234,7 +234,7 @@
   flex: 1;
   height: 8px;
   border-radius: 999px;
-  background: #e6eaed;
+  background: var(--line);
   overflow: hidden;
   min-width: 60px;
 }
@@ -248,7 +248,7 @@
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: #f7f9fa;
+  background: var(--panel-3);
   color: var(--text-strong);
   max-height: 45dvh;
   overflow: auto;
