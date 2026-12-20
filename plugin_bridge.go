@@ -1,0 +1,208 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/CorrectRoadH/Files/internal/epub"
+	"github.com/CorrectRoadH/Files/internal/library"
+	"github.com/CorrectRoadH/Files/plugins"
+	"github.com/CorrectRoadH/Files/plugins/sdk"
+)
+
+func (s *server) services(a account, pluginID string, req sdk.Request, data plugins.Data, progress report, revision string) plugins.Bridge {
+	usedService := false
+	return func(ctx context.Context, method string, args []json.RawMessage) (any, error) {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		group, _, _ := strings.Cut(method, ".")
+		switch group {
+		case "store", "collections", "secrets", "cache":
+			return data.Call(ctx, method, args)
+		case "exec":
+			if method != "exec.run" {
+				return nil, plugins.ErrDenied
+			}
+			return s.execPluginCommand(ctx, a, pluginID, req, args)
+		case "http":
+			if method != "http.fetch" {
+				return nil, plugins.ErrDenied
+			}
+			return s.fetchPluginHTTP(ctx, args)
+		case "jobs":
+			var percent int
+			var label string
+			if len(args) != 2 || json.Unmarshal(args[0], &percent) != nil || json.Unmarshal(args[1], &label) != nil || len(label) > 512 || percent < 0 || percent > 100 {
+				return nil, plugins.ErrInvalid
+			}
+			if progress != nil {
+				progress(percent, label)
+			}
+			return nil, nil
+		}
+		var idx int
+		if len(args) == 0 || json.Unmarshal(args[0], &idx) != nil || idx < 0 || idx >= len(req.Items) {
+			return nil, plugins.ErrInvalid
+		}
+		item := req.Items[idx]
+		if !a.allow(item.Path, "download") {
+			return nil, plugins.ErrDenied
+		}
+		current, e := a.local.stat(item.Path)
+		if e != nil || current.Version != item.Version {
+			return nil, plugins.ErrStale
+		}
+		switch method {
+		case "files.stat":
+			return library.Stat(ctx, a.local.root, item.Path, true)
+		case "files.list":
+			if !item.Directory {
+				return nil, plugins.ErrInvalid
+			}
+			return a.local.List(ctx, plugins.Input{Path: item.Path})
+		case "files.archive":
+			entries, e := library.Archive(ctx, a.local.root, item.Path)
+			if e != nil {
+				return nil, e
+			}
+			list := []plugins.Entry{}
+			for _, entry := range entries {
+				list = append(list, plugins.Entry{Name: entry.Name, Size: entry.Size, Directory: entry.Directory})
+			}
+			return list, nil
+		case "services.request":
+			if usedService || progress != nil || len(args) != 1 || req.Hook != "run" {
+				return nil, plugins.ErrDenied
+			}
+			usedService = true
+			return s.requestService(ctx, a, revision, item, req)
+		}
+		f, info, e := a.local.open(item.Path)
+		if e != nil {
+			return nil, e
+		}
+		defer f.Close()
+		if info.Version != item.Version {
+			return nil, plugins.ErrStale
+		}
+		switch method {
+		case "files.hash":
+			h := sha256.New()
+			n, e := io.Copy(h, guardedReader{ctx, f})
+			st, statErr := f.Stat()
+			if e != nil || n != info.Size || statErr != nil || fileInfo(st).Version != item.Version {
+				return nil, plugins.ErrStale
+			}
+			return hex.EncodeToString(h.Sum(nil)), nil
+		case "files.text":
+			if info.Size > 1<<20 {
+				return nil, plugins.ErrInvalid
+			}
+			b, e := io.ReadAll(io.LimitReader(f, info.Size+1))
+			if e != nil || !utf8.Valid(b) || int64(len(b)) != info.Size {
+				return nil, plugins.ErrInvalid
+			}
+			return string(b), nil
+		case "files.ebook":
+			var chapter int
+			if len(args) > 1 && json.Unmarshal(args[1], &chapter) != nil {
+				return nil, plugins.ErrInvalid
+			}
+			return ebook(ctx, f, info.Size, chapter)
+		case "vault.inspect":
+			if !strings.HasSuffix(strings.ToLower(item.Name), ".hc") || !validSecret(req.Input) {
+				return nil, plugins.ErrInvalid
+			}
+			// Standard volume metadata only. One user-entered password is read on stdin.
+			out, e := runFileTool(ctx, f, "cryptsetup", req.Input, 16384, "tcryptDump", "--veracrypt", "--tries=1", "/proc/self/fd/3")
+			if e != nil {
+				return nil, e
+			}
+			var text []string
+			for _, line := range strings.Split(string(out), "\n") {
+				key, _, ok := strings.Cut(line, ":")
+				if !ok {
+					continue
+				}
+				switch strings.TrimSpace(key) {
+				case "Version", "Driver req.", "Sector size", "MK bits", "Cipher chain", "Cipher mode", "PBKDF2 hash":
+					text = append(text, strings.TrimSpace(line))
+				}
+			}
+			if len(text) == 0 {
+				return "已验证卷口令，未挂载。", nil
+			}
+			return strings.Join(text, "\n"), nil
+		}
+		return nil, plugins.ErrDenied
+	}
+}
+
+func validSecret(secret string) bool {
+	return secret != "" && len(secret) <= 1024 && !strings.ContainsAny(secret, "\x00\r\n")
+}
+
+type boundedWriter struct {
+	buf    bytes.Buffer
+	max    int
+	cancel context.CancelFunc
+}
+
+func (b *boundedWriter) Write(p []byte) (int, error) {
+	if len(p) > b.max-b.buf.Len() {
+		b.cancel()
+		return 0, plugins.ErrInvalid
+	}
+	return b.buf.Write(p)
+}
+
+func runFileTool(ctx context.Context, file *os.File, bin, password string, limit int, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 50*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = []string{"LC_ALL=C", "PATH=" + os.Getenv("PATH")}
+	cmd.ExtraFiles = []*os.File{file}
+	cmd.Dir = "/"
+	cmd.Stdin = strings.NewReader(password + "\n")
+	out := &boundedWriter{max: limit, cancel: cancel}
+	cmd.Stdout = out
+	cmd.WaitDelay = time.Second
+	if e := cmd.Run(); e != nil {
+		return nil, errors.New("工具执行失败")
+	}
+	return out.buf.Bytes(), ctx.Err()
+}
+
+// Parse only EPUB container metadata and the selected spine entry. Return
+// plain text so a book cannot load scripts, stylesheets or remote resources.
+func ebook(ctx context.Context, file *os.File, size int64, chapter int) (sdk.Result, error) {
+	var result sdk.Result
+	ch, err := epub.ReadChapterText(ctx, file, size, chapter)
+	if err != nil {
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		return result, plugins.ErrInvalid
+	}
+	result.Text = ch.Text
+	result.Title = ch.BookTitle + " · " + strconv.Itoa(ch.Index+1) + " / " + strconv.Itoa(ch.Total)
+	if ch.Index > 0 {
+		result.Choices = append(result.Choices, sdk.Choice{Label: "上一章", Value: strconv.Itoa(ch.Index - 1)})
+	}
+	if ch.Index+1 < ch.Total {
+		result.Choices = append(result.Choices, sdk.Choice{Label: "下一章", Value: strconv.Itoa(ch.Index + 1)})
+	}
+	return result, nil
+}

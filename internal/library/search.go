@@ -51,6 +51,13 @@ func Search(ctx context.Context, root *os.Root, dir []string, q string, content 
 			return nil, os.ErrPermission
 		}
 	}
+	if !content {
+		if hits, ok, err := defaultSearchIndex.search(ctx, root, dir, q, wildcard, allow); err != nil {
+			return nil, err
+		} else if ok {
+			return hits, nil
+		}
+	}
 	f, err := open(ctx, root, dir)
 	if err != nil {
 		return nil, err
