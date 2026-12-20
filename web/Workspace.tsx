@@ -92,7 +92,12 @@ type Focus = {
   vaultLocation?: Connection;
   initialError?: string;
 };
-type Clipboard = { directory: string[]; items: Entry[]; move: boolean };
+type Clipboard = {
+  directory: string[];
+  items: Entry[];
+  move: boolean;
+  source?: { providerId: string; locationId: string; revision?: string; label: string };
+};
 type Preview = { text?: string; url?: string };
 
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((s, i) => b[i] === s);
@@ -583,16 +588,45 @@ export default function Workspace(props: {
     });
   }
   async function transfer(clip: Clipboard, dest: string[], target?: CopyTarget) {
-    const { directory, items, move } = clip;
-    if (!local()) {
-      const r = remote()!;
+    const { directory, items, move, source } = clip;
+    // Same-remote move (e.g. SMB/VeraCrypt 移动到… or 剪切→粘贴)
+    if (
+      source &&
+      target?.providerId === source.providerId &&
+      target?.locationId === source.locationId
+    ) {
+      if (!move) {
+        throw Error('同一远程位置内暂仅支持「移动/剪切」，复制到本地或其它位置请切换目标');
+      }
+      for (const item of items) {
+        await json(
+          'providers/' + source.providerId + '/move',
+          {
+            id: source.locationId,
+            revision: source.revision,
+            path: [...directory, item.name],
+            destination: [...dest, item.name],
+          },
+          life.signal,
+        );
+      }
+      if (clip === clipboard()) setClipboard();
+      notify('已移动 ' + items.length + ' 项');
+      reload();
+      return;
+    }
+    // Remote → Local
+    if (source && !target?.providerId) {
+      if (move) {
+        throw Error('跨位置暂仅支持复制，请先复制再删除原文件');
+      }
       await json(
         'jobs/submit',
         {
           operation: 'remote-to-local',
-          provider: r.provider.id,
-          locationId: r.location.id,
-          revision: r.provider.revision,
+          provider: source.providerId,
+          locationId: source.locationId,
+          revision: source.revision,
           paths: items.map((i) => [...directory, i.name]),
           destination: dest,
         },
@@ -602,7 +636,11 @@ export default function Workspace(props: {
       void loadJobs();
       return;
     }
-    if (target?.providerId && target.locationId) {
+    // Local → Remote
+    if (!source && target?.providerId && target.locationId) {
+      if (move) {
+        throw Error('跨位置暂仅支持复制，请先复制再删除原文件');
+      }
       await json(
         'jobs/submit',
         {
@@ -619,6 +657,10 @@ export default function Workspace(props: {
       void loadJobs();
       return;
     }
+    if (source && target?.providerId) {
+      throw Error('暂不支持两个远程位置间直接传输，请先复制到本地');
+    }
+    // Local → Local
     const operation = move ? 'move' : 'import';
     await json(
       'jobs/submit',
@@ -628,6 +670,28 @@ export default function Workspace(props: {
     if (clip === clipboard() && move) setClipboard();
     notify('已加入后台任务');
     void loadJobs();
+  }
+  function currentRemoteTarget(): CopyTarget | undefined {
+    const r = remote();
+    if (local() || !r) return undefined;
+    return {
+      id: r.provider.id + ':' + r.location.id,
+      label: r.location.label,
+      providerId: r.provider.id,
+      locationId: r.location.id,
+      revision: r.provider.revision,
+      needSubdir: r.provider.id === 'smb' && !r.location.profile?.share,
+    };
+  }
+  function currentClipboardSource() {
+    const r = remote();
+    if (local() || !r) return undefined;
+    return {
+      providerId: r.provider.id,
+      locationId: r.location.id,
+      revision: r.provider.revision,
+      label: r.location.label,
+    };
   }
   function drag(ev: DragEvent, item: Entry) {
     if (!local() || !ev.dataTransfer) return;
@@ -718,7 +782,7 @@ export default function Workspace(props: {
   }
 
   function copyItems(items: Entry[], move: boolean) {
-    setClipboard({ items, directory: path(), move });
+    setClipboard({ items, directory: path(), move, source: currentClipboardSource() });
     setMenu();
     notify((move ? '已剪切 ' : '已复制 ') + items.length + ' 项，可在目标文件夹粘贴');
   }
@@ -808,20 +872,26 @@ export default function Workspace(props: {
       void openEntry(items[0]);
       return;
     }
-    if (!local()) return;
     if (hot && (key === 'c' || key === 'x') && items.length) {
+      if (key === 'x' && !writable()) return;
       e.preventDefault();
       copyItems(items, key === 'x');
       return;
     }
     if (hot && key === 'v' && clipboard() && writable()) {
       e.preventDefault();
-      void transfer(clipboard()!, path()).catch(alert);
+      void transfer(clipboard()!, path(), currentRemoteTarget()).catch(alert);
       return;
     }
-    if (key === 'f2' && items.length === 1 && can(items[0], 'delete') && can(items[0], 'write'))
-      dialog('rename', items);
-    if (key === 'delete' && items.length && removable()) dialog('trash', items);
+    if (key === 'f2' && items.length === 1) {
+      if (local() ? can(items[0], 'delete') && can(items[0], 'write') : isWritableRemote()) {
+        dialog('rename', items);
+      }
+    }
+    if (key === 'delete' && items.length) {
+      if (local() && removable()) dialog('trash', items);
+      else if (isWritableRemote()) dialog('vault-delete', items);
+    }
   }
 
   function externalClick(e: PointerEvent) {
@@ -952,16 +1022,33 @@ export default function Workspace(props: {
     openDialog: (kind, items = []) => dialog(kind, items),
     openEntry: (entry) => void openEntry(entry),
     paste: () => {
-      if (clipboard()) void transfer(clipboard()!, path()).catch(alert);
+      if (clipboard()) void transfer(clipboard()!, path(), currentRemoteTarget()).catch(alert);
     },
     reload,
     zip,
     downloadMany,
     copyItems,
     star,
-    renderExtensions: (slot, items) => (
-      <ext.Actions slot={slot} items={items} directory={path()} done={() => setMenu()} />
-    ),
+    renderExtensions: (slot, items) => {
+      const r = remote();
+      const loc =
+        !local() && r
+          ? {
+              provider: r.provider.id,
+              locationId: r.location.id,
+              locality: (r.provider.id === 'veracrypt' ? 'virtual' : 'remote') as 'virtual' | 'remote',
+            }
+          : { provider: 'local', locationId: 'local', locality: 'local' as const };
+      return (
+        <ext.Actions
+          slot={slot}
+          items={items}
+          directory={path()}
+          location={loc}
+          done={() => setMenu()}
+        />
+      );
+    },
   };
 
   function DialogContent(p: { kind: Dialog }) {
@@ -1522,22 +1609,26 @@ export default function Workspace(props: {
           );
         })();
       case 'move':
-      case 'import':
+      case 'import': {
+        const src = currentClipboardSource();
+        const fixed = mode === 'move' && !local() ? currentRemoteTarget() : undefined;
         return (
           <Destination
-            title={
-              (mode === 'move' ? '移动 ' : '复制 ') +
-              items().length +
-              (local() ? ' 项到…' : ' 项到本地文件')
-            }
-            initial={local() ? path() : []}
+            title={(mode === 'move' ? '移动 ' : '复制 ') + items().length + ' 项到…'}
+            initial={mode === 'move' || local() ? path() : []}
+            fixedTarget={fixed}
             targets={mode === 'import' && local() ? remoteTargets() : undefined}
             close={() => closeDialog()}
             onChoose={(dest, target) =>
-              transfer({ items: items(), directory: path(), move: mode === 'move' }, dest, target)
+              transfer(
+                { items: items(), directory: path(), move: mode === 'move', source: src },
+                dest,
+                target || fixed,
+              )
             }
           />
         );
+      }
       case 'trash':
         return (
           <Modal title="移入回收站" onClose={() => closeDialog()}>
@@ -1661,7 +1752,69 @@ export default function Workspace(props: {
           >
             <Switch>
               <Match when={mode === 'info'}>
-                <InfoPanel {...common()} />
+                <Show
+                  when={local()}
+                  fallback={(() => {
+                    const item = entry();
+                    const r = remote();
+                    const fullPath = [r?.location.label || '远程', ...(item ? openPath() : path())].join(' / ');
+                    return (
+                      <Modal title={item ? item.name : rootLabel()} onClose={() => closeDialog()}>
+                        <div class="stack">
+                          <div class="meta-rows">
+                            <div>
+                              <small>位置</small>
+                              <span>{fullPath}</span>
+                            </div>
+                            <div>
+                              <small>类型</small>
+                              <span>{!item || item.directory ? '文件夹' : '文件'}</span>
+                            </div>
+                            <Show when={item && !item.directory}>
+                              <div>
+                                <small>大小</small>
+                                <span>{size(item!.size)}</span>
+                              </div>
+                            </Show>
+                            <Show when={item?.modified}>
+                              <div>
+                                <small>修改时间</small>
+                                <span>{new Date(item!.modified!).toLocaleString('zh-CN')}</span>
+                              </div>
+                            </Show>
+                          </div>
+                          <div class="actions">
+                            <button
+                              type="button"
+                              class="secondary"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(fullPath);
+                                notify('已复制路径');
+                              }}
+                            >
+                              复制路径
+                            </button>
+                            <Show when={item && !item.directory}>
+                              <button
+                                type="button"
+                                class="primary"
+                                onClick={() => {
+                                  download(item!);
+                                  closeDialog();
+                                }}
+                              >
+                                <ArrowDownToLine />
+                                下载
+                              </button>
+                            </Show>
+                          </div>
+                        </div>
+                      </Modal>
+                    );
+                  })()}
+                >
+                  <InfoPanel {...common()} />
+                </Show>
               </Match>
               <Match when={mode === 'archive'}>
                 <ArchivePanel {...common()} />

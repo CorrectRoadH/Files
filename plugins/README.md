@@ -71,6 +71,50 @@ export function run(ctx: Files.Context): Files.Result {
 
 可用槽位 `slots`：`menu`（右键菜单）、`selection`（多选操作栏）、`background`（空白处菜单）、`toolbar`（顶部工具栏）、`inspector`（详情面板）、`preview`（预览操作栏）、`result`（任务结果后续操作）、`settings`（设置页）、`page`（独立页面顶栏）。
 
+### 存储位置上下文模型（`ctx.location`、`item.ext` 与 `action.localities`）
+
+在 Files 中，**本地文件、SMB/WebDAV、S3 对象存储与 VeraCrypt 加密卷都是「文件」**，共享统一的右键上下文与跨位置剪贴板。宿主不再一刀切隐藏远程文件上的插件，而是通过四个正交维度把当前存储特征交给插件（`ctx.location`），并自动在每个 `ctx.items[i]` 上注入规范化小写扩展名 `item.ext`（如 `"pdf"`、`"hc"`、`"md"`，目录或无后缀为 `""`）：
+
+| 维度 | 取值 | 含义与典型代表 |
+| --- | --- | --- |
+| `locality` | `'local'` / `'remote'` / `'virtual'` | `local`：本地磁盘；`remote`：网络协议（SMB / WebDAV / S3）；`virtual`：虚拟挂载容器（VeraCrypt `.hc`） |
+| `speed` | `'fast'` / `'slow'` | `fast`：低延迟随机访问（本地盘、本地加密卷）；`slow`：网络高延迟 I/O（SMB / WebDAV / S3） |
+| `medium` | `'posix'` / `'block'` / `'network'` / `'object'` / `'vault'` | 存储介质语义（POSIX 文件系统 / 块设备 / 网络共享 / 对象存储 / 加密容器） |
+| `capabilities` | `'read'` `'write'` `'randomRead'` `'localFD'` `'trash'` `'versions'` `'share'` | 当前位置支持的底层能力；需要本机 OS 文件描述符（`ctx.files.*`、`ctx.exec`、`ctx.services`、`ctx.vault`）的操作受 `localFD` 能力保护 |
+
+插件可通过**声明式快筛 + 运行时 `if` 细筛**两级控制是否出现在右键菜单中：
+
+1. **清单声明 `action.localities`**（缺省默认 `["local"]`，零 JS 开销）：
+   ```json
+   {
+     "id": "path",
+     "label": "复制路径",
+     "kind": "any",
+     "slots": ["menu", "selection"],
+     "localities": ["local", "remote", "virtual"]
+   }
+   ```
+2. **运行时钩子 `matches(ctx)` / `background(ctx)` 自由 `if` 判断**：
+   ```ts
+   export function matches(ctx: Files.Context): boolean {
+     const item = ctx.items[0];
+     if (!item || item.directory) return false;
+     // 按扩展名判断
+     if (!['json', 'md', 'txt'].includes(item.ext)) return false;
+     // 慢速网络存储上跳过超大文件
+     if (ctx.location.speed === 'slow' && item.size > 10 * 1024 * 1024) return false;
+     // 需要本机 FD 的 CLI 工具显式检查能力
+     // if (!ctx.location.capabilities.includes('localFD')) return false;
+     return true;
+   }
+
+   export function background(ctx: Files.Context): boolean {
+     // 慢速远程盘降低入队阈值
+     const limit = ctx.location.speed === 'slow' ? 1 << 20 : 8 << 20;
+     return ctx.items.some((i) => i.size >= limit);
+   }
+   ```
+
 ---
 
 ## 3. 官方标签体系（`tags`）

@@ -250,12 +250,14 @@ export function Destination(props: {
   title: string;
   initial: string[];
   targets?: CopyTarget[];
+  fixedTarget?: CopyTarget;
   onChoose: (path: string[], target?: CopyTarget) => Promise<void>;
   close: () => void;
 }) {
   const localTarget: CopyTarget = { id: 'local', label: '本地文件' };
-  const allTargets = () => [localTarget, ...(props.targets || [])];
-  const [target, setTarget] = createSignal<CopyTarget>(localTarget);
+  const initialTarget = props.fixedTarget || localTarget;
+  const allTargets = () => (props.fixedTarget ? [props.fixedTarget] : [localTarget, ...(props.targets || [])]);
+  const [target, setTarget] = createSignal<CopyTarget>(initialTarget);
   const [path, setPath] = createSignal<string[]>(props.initial);
   const [folders, setFolders] = createSignal<Entry[]>([]);
   const [busy, setBusy] = createSignal(false);
@@ -286,7 +288,7 @@ export function Destination(props: {
       setBusy(false);
     }
   }
-  void load(props.initial, localTarget);
+  void load(props.initial, initialTarget);
   const blockedAtShareRoot = () => !!target().needSubdir && path().length === 0;
   async function choose() {
     if (blockedAtShareRoot()) return;

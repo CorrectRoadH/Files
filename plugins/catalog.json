@@ -318,7 +318,12 @@
             "menu",
             "selection"
           ],
-          "multiple": true
+          "multiple": true,
+          "localities": [
+            "local",
+            "remote",
+            "virtual"
+          ]
         },
         {
           "id": "path",
@@ -328,7 +333,12 @@
             "menu",
             "selection"
           ],
-          "multiple": true
+          "multiple": true,
+          "localities": [
+            "local",
+            "remote",
+            "virtual"
+          ]
         },
         {
           "id": "folder",
@@ -338,7 +348,12 @@
             "background",
             "toolbar"
           ],
-          "multiple": true
+          "multiple": true,
+          "localities": [
+            "local",
+            "remote",
+            "virtual"
+          ]
         },
         {
           "id": "history",

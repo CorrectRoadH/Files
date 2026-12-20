@@ -133,13 +133,11 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
               <RefreshCw />
               刷新
             </button>
-            <Show when={props.ctx.local()}>
-              <button onClick={() => props.ctx.openDialog('info')}>
-                <Info />
-                当前位置详情
-              </button>
-              {props.ctx.renderExtensions('background', [])}
-            </Show>
+            <button onClick={() => props.ctx.openDialog('info')}>
+              <Info />
+              当前位置详情
+            </button>
+            {props.ctx.renderExtensions('background', [])}
           </>
         }
       >
@@ -184,16 +182,20 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
         <Show when={copyOK()}>
           <button onClick={() => props.ctx.openDialog('import', props.items)}>
             <Copy />
-            {props.ctx.local() ? '复制到…' : '复制到本地'}
+            复制到…
           </button>
         </Show>
-        <Show when={props.ctx.local() ? all('delete') && props.ctx.writable() && downloadOK() : !!props.ctx.writableRemote?.()}>
-          <Show when={props.ctx.local()}>
-            <button onClick={() => props.ctx.openDialog('move', props.items)}>
-              <Move />
-              移动到…
-            </button>
-          </Show>
+        <Show
+          when={
+            props.ctx.local()
+              ? all('delete') && props.ctx.writable() && downloadOK()
+              : !!props.ctx.writableRemote?.()
+          }
+        >
+          <button onClick={() => props.ctx.openDialog('move', props.items)}>
+            <Move />
+            移动到…
+          </button>
           <Show when={!many() && !props.compact}>
             <button onClick={() => props.ctx.openDialog('rename', props.items)}>
               <Pencil />
@@ -201,20 +203,26 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             </button>
           </Show>
         </Show>
-        <Show when={!props.compact && props.ctx.local() && downloadOK()}>
+        <Show when={!props.compact && copyOK()}>
           <button onClick={() => props.ctx.copyItems(props.items, false)}>
             <Copy />
             复制
           </button>
-          <Show when={all('delete') && props.ctx.writable()}>
+          <Show
+            when={
+              props.ctx.local()
+                ? all('delete') && props.ctx.writable()
+                : !!props.ctx.writableRemote?.()
+            }
+          >
             <button onClick={() => props.ctx.copyItems(props.items, true)}>
               <Scissors />
               剪切
             </button>
           </Show>
         </Show>
-        <Show when={props.ctx.local() && !many()}>
-          <Show when={one().directory}>
+        <Show when={!many()}>
+          <Show when={props.ctx.local() && one().directory}>
             <button
               onClick={() => {
                 props.ctx.star(props.ctx.pathOf(one()));
@@ -225,7 +233,7 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
               {props.ctx.isFavorite(props.ctx.pathOf(one())) ? '取消收藏' : '收藏'}
             </button>
           </Show>
-          <Show when={downloadOK() && !props.ctx.restricted()}>
+          <Show when={props.ctx.local() && downloadOK() && !props.ctx.restricted()}>
             <button onClick={() => props.ctx.openDialog('share', props.items)}>
               <Share2 />
               分享
@@ -235,7 +243,7 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             <Info />
             详细信息
           </button>
-          <Show when={!one().directory && downloadOK() && isText(one().name)}>
+          <Show when={props.ctx.local() && !one().directory && downloadOK() && isText(one().name)}>
             <button onClick={() => props.ctx.openDialog('history', props.items)}>
               <History />
               历史版本
@@ -256,7 +264,7 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             挂载加密卷
           </button>
         </Show>
-        <Show when={props.ctx.local() && downloadOK()}>
+        <Show when={!props.ctx.local() || downloadOK()}>
           {props.ctx.renderExtensions(
             props.compact ? ['selection', 'toolbar'] : many() ? 'selection' : 'menu',
             props.items,

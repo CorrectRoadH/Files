@@ -12,7 +12,27 @@ declare namespace Files {
     modified?: number;
     rights?: Right[];
   };
-  type Item = Entry & { path: Path };
+  type StorageLocality = 'local' | 'remote' | 'virtual';
+  type StorageSpeed = 'fast' | 'slow';
+  type StorageMedium = 'posix' | 'block' | 'network' | 'object' | 'vault';
+  type StorageCapability =
+    | 'read'
+    | 'write'
+    | 'randomRead'
+    | 'localFD'
+    | 'trash'
+    | 'versions'
+    | 'share';
+  type LocationContext = {
+    id: string;
+    provider: string;
+    label: string;
+    locality: StorageLocality;
+    speed: StorageSpeed;
+    medium: StorageMedium;
+    capabilities: StorageCapability[];
+  };
+  type Item = Entry & { path: Path; ext: string };
   type OfficialTag =
     | 'storage'
     | 'security'
@@ -156,6 +176,7 @@ declare namespace Files {
     readonly plugin: { id: string; version: string; permissions: string[] };
     readonly user: string;
     readonly locale: string;
+    readonly location: LocationContext;
     readonly hook: string;
     readonly directory: Path;
     readonly target: Item | null;

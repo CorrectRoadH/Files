@@ -14,7 +14,18 @@ import {
 import { CopyButton, Modal } from './ui';
 import PluginUI from './PluginUI';
 
-type Target = { app: App; items: Entry[]; directory: string[]; action?: Action };
+export type ActionLocation = {
+  provider: string;
+  locationId: string;
+  locality: 'local' | 'remote' | 'virtual';
+};
+type Target = {
+  app: App;
+  items: Entry[];
+  directory: string[];
+  action?: Action;
+  location?: ActionLocation;
+};
 type Call = Target & { hook: string; input?: string; browse?: string[] };
 type Output = { job?: string; result: PluginResult };
 type Selection = { items: Entry[]; directory: string[] };
@@ -33,7 +44,9 @@ function ext(name: string, extensions?: string[]) {
     extensions.some((x) => name.toLowerCase().endsWith('.' + x.toLowerCase().replace(/^\./, '')))
   );
 }
-function applies(action: Action, items: Entry[]) {
+function applies(action: Action, items: Entry[], locality: 'local' | 'remote' | 'virtual' = 'local') {
+  const allowed = action.localities?.length ? action.localities : ['local'];
+  if (!allowed.includes(locality)) return false;
   if (action.kind === 'background') return !items.length;
   return (
     items.length > 0 &&
@@ -46,6 +59,8 @@ function applies(action: Action, items: Entry[]) {
   );
 }
 function invoke(c: Call, signal?: AbortSignal) {
+  const loc = c.location;
+  const isRemote = !!loc && loc.locality !== 'local';
   return json<Output>(
     'plugins/invoke',
     {
@@ -53,9 +68,12 @@ function invoke(c: Call, signal?: AbortSignal) {
       revision: c.app.revision,
       hook: c.hook,
       action: c.action?.id || '',
+      provider: isRemote ? loc.provider : undefined,
+      locationId: isRemote ? loc.locationId : undefined,
       directory: c.directory,
       paths: c.items.map((i) => [...c.directory, i.name]),
-      versions: c.items.map((i) => i.version || ''),
+      versions: isRemote ? [] : c.items.map((i) => i.version || ''),
+      remoteItems: isRemote ? c.items : undefined,
       input: c.input || '',
       browse: c.browse || [],
     },
@@ -391,9 +409,11 @@ export function contributions(
     slot: Slot | Slot[];
     items: Entry[];
     directory: string[];
+    location?: ActionLocation;
     plugin?: string;
     done?: () => void;
   }) {
+    const locality = () => props.location?.locality || 'local';
     const targets = createMemo(() =>
       apps()
         .filter((a) => !props.plugin || props.plugin === a.id)
@@ -403,9 +423,15 @@ export function contributions(
               (act) =>
                 act.slots.some((s) =>
                   Array.isArray(props.slot) ? props.slot.includes(s) : props.slot === s,
-                ) && applies(act, props.items),
+                ) && applies(act, props.items, locality()),
             )
-            .map((action) => ({ app, action, items: props.items, directory: props.directory })),
+            .map((action) => ({
+              app,
+              action,
+              items: props.items,
+              directory: props.directory,
+              location: props.location,
+            })),
         ),
     );
     return <For each={targets()}>{(t) => <Command target={t} done={props.done} />}</For>;

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -52,6 +53,9 @@ func (s *server) services(a account, pluginID string, req sdk.Request, data plug
 				progress(percent, label)
 			}
 			return nil, nil
+		}
+		if !slices.Contains(req.Location.Capabilities, "localFD") {
+			return nil, plugins.ErrDenied
 		}
 		var idx int
 		if len(args) == 0 || json.Unmarshal(args[0], &idx) != nil || idx < 0 || idx >= len(req.Items) {

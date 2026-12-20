@@ -214,20 +214,125 @@ func (s *server) remoteAPI(w http.ResponseWriter, r *http.Request, a account, id
 }
 
 type invocation struct {
-	Plugin    string     `json:"plugin"`
-	Revision  string     `json:"revision"`
-	Hook      string     `json:"hook"`
-	Action    string     `json:"action"`
-	Directory []string   `json:"directory"`
-	Paths     [][]string `json:"paths"`
-	Versions  []string   `json:"versions"`
-	Input     string     `json:"input"`
-	Browse    []string   `json:"browse"`
-	Locale    string     `json:"locale,omitempty"`
+	Plugin      string          `json:"plugin"`
+	Revision    string          `json:"revision"`
+	Hook        string          `json:"hook"`
+	Action      string          `json:"action"`
+	Provider    string          `json:"provider,omitempty"`
+	LocationID  string          `json:"locationId,omitempty"`
+	Directory   []string        `json:"directory"`
+	Paths       [][]string      `json:"paths"`
+	Versions    []string        `json:"versions"`
+	RemoteItems []plugins.Entry `json:"remoteItems,omitempty"`
+	Input       string          `json:"input"`
+	Browse      []string        `json:"browse"`
+	Locale      string          `json:"locale,omitempty"`
+}
+
+func itemExt(name string, dir bool) string {
+	if dir {
+		return ""
+	}
+	dot := strings.LastIndexByte(name, '.')
+	if dot <= 0 || dot == len(name)-1 {
+		return ""
+	}
+	return strings.ToLower(name[dot+1:])
+}
+
+func (s *server) locationContext(ctx context.Context, a account, provider, locID string) (sdk.LocationContext, error) {
+	if provider == "" || provider == "local" {
+		caps := []string{"read", "randomRead", "localFD"}
+		if a.allow(nil, "write") && !a.Conservative() {
+			caps = append(caps, "write")
+		}
+		if a.allow(nil, "delete") && !a.Conservative() {
+			caps = append(caps, "trash")
+		}
+		if !a.Conservative() {
+			caps = append(caps, "versions", "share")
+		}
+		return sdk.LocationContext{
+			ID:           "local",
+			Provider:     "local",
+			Label:        "本地文件",
+			Locality:     "local",
+			Speed:        "fast",
+			Medium:       "posix",
+			Capabilities: caps,
+		}, nil
+	}
+	if !a.adminBrowser() || locID == "" {
+		return sdk.LocationContext{}, plugins.ErrDenied
+	}
+	apps, err := s.apps.Installed(ctx, a.Username)
+	if err != nil {
+		return sdk.LocationContext{}, err
+	}
+	var app *plugins.Installed
+	for i := range apps {
+		if apps[i].ID == provider && apps[i].Enabled && apps[i].Provider {
+			app = &apps[i]
+			break
+		}
+	}
+	if app == nil {
+		return sdk.LocationContext{}, plugins.ErrDenied
+	}
+	locs, err := s.apps.Data(a.Username, app.ID, app.Revision).Locations(ctx)
+	if err != nil {
+		return sdk.LocationContext{}, err
+	}
+	var loc *plugins.Location
+	for i := range locs {
+		if locs[i].ID == locID {
+			loc = &locs[i]
+			break
+		}
+	}
+	if loc == nil {
+		return sdk.LocationContext{}, plugins.ErrInvalid
+	}
+	kind := plugins.TransportKind(app.Manifest)
+	canWrite := a.allow(nil, "write") && !a.Conservative()
+	caps := []string{"read"}
+	if canWrite {
+		caps = append(caps, "write")
+	}
+	switch kind {
+	case "vault":
+		caps = append(caps, "randomRead")
+		return sdk.LocationContext{ID: loc.ID, Provider: provider, Label: loc.Label, Locality: "virtual", Speed: "fast", Medium: "vault", Capabilities: caps}, nil
+	case "s3":
+		caps = append(caps, "randomRead")
+		return sdk.LocationContext{ID: loc.ID, Provider: provider, Label: loc.Label, Locality: "remote", Speed: "slow", Medium: "object", Capabilities: caps}, nil
+	default:
+		return sdk.LocationContext{ID: loc.ID, Provider: provider, Label: loc.Label, Locality: "remote", Speed: "slow", Medium: "network", Capabilities: caps}, nil
+	}
 }
 
 func (a account) selection(in invocation) ([]sdk.Item, error) {
-	if len(in.Paths) > 128 || len(in.Versions) != 0 && len(in.Versions) != len(in.Paths) || !a.allow(in.Directory, "read") || !plugins.ValidPath(in.Browse) || len(in.Input) > 8192 {
+	if len(in.Paths) > 128 || len(in.Versions) != 0 && len(in.Versions) != len(in.Paths) || !plugins.ValidPath(in.Browse) || len(in.Input) > 8192 {
+		return nil, plugins.ErrInvalid
+	}
+	if in.Provider != "" && in.Provider != "local" {
+		if !plugins.ValidPath(in.Directory) || len(in.RemoteItems) != len(in.Paths) {
+			return nil, plugins.ErrInvalid
+		}
+		items := make([]sdk.Item, 0, len(in.Paths))
+		for i, path := range in.Paths {
+			if len(path) == 0 || !plugins.ValidPath(path) || !slices.Equal(path[:len(path)-1], in.Directory) {
+				return nil, plugins.ErrInvalid
+			}
+			entry := in.RemoteItems[i]
+			if entry.Name != path[len(path)-1] {
+				return nil, plugins.ErrInvalid
+			}
+			items = append(items, sdk.Item{Entry: entry, Path: path, Ext: itemExt(entry.Name, entry.Directory)})
+		}
+		return items, nil
+	}
+	if !a.allow(in.Directory, "read") {
 		return nil, plugins.ErrInvalid
 	}
 	dir, e := a.local.directory(in.Directory)
@@ -245,7 +350,7 @@ func (a account) selection(in invocation) ([]sdk.Item, error) {
 			return nil, plugins.ErrStale
 		}
 		entry.Rights = a.rights(path)
-		items = append(items, sdk.Item{Entry: entry, Path: path})
+		items = append(items, sdk.Item{Entry: entry, Path: path, Ext: itemExt(entry.Name, entry.Directory)})
 	}
 	return items, nil
 }
@@ -260,7 +365,14 @@ func matchesExt(name string, extensions []string) bool {
 	}
 	return false
 }
-func matchAction(act sdk.Action, items []sdk.Item) bool {
+func matchAction(act sdk.Action, items []sdk.Item, locality string) bool {
+	allowedLocalities := act.Localities
+	if len(allowedLocalities) == 0 {
+		allowedLocalities = []string{"local"}
+	}
+	if !slices.Contains(allowedLocalities, locality) {
+		return false
+	}
 	if act.Kind == "background" {
 		return len(items) == 0
 	}
@@ -303,6 +415,10 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 	}
 	defer release()
 	p := prog.Manifest()
+	locCtx, e := s.locationContext(ctx, a, in.Provider, in.LocationID)
+	if e != nil {
+		return out, e
+	}
 	items, e := a.selection(in)
 	if e != nil {
 		return out, e
@@ -312,7 +428,7 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 	if locale == "" {
 		locale = "zh-CN"
 	}
-	req := sdk.Request{User: a.Username, Locale: locale, Items: items, Directory: in.Directory, Action: in.Action, Input: in.Input, Browse: in.Browse}
+	req := sdk.Request{User: a.Username, Locale: locale, Location: locCtx, Items: items, Directory: in.Directory, Action: in.Action, Input: in.Input, Browse: in.Browse}
 	if !p.Provider {
 		locs, e := data.Locations(ctx)
 		if e != nil {
@@ -348,7 +464,7 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 			return out, plugins.ErrDenied
 		}
 		act := p.Actions[idx]
-		matches := matchAction(act, items)
+		matches := matchAction(act, items, locCtx.Locality)
 		if matches && prog.Has("matches") {
 			r, e := call("matches")
 			if e != nil {

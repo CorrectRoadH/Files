@@ -21,6 +21,7 @@ type Action struct {
 	Label      string   `json:"label"`
 	Slots      []string `json:"slots"`
 	Kind       string   `json:"kind"`
+	Localities []string `json:"localities,omitempty"`
 	Extensions []string `json:"extensions,omitempty"`
 	Multiple   bool     `json:"multiple,omitempty"`
 	Background bool     `json:"background,omitempty"`
@@ -65,6 +66,16 @@ type Entry struct {
 type Item struct {
 	Entry
 	Path []string `json:"path"`
+	Ext  string   `json:"ext"`
+}
+type LocationContext struct {
+	ID           string   `json:"id"`
+	Provider     string   `json:"provider"`
+	Label        string   `json:"label"`
+	Locality     string   `json:"locality"`
+	Speed        string   `json:"speed"`
+	Medium       string   `json:"medium"`
+	Capabilities []string `json:"capabilities"`
 }
 type Input struct {
 	Name        string            `json:"name,omitempty"`
@@ -84,6 +95,7 @@ type Request struct {
 	Hook      string            `json:"hook"`
 	User      string            `json:"user"`
 	Locale    string            `json:"locale"`
+	Location  LocationContext   `json:"location"`
 	Directory []string          `json:"directory"`
 	Items     []Item            `json:"items"`
 	Action    string            `json:"action"`

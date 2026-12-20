@@ -34,6 +34,7 @@ export type Action = {
   label: string;
   slots: Slot[];
   kind: 'file' | 'directory' | 'any' | 'background';
+  localities?: ('local' | 'remote' | 'virtual')[];
   extensions?: string[];
   multiple?: boolean;
   background?: boolean;

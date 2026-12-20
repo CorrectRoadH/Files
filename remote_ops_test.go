@@ -296,6 +296,36 @@ func TestSMBWriteStreamingAndBackgroundJobs(t *testing.T) {
 	if err != nil || string(pushed) != "from local disk" {
 		t.Fatalf("local-to-remote copied file mismatch: %q %v", pushed, err)
 	}
+
+	// Cross-location plugin invocation: clipboard works on remote SMB files
+	clipRev := seedPlugin(t, db, "clipboard")
+	clipOut := api(t, h, "plugins/invoke", object{
+		"plugin":      "clipboard",
+		"revision":    clipRev,
+		"hook":        "run",
+		"action":      "path",
+		"provider":    "smb",
+		"locationId":  locID,
+		"directory":   []string{"Photos", "Trip2026"},
+		"paths":       [][]string{{"Photos", "Trip2026", "hello.txt"}},
+		"remoteItems": []plugins.Entry{{Name: "hello.txt", Size: 14}},
+	}, 200)
+	if !strings.Contains(string(clipOut), "Photos/Trip2026/hello.txt") {
+		t.Fatalf("expected clipboard path copy on remote SMB item, got %s", clipOut)
+	}
+	// Local-only plugin (checksum) must be denied on remote SMB location
+	hashRev := seedPlugin(t, db, "checksum")
+	api(t, h, "plugins/invoke", object{
+		"plugin":      "checksum",
+		"revision":    hashRev,
+		"hook":        "run",
+		"action":      "hash",
+		"provider":    "smb",
+		"locationId":  locID,
+		"directory":   []string{"Photos", "Trip2026"},
+		"paths":       [][]string{{"Photos", "Trip2026", "hello.txt"}},
+		"remoteItems": []plugins.Entry{{Name: "hello.txt", Size: 14}},
+	}, 403)
 }
 
 func TestVeraCryptBackgroundTransferJobs(t *testing.T) {

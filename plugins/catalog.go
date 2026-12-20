@@ -102,7 +102,7 @@ func (p Package) valid() bool {
 	}
 	actions := map[string]bool{}
 	for _, a := range p.Actions {
-		if !idPattern.MatchString(a.ID) || actions[a.ID] || !validText(a.Label, 128) || len(a.Slots) == 0 || !allowedAll(a.Slots, Slots) || !slices.Contains([]string{"file", "directory", "any", "background"}, a.Kind) || a.Threshold < 0 {
+		if !idPattern.MatchString(a.ID) || actions[a.ID] || !validText(a.Label, 128) || len(a.Slots) == 0 || !allowedAll(a.Slots, Slots) || !allowedAll(a.Localities, []string{"local", "remote", "virtual"}) || !slices.Contains([]string{"file", "directory", "any", "background"}, a.Kind) || a.Threshold < 0 {
 			return false
 		}
 		actions[a.ID] = true
