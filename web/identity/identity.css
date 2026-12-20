@@ -2,7 +2,7 @@
   justify-content: center;
 }
 .identity-login [role='alert'] {
-  color: #ffb7b7;
+  color: var(--danger);
 }
 .id-panel,
 .id-panel fieldset,

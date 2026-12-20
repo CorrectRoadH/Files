@@ -1326,90 +1326,98 @@ export default function Workspace(props: {
           </button>
         </div>
         <div class="side-scroll" ref={navList}>
-          <small>位置</small>
-          <Nav page="local" icon={<HardDrive />} label="本地文件" />
-          <For each={enabled().filter((p) => p.manifest?.provider)}>
-            {(provider) => (
-              <For
-                each={provider.locations}
-                fallback={
-                  <button onClick={() => configure(provider.id)}>
-                    <Cloud />
-                    <span>{provider.label}</span>
-                    <Plus />
-                  </button>
-                }
-              >
-                {(location) => (
-                  <button
-                    classList={{ active: remote()?.location.id === location.id }}
-                    aria-current={remote()?.location.id === location.id ? 'location' : undefined}
-                    title={provider.label + ' · ' + location.label}
-                    onClick={() => void connect(provider, location)}
-                  >
-                    <Cloud />
-                    <span>{location.label}</span>
-                    <Show when={remote()?.location.id === location.id}>
-                      <i />
-                    </Show>
-                  </button>
+          <section class="side-card">
+            <small>位置</small>
+            <Nav page="local" icon={<HardDrive />} label="本地文件" />
+            <For each={enabled().filter((p) => p.manifest?.provider)}>
+              {(provider) => (
+                <For
+                  each={provider.locations}
+                  fallback={
+                    <button onClick={() => configure(provider.id)}>
+                      <Cloud />
+                      <span>{provider.label}</span>
+                      <Plus />
+                    </button>
+                  }
+                >
+                  {(location) => (
+                    <button
+                      classList={{ active: remote()?.location.id === location.id }}
+                      aria-current={remote()?.location.id === location.id ? 'location' : undefined}
+                      title={provider.label + ' · ' + location.label}
+                      onClick={() => void connect(provider, location)}
+                    >
+                      <Cloud />
+                      <span>{location.label}</span>
+                      <Show when={remote()?.location.id === location.id}>
+                        <i />
+                      </Show>
+                    </button>
+                  )}
+                </For>
+              )}
+            </For>
+          </section>
+          <Show when={prefs().favorites.length}>
+            <section class="side-card">
+              <small>收藏</small>
+              <For each={prefs().favorites}>
+                {(dir) => (
+                  <div class="fav-row">
+                    <button
+                      title={dir.join(' / ')}
+                      onClick={() => selectLocal(dir)}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={(e) => void drop(e, dir)}
+                    >
+                      <Star />
+                      <span>{dir.at(-1)}</span>
+                    </button>
+                    <button
+                      class="fav-remove"
+                      title="移除收藏"
+                      aria-label={'取消收藏 ' + dir.join(' / ')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        star(dir);
+                      }}
+                    >
+                      <X />
+                    </button>
+                  </div>
                 )}
               </For>
-            )}
-          </For>
-          <Show when={prefs().favorites.length}>
-            <small>收藏</small>
-            <For each={prefs().favorites}>
-              {(dir) => (
-                <div class="fav-row">
-                  <button
-                    title={dir.join(' / ')}
-                    onClick={() => selectLocal(dir)}
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={(e) => void drop(e, dir)}
-                  >
-                    <Star />
-                    <span>{dir.at(-1)}</span>
-                  </button>
-                  <button
-                    class="fav-remove"
-                    title="移除收藏"
-                    aria-label={'取消收藏 ' + dir.join(' / ')}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      star(dir);
-                    }}
-                  >
-                    <X />
-                  </button>
-                </div>
-              )}
+            </section>
+          </Show>
+          <section class="side-card">
+            <small>工作区</small>
+            <Nav page="shares" label="分享" icon={<Link2 />} />
+            <Nav page="jobs" label="后台任务" icon={<ListChecks />} count={activeJobs().length} />
+            <Show when={props.session.rights.includes('delete') && !props.session.restricted}>
+              <Nav page="trash" label="回收站" icon={<Trash2 />} />
+            </Show>
+            <For each={props.session.apps.filter((a) => a.page && a.enabled)}>
+              {(app) => <Nav page="page" id={app.id} label={app.page!} icon={<Puzzle />} />}
             </For>
-          </Show>
-          <small>工作区</small>
-          <Nav page="shares" label="分享" icon={<Link2 />} />
-          <Nav page="jobs" label="后台任务" icon={<ListChecks />} count={activeJobs().length} />
-          <Show when={props.session.rights.includes('delete') && !props.session.restricted}>
-            <Nav page="trash" label="回收站" icon={<Trash2 />} />
-          </Show>
-          <For each={props.session.apps.filter((a) => a.page && a.enabled)}>
-            {(app) => <Nav page="page" id={app.id} label={app.page!} icon={<Puzzle />} />}
-          </For>
-          <small>设置</small>
-          <Nav page="preferences" label="偏好设置" icon={<Settings2 />} />
-          <Show when={props.session.admin}>
-            <Nav page="plugins" label="插件" icon={<Plug />} />
-            <For each={enabled().filter((p) => p.configurable)}>
-              {(provider) => (
-                <Nav
-                  page="settings"
-                  id={provider.id}
-                  label={provider.label + ' 设置'}
-                  icon={<Settings2 />}
-                />
-              )}
-            </For>
-          </Show>
+          </section>
+          <section class="side-card">
+            <small>设置</small>
+            <Nav page="preferences" label="偏好设置" icon={<Settings2 />} />
+            <Show when={props.session.admin}>
+              <Nav page="plugins" label="插件" icon={<Plug />} />
+              <For each={enabled().filter((p) => p.configurable)}>
+                {(provider) => (
+                  <Nav
+                    page="settings"
+                    id={provider.id}
+                    label={provider.label + ' 设置'}
+                    icon={<Settings2 />}
+                  />
+                )}
+              </For>
+            </Show>
+          </section>
         </div>
         <div class="identity-bar">
           <button
@@ -1429,61 +1437,28 @@ export default function Workspace(props: {
           </button>
         </div>
       </aside>
-      <main class="workspace" ref={main}>
-        <header class="topbar">
-          <div class="page-title">
-            <button class="mobile-only" aria-label="打开侧栏" onClick={() => setSidebar(true)}>
-              <Menu />
-            </button>
-            <h2>{title()}</h2>
-            <Show when={busy()}>
-              <button onClick={cancel}>取消</button>
-            </Show>
-          </div>
-          <div class="header-actions">
-            <Show when={writable()}>
-              <div class="create-menu">
-                <button class="secondary" aria-expanded={add()} onClick={() => setAdd(!add())}>
-                  <Plus />
-                  新建
-                </button>
-                <Show when={add()}>
-                  <div class="dropdown">
-                    <button onClick={() => dialog('new')}>
-                      <FilePlus2 />
-                      新建文件
-                    </button>
-                    <button onClick={() => dialog('mkdir')}>
-                      <FolderPlus />
-                      新建文件夹
-                    </button>
-                  </div>
-                </Show>
-              </div>
-              <button class="primary" onClick={() => dialog('upload')}>
-                <Upload />
-                上传
+      <main class="workspace" classList={{ 'is-browser': files() }} ref={main}>
+        <Show when={!files()}>
+          <header class="topbar">
+            <div class="page-title">
+              <button class="mobile-only" aria-label="打开侧栏" onClick={() => setSidebar(true)}>
+                <Menu />
               </button>
-            </Show>
-            <Show when={remote()}>
-              {(r) => (
-                <button
-                  class="secondary"
-                  onClick={() => configure(r().provider.id, r().location.id)}
-                >
-                  <Settings2 />
-                  断开并设置
+              <h2>{title()}</h2>
+              <Show when={busy()}>
+                <button onClick={cancel}>取消</button>
+              </Show>
+            </div>
+            <div class="header-actions">
+              <Show when={view() === 'settings' || view() === 'page'}>
+                <button class="secondary" onClick={() => navigate('plugins')}>
+                  <Puzzle />
+                  管理插件
                 </button>
-              )}
-            </Show>
-            <Show when={view() === 'settings' || view() === 'page'}>
-              <button class="secondary" onClick={() => navigate('plugins')}>
-                <Puzzle />
-                管理插件
-              </button>
-            </Show>
-          </div>
-        </header>
+              </Show>
+            </div>
+          </header>
+        </Show>
         <Show when={error()}>
           <div class="error-line">
             <CircleAlert />
@@ -1506,6 +1481,59 @@ export default function Workspace(props: {
               busy={busy()}
               query={filter()}
               favorite={isFavorite(path())}
+              leading={
+                <>
+                  <button
+                    class="mobile-only"
+                    aria-label="打开侧栏"
+                    onClick={() => setSidebar(true)}
+                  >
+                    <Menu />
+                  </button>
+                  <Show when={busy()}>
+                    <button onClick={cancel}>取消</button>
+                  </Show>
+                </>
+              }
+              trailing={
+                <div class="header-actions">
+                  <Show when={writable()}>
+                    <div class="create-menu">
+                      <button class="secondary" aria-expanded={add()} onClick={() => setAdd(!add())}>
+                        <Plus />
+                        新建
+                      </button>
+                      <Show when={add()}>
+                        <div class="dropdown">
+                          <button onClick={() => dialog('new')}>
+                            <FilePlus2 />
+                            新建文件
+                          </button>
+                          <button onClick={() => dialog('mkdir')}>
+                            <FolderPlus />
+                            新建文件夹
+                          </button>
+                        </div>
+                      </Show>
+                    </div>
+                    <button class="primary" onClick={() => dialog('upload')}>
+                      <Upload />
+                      上传
+                    </button>
+                  </Show>
+                  <Show when={remote()}>
+                    {(r) => (
+                      <button
+                        class="secondary"
+                        onClick={() => configure(r().provider.id, r().location.id)}
+                      >
+                        <Settings2 />
+                        断开并设置
+                      </button>
+                    )}
+                  </Show>
+                </div>
+              }
               filter={(q) => {
                 setFilter(q);
                 clear();

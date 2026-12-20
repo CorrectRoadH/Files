@@ -61,7 +61,7 @@
   font-size: 13px;
 }
 .sh .sh-error {
-  color: #ffaca8;
+  color: var(--danger);
 }
 .sh .sh-preview {
   padding: 14px;

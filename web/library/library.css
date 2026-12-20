@@ -31,7 +31,7 @@ section.library {
 .library .library-row svg { color: var(--accent); }
 .library dl { display: grid; grid-template-columns: auto 1fr; gap: 12px 20px; margin: 0; }
 .library dd { margin: 0; }
-.library [role="alert"] { color: #ffaaaa; }
+.library [role="alert"] { color: var(--danger); }
 @media (max-width: 480px) {
   section.library { padding: 14px; }
   .library form > button.primary { flex-grow: 1; justify-content: center; }

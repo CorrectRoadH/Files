@@ -7,19 +7,12 @@ import {
   Check,
   ChevronRight,
   Columns3,
-  File,
-  FileArchive,
-  FileCode2,
-  FileText,
-  Film,
   Folder,
   FolderOpen,
   History,
-  Image as Picture,
   LayoutGrid,
   List,
   MoreHorizontal,
-  Music,
   RefreshCw,
   Search,
   SlidersHorizontal,
@@ -29,31 +22,130 @@ import {
 import { json, mediaURL, size, type Entry } from './api';
 import type { Preferences } from './Panels';
 
-function FolderGlyph(props: { large?: boolean }) {
+function ZimaFolderIcon(props: { name: string; large?: boolean }) {
+  const lower = props.name.toLowerCase();
+  const kind =
+    lower === 'downloads' || lower === 'download'
+      ? 'downloads'
+      : lower === 'gallery' || lower === 'photos' || lower === 'pictures'
+        ? 'gallery'
+        : lower === 'media' || lower === 'movies' || lower === 'videos' || lower === 'music'
+          ? 'media'
+          : lower === 'backups' || lower === 'backup'
+            ? 'backup'
+            : lower === 'documents' || lower === 'docs'
+              ? 'documents'
+              : 'default';
+  const dim = props.large ? 64 : 24;
   return (
     <svg
-      class="folder-glyph"
-      viewBox="0 0 40 34"
+      class="zima-folder"
+      width={dim}
+      height={dim}
+      viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
-      width={props.large ? 54 : 26}
-      height={props.large ? 46 : 22}
     >
       <path
-        d="M3 7.5A4.5 4.5 0 0 1 7.5 3h7.36a3.5 3.5 0 0 1 2.58 1.13l1.72 1.87H32.5A4.5 4.5 0 0 1 37 10.5v16A4.5 4.5 0 0 1 32.5 31h-25A4.5 4.5 0 0 1 3 26.5v-19Z"
-        fill="currentColor"
-        fill-opacity="0.34"
+        d="M2 14C2 12.3431 3.20883 11 4.7 11H53.3C54.7912 11 56 12.3431 56 14V53C56 54.6569 54.7912 56 53.3 56H4.7C3.20883 56 2 54.6569 2 53V14Z"
+        fill="#F38F1B"
       />
       <path
-        d="M3 12.2A3.2 3.2 0 0 1 6.2 9h27.6a3.2 3.2 0 0 1 3.2 3.2v14.3a4.5 4.5 0 0 1-4.5 4.5h-25A4.5 4.5 0 0 1 3 26.5V12.2Z"
-        fill="currentColor"
-        fill-opacity="0.72"
+        d="M2 11C2 9.34315 3.34315 8 5 8H14.5917C16.0963 8 17.5013 8.75196 18.3359 10.0038L21.6641 14.9962C22.4987 16.248 23.9037 17 25.4083 17H59C60.6569 17 62 18.3431 62 20V53C62 54.6569 60.6569 56 59 56H5C3.34315 56 2 54.6569 2 53V11Z"
+        fill="#FFAA00"
       />
+      <Show when={kind === 'downloads'}>
+        <path
+          d="M34.4615 26.0801C34.4615 24.9313 33.5833 24 32.5 24C31.4167 24 30.5385 24.9313 30.5385 26.0801V40.4725L27.3486 37.0898C26.5825 36.2775 25.3405 36.2775 24.5745 37.0898C23.8085 37.9021 23.8085 39.2192 24.5745 40.0315L30.1883 45.9846C31.465 47.3385 33.535 47.3385 34.8117 45.9846L40.4255 40.0315C41.1915 39.2192 41.1915 37.9021 40.4255 37.0898C39.6594 36.2775 38.4175 36.2775 37.6514 37.0898L34.4615 40.4725V26.0801Z"
+          fill="#F38F1B"
+        />
+      </Show>
+      <Show when={kind === 'gallery'}>
+        <path
+          d="M41.7326 29.4286C43.2271 29.4286 44.4386 28.2133 44.4386 26.7143C44.4386 25.2152 43.2271 24 41.7326 24C40.2381 24 39.0266 25.2152 39.0266 26.7143C39.0266 28.2133 40.2381 29.4286 41.7326 29.4286Z"
+          fill="#F38F1B"
+        />
+        <path
+          d="M36.1379 43H14.8556C13.7085 43 13.0818 41.658 13.8162 40.774L24.0416 28.4658C24.7989 27.5543 26.1946 27.5543 26.9519 28.4658L36.1782 39.5714L40.6502 33.5905C41.1914 32.8667 42.2738 32.8667 42.815 33.5905L48.2269 40.8286C48.8959 41.7232 48.2595 43 47.1446 43H36.3207C36.2899 43 36.2595 42.999 36.2295 42.9971C36.1993 42.999 36.1688 43 36.1379 43Z"
+          fill="#F38F1B"
+        />
+      </Show>
+      <Show when={kind === 'media'}>
+        <path
+          d="M40.7307 32.7079C42.4231 33.7805 42.4231 36.2195 40.7307 37.2921L29.2585 44.5628C27.4191 45.7285 25 44.4265 25 42.2707L25 27.7293C25 25.5735 27.4191 24.2715 29.2585 25.4372L40.7307 32.7079Z"
+          fill="#F38F1B"
+        />
+      </Show>
+      <Show when={kind === 'backup'}>
+        <path
+          d="M28.1465 34.8534C28.4615 34.5385 28.2384 33.9999 27.7929 33.9999H24.6515L24.653 33.9864C24.8489 33.0273 25.2322 32.1164 25.781 31.3058C26.5977 30.1025 27.7432 29.1595 29.081 28.5892C29.534 28.3972 30.0065 28.2502 30.488 28.1527C31.4868 27.9502 32.5162 27.9502 33.515 28.1527C34.4582 28.346 35.3504 28.7188 36.145 29.2462C36.8347 29.7039 37.7776 29.7205 38.3638 29.136C38.9505 28.5509 38.9566 27.5907 38.2936 27.0937C37.6145 26.5845 36.875 26.158 36.0905 25.8246C35.455 25.5556 34.7942 25.3506 34.118 25.2126C32.7228 24.9291 31.2847 24.9291 29.8895 25.2126C29.2128 25.3511 28.5515 25.5566 27.9155 25.8261C26.0413 26.6213 24.4369 27.9413 23.2955 29.6273C22.5273 30.7641 21.9901 32.0408 21.7145 33.3849C21.6725 33.5874 21.65 33.7944 21.62 33.9999H18.2071C17.7616 33.9999 17.5385 34.5385 17.8535 34.8534L21.5858 38.5858C22.3668 39.3669 23.6332 39.3669 24.4142 38.5858L28.1465 34.8534ZM35.8535 36.1464C35.5385 36.4614 35.7616 37 36.2071 37H39.3485L39.347 37.012C38.9551 38.9347 37.8218 40.6257 36.1925 41.7191C35.3822 42.2684 34.4712 42.6518 33.512 42.8472C32.5137 43.0497 31.4848 43.0497 30.4865 42.8472C29.5275 42.6513 28.6165 42.268 27.806 41.7191C27.1467 41.2732 26.2401 41.26 25.6773 41.8228L25.6363 41.8638C25.0502 42.45 25.0449 43.4104 25.7084 43.9073C26.3878 44.4162 27.1277 44.8423 27.9125 45.1752C28.5485 45.4452 29.213 45.6508 29.885 45.7873C31.2797 46.0709 32.7173 46.0709 34.112 45.7873C36.8008 45.2292 39.1659 43.6443 40.7045 41.3696C41.4719 40.2337 42.0086 38.9579 42.284 37.615C42.3245 37.4125 42.3485 37.2055 42.3785 37H45.7929C46.2384 37 46.4615 36.4614 46.1465 36.1464L42.4142 32.4141C41.6332 31.633 40.3668 31.633 39.5858 32.4141L35.8535 36.1464Z"
+          fill="#F38F1B"
+        />
+      </Show>
+      <Show when={kind === 'documents'}>
+        <path
+          d="M17.4286 25.5C16.0873 25.5 15 26.5989 15 27.9545C15 29.3102 16.0873 30.4091 17.4286 30.4091H27.1429C28.4841 30.4091 29.5714 29.3102 29.5714 27.9545C29.5714 26.5989 28.4841 25.5 27.1429 25.5H17.4286Z"
+          fill="#F38F1B"
+        />
+        <path
+          d="M17.4286 38.5909C16.0873 38.5909 15 39.6898 15 41.0455C15 42.4011 16.0873 43.5 17.4286 43.5H46.5714C47.9127 43.5 49 42.4011 49 41.0455C49 39.6898 47.9127 38.5909 46.5714 38.5909H17.4286Z"
+          fill="#F38F1B"
+        />
+      </Show>
+    </svg>
+  );
+}
+
+function ZimaFileIcon(props: { name: string; large?: boolean }) {
+  const rawExt = props.name.includes('.') ? props.name.split('.').pop()!.toLowerCase() : '';
+  const ext = rawExt.slice(0, 4).toUpperCase() || 'FILE';
+  const color =
+    /^(pdf)$/.test(rawExt)
+      ? '#E5484D'
+      : /^(zip|tar|gz|tgz|7z|rar|bz2|xz)$/.test(rawExt)
+        ? '#E69116'
+        : /^(jpe?g|png|webp|gif|avif|svg|bmp|heic|dng|cr2|arw)$/.test(rawExt)
+          ? '#16A34A'
+          : /^(mp4|mkv|mov|webm|avi|m4v)$/.test(rawExt)
+            ? '#7C3AED'
+            : /^(mp3|flac|wav|ogg|aac|m4a|opus)$/.test(rawExt)
+              ? '#EC4899'
+              : /^(ts|tsx|js|jsx|go|rs|py|sh|json|yaml|yml|toml|html|css|nix)$/.test(rawExt)
+                ? '#007AE5'
+                : /^(md|txt|doc|docx|epub|rtf)$/.test(rawExt)
+                  ? '#2563EB'
+                  : /^(xls|xlsx|csv)$/.test(rawExt)
+                    ? '#15803D'
+                    : '#64748B';
+  const dim = props.large ? 64 : 24;
+  return (
+    <svg
+      class="zima-file"
+      width={dim}
+      height={dim}
+      viewBox="0 0 64 64"
+      fill="none"
+      aria-hidden="true"
+    >
       <path
-        d="M6.2 9.5h27.6c1.49 0 2.7 1.21 2.7 2.7v.5H3.5v-.5c0-1.49 1.21-2.7 2.7-2.7Z"
-        fill="#ffffff"
-        fill-opacity="0.22"
+        d="M14 6C11.7909 6 10 7.79086 10 10V54C10 56.2091 11.7909 58 14 58H50C52.2091 58 54 56.2091 54 54V20L40 6H14Z"
+        fill="#FFFFFF"
+        stroke="#D8DFE6"
+        stroke-width="2"
       />
+      <path d="M40 6V16C40 18.2091 41.7909 20 44 20H54L40 6Z" fill="#E6ECF2" />
+      <rect x="6" y="34" width="38" height="16" rx="4" fill={color} />
+      <text
+        x="25"
+        y="45.5"
+        text-anchor="middle"
+        fill="#FFFFFF"
+        font-size="10"
+        font-weight="700"
+        font-family="system-ui, -apple-system, sans-serif"
+      >
+        {ext}
+      </text>
     </svg>
   );
 }
@@ -66,40 +158,22 @@ export function EntryIcon(props: {
 }) {
   const [failed, setFailed] = createSignal(false);
   const name = props.entry.name;
-  const icon = props.entry.directory
-    ? Folder
-    : /\.(jpe?g|webp|gif|avif|png|bmp|dng|cr[23]|nef|arw|orf|rw2|raf|pef|srw)$/i.test(name)
-      ? Picture
-      : /\.(mp4|mkv|mov|webm|avi|m4v|ogv|wmv|mpe?g)$/i.test(name)
-        ? Film
-        : /\.(flac|mp3|wav|ogg|oga|opus|aac|m4a|wma|mka)$/i.test(name)
-          ? Music
-          : /\.(zip|tar|tgz|tar\.gz|7z|rar)$/i.test(name)
-            ? FileArchive
-            : /\.(go|ts|tsx|js|css|html|rs|py|sh|json)$/i.test(name)
-              ? FileCode2
-              : /\.(md|pdf|epub|txt|docx?|pptx?|xlsx?)$/i.test(name)
-                ? FileText
-                : File;
-  const Icon = icon;
   const cover = () =>
-    !props.entry.directory && (icon === Picture || icon === Film || /\.(pdf|epub)$/i.test(name));
+    !props.entry.directory &&
+    /\.(jpe?g|webp|gif|avif|png|bmp|dng|cr[23]|nef|arw|orf|rw2|raf|pef|srw|mp4|mkv|mov|webm|avi|m4v|pdf|epub)$/i.test(
+      name,
+    );
   return (
-    <div
-      class="entry-icon"
-      classList={{
-        folder: icon === Folder,
-        document: icon === FileText,
-        photo: icon === Picture,
-        violet: icon === Film || icon === Music,
-        code: icon === FileCode2,
-        zipped: icon === FileArchive,
-        plain: icon === File,
-      }}
-    >
+    <div class="entry-icon" classList={{ folder: props.entry.directory, thumb: props.thumbnails && cover() && !failed() }}>
       <Show
         when={props.thumbnails && cover() && !failed()}
-        fallback={icon === Folder ? <FolderGlyph large={props.large} /> : <Icon />}
+        fallback={
+          props.entry.directory ? (
+            <ZimaFolderIcon name={name} large={props.large} />
+          ) : (
+            <ZimaFileIcon name={name} large={props.large} />
+          )
+        }
       >
         <img
           loading="lazy"
@@ -125,6 +199,8 @@ export function Browser(props: {
   busy: boolean;
   query: string;
   favorite: boolean;
+  leading?: JSX.Element;
+  trailing?: JSX.Element;
   actions?: JSX.Element;
   toolbar?: JSX.Element;
   save: (v: Partial<Preferences>) => void;
@@ -203,10 +279,12 @@ export function Browser(props: {
     ms
       ? new Date(ms).toLocaleDateString('zh-CN', {
           year: 'numeric',
-          month: 'short',
-          day: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
         })
       : '';
+  const fileExt = (e: Entry) =>
+    e.directory ? '/' : e.name.includes('.') ? e.name.split('.').pop()!.toLowerCase() : 'file';
   function row(e: Entry) {
     const visible = () => selected(e);
     const isGrid = () => props.prefs.view === 'grid';
@@ -273,6 +351,7 @@ export function Browser(props: {
           />
           <span>{e.name}</span>
         </button>
+        <small class="file-type">{fileExt(e)}</small>
         <div class="file-size">
           <Show when={props.local && e.versions && !props.prefs.hideVersions}>
             <button
@@ -286,9 +365,9 @@ export function Browser(props: {
               {e.versions}
             </button>
           </Show>
-          <small>{e.directory ? (isGrid() ? formatDate(e.modified) : '—') : size(e.size)}</small>
+          <small>{e.directory ? (isGrid() ? formatDate(e.modified) : '/') : size(e.size)}</small>
         </div>
-        <small class="file-date">{formatDate(e.modified) || '—'}</small>
+        <small class="file-date">{formatDate(e.modified) || '/'}</small>
         <div class="row-actions">
           <Show when={download(e)}>
             <button
@@ -312,80 +391,84 @@ export function Browser(props: {
   }
   return (
     <div class="browser" aria-busy={props.busy}>
-      <div class="browser-nav">
-        <button
-          class="square"
-          title="上一级"
-          disabled={!props.path.length || props.busy}
-          onClick={() => props.go(props.path.slice(0, -1))}
-        >
-          <ArrowLeft />
-        </button>
-        <nav class="breadcrumbs" aria-label="当前位置">
-          <For each={[props.rootLabel, ...props.path]}>
-            {(part, i) => (
-              <>
-                <Show when={i()}>
-                  <ChevronRight />
-                </Show>
-                <button title={part} onClick={() => props.go(props.path.slice(0, i()))}>
-                  {part}
-                </button>
-              </>
-            )}
-          </For>
-        </nav>
-        <Show when={props.local && props.path.length}>
-          <button
-            title={props.favorite ? '取消收藏' : '收藏此文件夹'}
-            classList={{ starred: props.favorite }}
-            onClick={props.star}
-          >
-            <Star />
-          </button>
-        </Show>
-        <button title="刷新" onClick={() => props.go(props.path)}>
-          <RefreshCw classList={{ spin: props.busy }} />
-        </button>
-        <label class="search">
-          <Search />
-          <input
-            type="search"
-            placeholder="筛选文件"
-            aria-label="筛选文件"
-            value={props.query}
-            onInput={(e) => props.filter(e.currentTarget.value)}
-          />
-        </label>
-        <Show when={props.local}>
-          <button class="advanced" onClick={props.search} title="深度搜索 (Ctrl+K)">
-            <SlidersHorizontal />
-            深度搜索
-          </button>
-        </Show>
-        <div class="view-switch">
-          <For each={['list', 'grid', 'columns'] as const}>
-            {(view) => (
+      <div class="browser-nav" classList={{ selecting: props.selected.length > 0 }}>
+        <Show
+          when={props.selected.length > 0}
+          fallback={
+            <>
+              {props.leading}
               <button
-                classList={{ active: props.prefs.view === view }}
-                title={{ list: '列表视图', grid: '网格视图', columns: '分栏视图' }[view]}
-                onClick={() => props.save({ view })}
+                class="square"
+                title="上一级"
+                disabled={!props.path.length || props.busy}
+                onClick={() => props.go(props.path.slice(0, -1))}
               >
-                {view === 'list' ? <List /> : view === 'grid' ? <LayoutGrid /> : <Columns3 />}
+                <ArrowLeft />
               </button>
-            )}
-          </For>
-        </div>
+              <div class="dir-summary">
+                <strong>{props.path.at(-1) || props.rootLabel}</strong>
+                <span>{props.rows.length} 项</span>
+              </div>
+              <Show when={props.local && props.path.length}>
+                <button
+                  title={props.favorite ? '取消收藏' : '收藏此文件夹'}
+                  classList={{ starred: props.favorite }}
+                  onClick={props.star}
+                >
+                  <Star />
+                </button>
+              </Show>
+              <button title="刷新" onClick={() => props.go(props.path)}>
+                <RefreshCw classList={{ spin: props.busy }} />
+              </button>
+              <label class="search">
+                <Search />
+                <input
+                  type="search"
+                  placeholder="筛选文件"
+                  aria-label="筛选文件"
+                  value={props.query}
+                  onInput={(e) => props.filter(e.currentTarget.value)}
+                />
+              </label>
+              <Show when={props.local}>
+                <button class="advanced" onClick={props.search} title="深度搜索 (Ctrl+K)">
+                  <SlidersHorizontal />
+                  深度搜索
+                </button>
+              </Show>
+              <div class="view-switch">
+                <For each={['list', 'grid', 'columns'] as const}>
+                  {(view) => (
+                    <button
+                      classList={{ active: props.prefs.view === view }}
+                      title={{ list: '列表视图', grid: '网格视图', columns: '分栏视图' }[view]}
+                      onClick={() => props.save({ view })}
+                    >
+                      {view === 'list' ? <List /> : view === 'grid' ? <LayoutGrid /> : <Columns3 />}
+                    </button>
+                  )}
+                </For>
+              </div>
+              {props.trailing}
+            </>
+          }
+        >
+          <div class="selection">
+            <button title="清除选择" onClick={props.clear}>
+              <X />
+            </button>
+            <button class="select-all-btn" onClick={props.selectAll}>
+              {props.rows.length > 0 && props.rows.length === props.selected.length
+                ? '取消全选'
+                : '全选'}
+            </button>
+            <strong>已选 {props.selected.length} 项</strong>
+            {props.actions}
+          </div>
+        </Show>
       </div>
-      <Show when={props.selected.length} fallback={props.toolbar}>
-        <div class="selection">
-          <button title="清除选择" onClick={props.clear}>
-            <X />
-          </button>
-          <strong>已选 {props.selected.length} 项</strong>
-          {props.actions}
-        </div>
-      </Show>
+      <Show when={!props.selected.length}>{props.toolbar}</Show>
       <div
         class={'file-area mode-' + props.prefs.view}
         classList={{ 'has-selection': props.selected.length > 0 }}
@@ -418,33 +501,7 @@ export function Browser(props: {
           )}
         </For>
         <div class="file-table">
-          <Show
-            when={props.prefs.view !== 'grid'}
-            fallback={
-              <div class="grid-bar">
-                <button
-                  class="check"
-                  title="全选"
-                  aria-label="全选"
-                  role="checkbox"
-                  aria-checked={props.rows.length > 0 && props.rows.length === props.selected.length}
-                  onClick={props.selectAll}
-                >
-                  <i>
-                    <Show when={props.rows.length && props.selected.length === props.rows.length}>
-                      <Check />
-                    </Show>
-                  </i>
-                </button>
-                <div class="grid-sorts">
-                  <Sort type="name" label="名称" />
-                  <Sort type="size" label="大小" />
-                  <Sort type="modified" label="修改日期" />
-                </div>
-                <span class="grid-count">{props.rows.length} 项</span>
-              </div>
-            }
-          >
+          <Show when={props.prefs.view !== 'grid'}>
             <div class="file-head">
               <button
                 class="check"
@@ -461,6 +518,7 @@ export function Browser(props: {
                 </i>
               </button>
               <Sort type="name" label="名称" />
+              <span class="head-type">类型</span>
               <Sort type="size" label="大小" />
               <Sort type="modified" label="修改日期" />
               <span>{props.rows.length} 项</span>
@@ -490,6 +548,29 @@ export function Browser(props: {
           </div>
         </div>
       </div>
+      <footer class="path-footer">
+        <nav class="breadcrumbs" aria-label="当前位置">
+          <For each={[props.rootLabel, ...props.path]}>
+            {(part, i) => (
+              <>
+                <Show when={i()}>
+                  <span class="crumb-sep">/</span>
+                </Show>
+                <button title={part} onClick={() => props.go(props.path.slice(0, i()))}>
+                  {part}
+                </button>
+              </>
+            )}
+          </For>
+        </nav>
+        <Show when={props.prefs.view === 'grid'}>
+          <div class="footer-sorts">
+            <Sort type="name" label="名称" />
+            <Sort type="size" label="大小" />
+            <Sort type="modified" label="日期" />
+          </div>
+        </Show>
+      </footer>
     </div>
   );
 }

@@ -128,13 +128,13 @@
   color: var(--muted);
 }
 .pui-icon.folder {
-  color: #6ea8fe;
+  color: #f38f1b;
 }
 .pui-icon.success {
-  color: #63e2b7;
+  color: #16a34a;
 }
 .pui-icon.danger {
-  color: #ff8f8f;
+  color: #f26224;
 }
 .pui-tags {
   display: inline-flex;
@@ -148,29 +148,29 @@
   padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--line);
-  background: #ffffff08;
-  color: #cdd3df;
+  background: #f7f9fa;
+  color: var(--muted);
   white-space: nowrap;
 }
 .pui-tag.tone-accent {
-  border-color: #5c9bff55;
-  background: #5c9bff1f;
-  color: #9dc4ff;
+  border-color: #b2dbff;
+  background: #e5f3ff;
+  color: #0067c2;
 }
 .pui-tag.tone-success {
-  border-color: #63e2b755;
-  background: #63e2b71c;
-  color: #89f0cb;
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+  color: #15803d;
 }
 .pui-tag.tone-warning {
-  border-color: #f2c97d55;
-  background: #f2c97d1c;
-  color: #f6d799;
+  border-color: #fde68a;
+  background: #fffbeb;
+  color: #b45309;
 }
 .pui-tag.tone-danger {
-  border-color: #ff8f8f55;
-  background: #ff8f8f1c;
-  color: #ffb0b0;
+  border-color: #ffb899;
+  background: #ffeae1;
+  color: #d95016;
 }
 .pui-detail {
   display: flex;
@@ -195,7 +195,7 @@
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: #ffffff04;
+  background: #fafafa;
 }
 .pui-meta-row {
   display: grid;
@@ -234,7 +234,7 @@
   flex: 1;
   height: 8px;
   border-radius: 999px;
-  background: #ffffff14;
+  background: #e6eaed;
   overflow: hidden;
   min-width: 60px;
 }
@@ -248,7 +248,8 @@
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: #0f1218;
+  background: #f7f9fa;
+  color: var(--text-strong);
   max-height: 45dvh;
   overflow: auto;
   white-space: pre-wrap;
