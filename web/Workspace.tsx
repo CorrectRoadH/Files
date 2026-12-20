@@ -601,7 +601,7 @@ export default function Workspace(props: {
     const url = '#/open/' + scoped(pathOf(entry));
     history.replaceState(null, '', url);
     const name = entry.name;
-    if (/\.hc$/i.test(name) && vaultProvider()) dialog('vault-mount', [entry]);
+    if (/\.(hc|tc|vc)$/i.test(name) && vaultProvider()) dialog('vault-mount', [entry]);
     else if (supportsMedia(name)) dialog('media', [entry]);
     else if (/\.(zip|tar|tar\.gz|tgz|7z|rar)$/i.test(name)) dialog('archive', [entry]);
     else if (isText(name) && entry.size <= 4 * 1024 * 1024) dialog('editor', [entry]);
@@ -1325,7 +1325,7 @@ export default function Workspace(props: {
                       'providers/veracrypt/connect',
                       {
                         id: loc?.id,
-                        label: loc?.label || (entry()?.name || '加密卷').replace(/\.hc$/i, ''),
+                        label: loc?.label || (entry()?.name || '加密卷').replace(/\.(hc|tc|vc)$/i, ''),
                         profile: { path: relPath() },
                         revision: vc.revision,
                         secrets: { password: pw() },
@@ -1424,7 +1424,7 @@ export default function Workspace(props: {
                     setProblem('请输入文件名');
                     return;
                   }
-                  const finalName = clean.toLowerCase().endsWith('.hc') ? clean : clean + '.hc';
+                  const finalName = clean;
                   setSubmitting(true);
                   setProblem('');
                   try {
@@ -1434,7 +1434,7 @@ export default function Workspace(props: {
                         revision: vc.revision,
                         path: [...path(), finalName],
                         size: Number(vSize()) * 1024 * 1024,
-                        label: vLabel().trim() || finalName.replace(/\.hc$/i, ''),
+                        label: vLabel().trim() || finalName.replace(/\.(hc|tc|vc)$/i, ''),
                         secrets: { password: vPass() },
                         remember: props.session.canRemember,
                       },
@@ -1996,7 +1996,7 @@ export default function Workspace(props: {
                           <Show when={local() && vaultEnabled()}>
                             <button onClick={() => dialog('vault-create')}>
                               <Shield />
-                              新建加密卷 (.hc)
+                              新建加密卷
                             </button>
                           </Show>
                         </div>

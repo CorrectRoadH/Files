@@ -39,14 +39,18 @@ var officialTagIDs = func() []string {
 
 var localeKeyPattern = regexp.MustCompile(`^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$`)
 
-// RequestLocale resolves the preferred BCP-47 locale from the HTTP request's
-// Accept-Language header (or explicit ?lang= query override), defaulting to "zh-CN".
+// RequestLocale resolves the preferred BCP-47 locale from the HTTP request:
+// explicit ?lang= query override > X-Files-Locale (active UI language) >
+// Accept-Language header, defaulting to "zh-CN".
 func RequestLocale(r *http.Request) string {
 	if r == nil {
 		return "zh-CN"
 	}
 	if q := strings.TrimSpace(r.URL.Query().Get("lang")); q != "" && localeKeyPattern.MatchString(q) {
 		return q
+	}
+	if ui := strings.TrimSpace(r.Header.Get("X-Files-Locale")); ui != "" {
+		return ResolveLocale(ui)
 	}
 	return ResolveLocale(r.Header.Get("Accept-Language"))
 }

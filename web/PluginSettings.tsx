@@ -162,7 +162,7 @@ export default function PluginSettings(props: {
       .split('/')
       .map((s) => s.trim())
       .filter(Boolean);
-    const fullPath = [...dirParts, cleanName.toLowerCase().endsWith('.hc') ? cleanName : cleanName + '.hc'];
+    const fullPath = [...dirParts, cleanName];
     const sizeMB = Number(newSizeMB());
     if (!Number.isFinite(sizeMB) || sizeMB < 4 || sizeMB > 16384) {
       setError('卷大小需在 4 MiB 到 16384 MiB 之间');
@@ -180,7 +180,7 @@ export default function PluginSettings(props: {
           revision: props.app.revision,
           path: fullPath,
           size: Math.round(sizeMB) * 1024 * 1024,
-          label: newLabel().trim() || cleanName.replace(/\.hc$/i, ''),
+          label: newLabel().trim() || cleanName.replace(/\.(hc|tc|vc)$/i, ''),
           secrets: { password: newPass() },
           remember: props.session.canRemember,
         },

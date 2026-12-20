@@ -280,6 +280,7 @@ export async function request(path: string, body: unknown = {}, signal?: AbortSi
     headers: {
       'Content-Type': body instanceof Blob ? 'application/octet-stream' : 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
+      'X-Files-Locale': document.documentElement.lang || 'zh-CN',
     },
     body: body instanceof Blob ? body : JSON.stringify(body),
     signal,

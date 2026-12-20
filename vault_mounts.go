@@ -251,10 +251,6 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 			return
 		}
 		fileName := in.Path[len(in.Path)-1]
-		if !strings.HasSuffix(strings.ToLower(fileName), ".hc") {
-			fileName += ".hc"
-			in.Path = appendCopy(in.Path[:len(in.Path)-1], fileName)
-		}
 		if !fsroot.LocalPath(in.Path) || !a.allow(in.Path, "write") {
 			httpx.BadInput(w)
 			return
@@ -280,7 +276,7 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 		}
 		volLabel := strings.TrimSpace(in.Label)
 		if volLabel == "" {
-			volLabel = strings.TrimSuffix(fileName, ".hc")
+			volLabel = trimVaultExt(fileName)
 		}
 		vol, err := veracrypt.Create(f, sizeBytes, password, volLabel)
 		if err != nil {
@@ -361,7 +357,7 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 			return
 		}
 		if resolved.Label == "" && in.ID == "" {
-			resolved.Label = strings.TrimSuffix(vaultPath[len(vaultPath)-1], ".hc")
+			resolved.Label = trimVaultExt(vaultPath[len(vaultPath)-1])
 		}
 		loc, err := data.Save(ctx, p, resolved)
 		if err != nil {
@@ -595,4 +591,14 @@ func (s *server) vaultUpload(w http.ResponseWriter, r *http.Request, a account, 
 		return
 	}
 	httpx.Send(w, 200, true)
+}
+
+func trimVaultExt(name string) string {
+	lower := strings.ToLower(name)
+	for _, ext := range []string{".hc", ".tc", ".vc"} {
+		if strings.HasSuffix(lower, ext) && len(name) > len(ext) {
+			return name[:len(name)-len(ext)]
+		}
+	}
+	return name
 }

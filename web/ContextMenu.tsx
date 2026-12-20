@@ -114,7 +114,7 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
               <Show when={props.ctx.local() && props.ctx.vaultEnabled?.()}>
                 <button onClick={() => props.ctx.openDialog('vault-create')}>
                   <Shield />
-                  新建加密卷 (.hc)
+                  新建加密卷
                 </button>
               </Show>
               <button onClick={() => props.ctx.openDialog('upload')}>
@@ -280,7 +280,7 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             props.ctx.local() &&
             !many() &&
             !one().directory &&
-            /\.hc$/i.test(one().name) &&
+            (/\.(hc|tc|vc)$/i.test(one().name) || one().size >= 256 * 1024) &&
             props.ctx.vaultEnabled?.()
           }
         >

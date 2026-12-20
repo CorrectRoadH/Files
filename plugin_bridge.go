@@ -177,7 +177,7 @@ func (s *server) services(a account, pluginID string, req sdk.Request, data plug
 				return nil, plugins.ErrInvalid
 			}
 		case "vault.inspect":
-			if !strings.HasSuffix(strings.ToLower(item.Name), ".hc") || !validSecret(req.Input) {
+			if item.Directory || info.Size < 256*1024 || !validSecret(req.Input) {
 				return nil, plugins.ErrInvalid
 			}
 			// Pure userspace header inspection (no cryptsetup binary or root needed).

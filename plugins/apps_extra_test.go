@@ -334,6 +334,14 @@ func TestVeraCryptPlugin(t *testing.T) {
 	if err != nil || !r.Matched {
 		t.Fatalf("veracrypt matches: %+v %v", r, err)
 	}
+	small := []sdk.Item{{Entry: Entry{Name: "small", Size: 4 << 20}, Path: []string{"small"}}}
+	if r, err := prog.Call(ctx, sdk.Request{Hook: "matches", Items: small}, nil); err != nil || !r.Matched {
+		t.Fatalf("veracrypt should match extensionless container: %+v %v", r, err)
+	}
+	tiny := []sdk.Item{{Entry: Entry{Name: "test.txt", Size: 128}, Path: []string{"test.txt"}}}
+	if r, err := prog.Call(ctx, sdk.Request{Hook: "matches", Items: tiny}, nil); err != nil || r.Matched {
+		t.Fatalf("veracrypt should not match tiny text file: %+v %v", r, err)
+	}
 
 	// Empty input -> password prompt.
 	r, err = prog.Call(ctx, sdk.Request{Hook: "run", Action: "inspect", Items: hc}, nil)

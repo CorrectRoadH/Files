@@ -25,11 +25,13 @@ func endpoint(s string) bool {
 	return e == nil && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && (u.Scheme == "https" || u.Scheme == "http" && (net.ParseIP(u.Hostname()).IsLoopback() || u.Hostname() == "localhost"))
 }
 
-// ParseVaultPath parses a slash-separated relative .hc path inside the user's
-// local file tree and verifies every path segment.
+// ParseVaultPath parses a slash-separated relative container path inside the
+// user's local file tree and verifies every path segment. VeraCrypt containers
+// commonly omit file extensions (e.g. "small") or use custom names, so any
+// valid relative path is accepted.
 func ParseVaultPath(raw string) ([]string, bool) {
 	trimmed := strings.Trim(strings.TrimSpace(raw), "/")
-	if trimmed == "" || !strings.HasSuffix(strings.ToLower(trimmed), ".hc") {
+	if trimmed == "" {
 		return nil, false
 	}
 	parts := strings.Split(trimmed, "/")

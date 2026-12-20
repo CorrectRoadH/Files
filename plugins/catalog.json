@@ -617,10 +617,10 @@
       "api": 1,
       "id": "veracrypt",
       "name": "VeraCrypt 加密卷",
-      "description": "创建、挂载并直接读写标准 VeraCrypt (.hc) 加密卷。挂载后出现在左侧栏位置中，支持浏览、上传、编辑与一键锁定，无需 root 权限。",
-      "version": "2.0.1",
-      "file": "apps/veracrypt/2.0.0.ts",
-      "sha256": "2bd4a30937e5b76bd61b6fe621299a8ee21ec5192240515536b3808f1c320fed",
+      "description": "创建、挂载并直接读写标准 VeraCrypt 加密卷（支持 .hc/.tc/.vc 及任意无后缀容器文件）。挂载后出现在左侧栏位置中，支持浏览、上传、编辑与一键锁定，无需 root 权限。",
+      "version": "2.1.0",
+      "file": "apps/veracrypt/2.1.0.ts",
+      "sha256": "5efdc3a98edd57535f7c664c573de0559f0a916ae190191594f699118b45b45e",
       "permissions": [
         "storage.vault",
         "vault"
@@ -630,7 +630,9 @@
       "fileTypes": [
         {
           "extensions": [
-            "hc"
+            "hc",
+            "tc",
+            "vc"
           ],
           "label": "HC",
           "tone": "indigo"
@@ -642,7 +644,7 @@
           "label": "卷文件路径",
           "type": "text",
           "required": true,
-          "hint": "本地目录中的 .hc 文件路径，例如 HDD-Storage/vault.hc"
+          "hint": "本地目录中的加密卷文件路径，支持 .hc 或任意无后缀文件名（例如 HDD-Storage/small）"
         },
         {
           "key": "password",
@@ -660,10 +662,7 @@
             "menu",
             "inspector"
           ],
-          "multiple": false,
-          "extensions": [
-            "hc"
-          ]
+          "multiple": false
         }
       ],
       "tags": [
@@ -673,10 +672,11 @@
       "i18n": {
         "en": {
           "name": "VeraCrypt Vault",
-          "description": "Create, mount, and read/write standard VeraCrypt (.hc) containers in userspace—no root or FUSE required.",
+          "description": "Create, mount, and read/write standard VeraCrypt containers (.hc/.tc/.vc or extensionless files) in userspace—no root or FUSE required.",
           "fields": {
             "path": {
-              "label": "Vault Path (.hc)"
+              "label": "Vault File Path",
+              "hint": "Path to a VeraCrypt container file, with or without an extension (e.g. HDD-Storage/small)"
             },
             "password": {
               "label": "Vault Password"

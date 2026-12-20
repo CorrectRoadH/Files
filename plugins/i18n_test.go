@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"net/http/httptest"
 	"os"
 	"testing"
 
@@ -76,5 +77,27 @@ func TestCatalogTagsAndI18nValidation(t *testing.T) {
 	}
 	if badLang.valid() {
 		t.Fatal("expected invalid locale key to fail validation")
+	}
+}
+
+func TestRequestLocalePrecedence(t *testing.T) {
+	// Browser sends en-US Accept-Language, but UI explicitly sends X-Files-Locale: zh-CN.
+	req := httptest.NewRequest("POST", "/api/session", nil)
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9,zh-CN;q=0.8")
+	req.Header.Set("X-Files-Locale", "zh-CN")
+	if got := RequestLocale(req); got != "zh-CN" {
+		t.Fatalf("expected X-Files-Locale zh-CN to win over Accept-Language, got %q", got)
+	}
+	// Explicit ?lang= overrides both headers.
+	reqQ := httptest.NewRequest("GET", "/api/session?lang=en", nil)
+	reqQ.Header.Set("X-Files-Locale", "zh-CN")
+	if got := RequestLocale(reqQ); got != "en" {
+		t.Fatalf("expected ?lang=en to win, got %q", got)
+	}
+	// Without X-Files-Locale, falls back to Accept-Language.
+	reqAPI := httptest.NewRequest("POST", "/api/session", nil)
+	reqAPI.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	if got := RequestLocale(reqAPI); got != "en-US" {
+		t.Fatalf("expected Accept-Language fallback en-US, got %q", got)
 	}
 }

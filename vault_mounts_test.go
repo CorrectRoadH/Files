@@ -103,3 +103,42 @@ func TestVeraCryptEndToEndLifecycle(t *testing.T) {
 	// Delete file inside vault
 	api(t, h, "providers/veracrypt/delete", object{"id": locID, "revision": rev, "path": []string{"笔记", "renamed.txt"}}, 200)
 }
+
+func TestVeraCryptExtensionlessContainer(t *testing.T) {
+	db, _ := newTestDB(t)
+	t.Setenv("FILES_MASTER_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	l := testLocal(t)
+	app := testServer(t, db, l)
+	h := sessionHandler(t, app)
+	rev := seedPlugin(t, db, "veracrypt")
+
+	// Create an extensionless VeraCrypt volume named "small" (no .hc forced!).
+	raw := api(t, h, "providers/veracrypt/create", object{
+		"revision": rev,
+		"path":     []string{"small"},
+		"size":     4 << 20,
+		"secrets":  map[string]string{"password": "pw-extensionless"},
+		"remember": true,
+	}, 200)
+	var created struct {
+		Location plugins.Location `json:"location"`
+	}
+	if err := json.Unmarshal(raw, &created); err != nil || created.Location.ID == "" || created.Location.Label != "small" {
+		t.Fatalf("unexpected extensionless create: %s", raw)
+	}
+	// Verify file on disk is literally "small" (not "small.hc").
+	if _, err := l.root.Stat("small"); err != nil {
+		t.Fatalf("expected extensionless container file 'small' on disk: %v", err)
+	}
+	// Unmount and reconnect by path "small".
+	api(t, h, "providers/veracrypt/unmount", object{"id": created.Location.ID, "revision": rev}, 200)
+	connRaw := api(t, h, "providers/veracrypt/connect", object{
+		"revision": rev,
+		"profile":  map[string]string{"path": "small"},
+		"secrets":  map[string]string{"password": "pw-extensionless"},
+		"remember": true,
+	}, 200)
+	if !strings.Contains(string(connRaw), `"mounted":true`) {
+		t.Fatalf("expected extensionless connect to succeed: %s", connRaw)
+	}
+}
