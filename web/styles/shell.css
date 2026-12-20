@@ -287,6 +287,15 @@
   box-shadow: none;
 }
 
+.side-scroll .side-loc-row .side-loc-main:focus-visible {
+  outline: none;
+}
+
+.side-scroll .side-loc-row:has(.side-loc-main:focus-visible) {
+  background: var(--panel-hover);
+  box-shadow: inset 0 0 0 1px var(--line-hover);
+}
+
 .side-scroll .side-loc-row .side-loc-main:enabled:hover {
   background: transparent;
   box-shadow: none;
