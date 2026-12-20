@@ -23,13 +23,13 @@ var methods = map[string][]string{
 	"cache":       {"get", "set", "delete"},
 	"secrets":     {"get", "set", "delete"},
 	"jobs":        {"report", "cancelled"},
-	"files":       {"text", "hash", "stat", "list", "ebook", "archive"},
+	"files":       {"text", "hash", "stat", "list", "ebook", "archive", "comic", "adobe"},
 	"storage":     {"list", "read"},
 	"vault":       {"inspect"},
 	"services":    {"request"},
 	"exec":        {"run"},
 	"http":        {"fetch"},
-	"ui":          {"message", "table", "prompt", "copy", "list", "detail", "form", "grid", "toast"},
+	"ui":          {"message", "table", "prompt", "copy", "list", "detail", "form", "grid", "media", "toast"},
 }
 
 type Program struct {
@@ -77,6 +77,9 @@ func compile(ctx context.Context, p Package, code string) (prog *Program, err er
 	if len(p.Preview) > 0 {
 		required = append(required, "onOpen")
 	}
+	if len(p.Thumbnails) > 0 {
+		required = append(required, "onThumbnail")
+	}
 	if len(p.Events) > 0 {
 		required = append(required, "onEvent")
 	}
@@ -102,7 +105,7 @@ func compile(ctx context.Context, p Package, code string) (prog *Program, err er
 }
 
 func runtimeFor(ctx context.Context) (*moejs.Runtime, func()) {
-	rt := moejs.NewRuntime(moejs.Options{DisableDynamicCode: true, MemoryLimit: 32 << 20, TimeZone: time.UTC, Locale: "zh-CN"})
+	rt := moejs.NewRuntime(moejs.Options{DisableDynamicCode: true, MemoryLimit: 64 << 20, TimeZone: time.UTC, Locale: "zh-CN"})
 	done := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() { rt.Interrupt(ctx.Err()); close(done) })
 	return rt, func() {
@@ -199,7 +202,7 @@ func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out
 			obj["kind"] = "directory"
 		}
 	}
-	calls, budget := 0, 16<<20
+	calls, budget := 0, 24<<20
 	var cause error
 	for group, names := range methods {
 		ns := make(map[string]any)
@@ -216,7 +219,7 @@ func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out
 				values := make([]json.RawMessage, len(args))
 				decodeOpts := moejs.DecodeOptions{MaxBytes: 64 << 10, MaxNodes: 4096}
 				if group == "ui" {
-					decodeOpts = moejs.DecodeOptions{MaxBytes: 1 << 20, MaxNodes: 65536}
+					decodeOpts = moejs.DecodeOptions{MaxBytes: 12 << 20, MaxNodes: 65536}
 				}
 				for i, a := range args {
 					if a.IsUndefined() {
@@ -267,7 +270,7 @@ func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out
 	if v.IsUndefined() || v.IsNull() {
 		return out, nil
 	}
-	opts := moejs.DecodeOptions{MaxBytes: 4 << 20, MaxNodes: 120000}
+	opts := moejs.DecodeOptions{MaxBytes: 12 << 20, MaxNodes: 120000}
 	if req.Hook == "matches" || req.Hook == "match" || req.Hook == "background" {
 		var ok bool
 		if rt.UnmarshalWith(v, &ok, opts) != nil {
@@ -293,6 +296,9 @@ func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out
 	}
 	if err := validateToast(out.Toast); err != nil {
 		return sdk.Result{}, err
+	}
+	if out.Thumbnail != "" && !ValidateThumbnailDataURL(out.Thumbnail) {
+		return sdk.Result{}, ErrInvalid
 	}
 	return out, nil
 }
@@ -352,6 +358,18 @@ func ui(name string, args []json.RawMessage) (sdk.Result, error) {
 		r.Title = spec.Title
 		r.Toast = spec.Toast
 		r.View = &sdk.View{Kind: "grid", Grid: &spec}
+		return r, nil
+	case "media":
+		if len(args) != 1 {
+			return r, ErrInvalid
+		}
+		var spec sdk.MediaView
+		if json.Unmarshal(args[0], &spec) != nil || validateMedia(&spec) != nil {
+			return r, ErrInvalid
+		}
+		r.Title = spec.Title
+		r.Toast = spec.Toast
+		r.View = &sdk.View{Kind: "media", Media: &spec}
 		return r, nil
 	case "toast":
 		if len(args) < 1 || len(args) > 2 {

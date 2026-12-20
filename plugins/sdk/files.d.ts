@@ -42,6 +42,22 @@ declare namespace Files {
     | 'developer'
     | 'backup'
     | 'automation';
+  type FileTypeBadgeTone =
+    | 'blue'
+    | 'indigo'
+    | 'purple'
+    | 'orange'
+    | 'amber'
+    | 'green'
+    | 'teal'
+    | 'red'
+    | 'pink'
+    | 'slate';
+  type FileTypeBadge = {
+    extensions: string[];
+    label: string;
+    tone: FileTypeBadgeTone;
+  };
   type FieldLocale = { label?: string; hint?: string };
   type LocalePack = {
     name?: string;
@@ -51,6 +67,44 @@ declare namespace Files {
     actions?: Record<string, string>;
   };
   type Choice = { label: string; value: string };
+  type ManifestField = {
+    key: string;
+    label: string;
+    type: 'text' | 'number' | 'password' | 'url' | 'select' | 'checkbox';
+    default?: string;
+    hint?: string;
+    required?: boolean;
+    options?: Choice[];
+  };
+  type ManifestAction = {
+    id: string;
+    label: string;
+    slots: string[];
+    kind: 'file' | 'directory' | 'any' | 'background';
+    localities?: StorageLocality[];
+    extensions?: string[];
+    multiple?: boolean;
+    background?: boolean;
+    threshold?: number;
+  };
+  type Manifest = {
+    id: string;
+    name: string;
+    version: string;
+    description: string;
+    tags?: OfficialTag[];
+    i18n?: Record<string, LocalePack>;
+    permissions: string[];
+    provider?: boolean;
+    labelKey?: string;
+    fields?: ManifestField[];
+    actions?: ManifestAction[];
+    events?: string[];
+    preview?: string[];
+    thumbnails?: string[];
+    fileTypes?: FileTypeBadge[];
+    page?: string;
+  };
   type TagTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger';
   type ToastTone = 'info' | 'success' | 'warning' | 'danger';
   type IconName =
@@ -67,7 +121,12 @@ declare namespace Files {
     | 'code'
     | 'server'
     | 'search'
-    | 'info';
+    | 'info'
+    | 'image'
+    | 'film'
+    | 'layers'
+    | 'palette'
+    | 'book-open';
   type Tag = { text: string; tone?: TagTone };
   type ToastSpec = { title: string; tone?: ToastTone };
   type ActionItem = {
@@ -154,11 +213,33 @@ declare namespace Files {
     actions?: ActionItem[];
     toast?: ToastSpec;
   };
+  type MediaSlide = {
+    title?: string;
+    subtitle?: string;
+    dataUrl?: string;
+    width?: number;
+    height?: number;
+  };
+  type MediaSpec = {
+    title?: string;
+    subtitle?: string;
+    kind?: 'image' | 'comic' | 'video' | 'audio';
+    mode?: 'single' | 'scroll';
+    current?: number;
+    total?: number;
+    src?: string;
+    slides?: MediaSlide[];
+    caption?: string;
+    metadata?: MetaField[];
+    actions?: ActionItem[];
+    toast?: ToastSpec;
+  };
   type View =
     | { kind: 'list'; list: ListSpec }
     | { kind: 'detail'; detail: DetailSpec }
     | { kind: 'form'; form: FormSpec }
-    | { kind: 'grid'; grid: GridSpec };
+    | { kind: 'grid'; grid: GridSpec }
+    | { kind: 'media'; media: MediaSpec };
   type Result = {
     title?: string; text?: string; copy?: string;
     prompt?: string; password?: boolean; choices?: Choice[];
@@ -166,7 +247,52 @@ declare namespace Files {
     preventClose?: boolean;
     view?: View;
     toast?: ToastSpec;
+    thumbnail?: string;
   };
+  type ComicPage = {
+    index: number;
+    name: string;
+    size: number;
+  };
+  type ComicInfo = {
+    format: string;
+    total: number;
+    pages: ComicPage[];
+    [key: string]: JSONValue | undefined;
+  };
+  type AdobeLayer = {
+    name: string;
+    visible: boolean;
+    opacity: number;
+    blendMode?: string;
+    width: number;
+    height: number;
+    group?: boolean;
+  };
+  type AdobeInfo = {
+    format: string;
+    width: number;
+    height: number;
+    colorMode?: string;
+    depth?: number;
+    channels?: number;
+    resolutionDpi?: number;
+    creator?: string;
+    pages?: number;
+    layers?: AdobeLayer[];
+    hasPreview: boolean;
+  };
+  type RenderedImage = {
+    name?: string;
+    index?: number;
+    total?: number;
+    width?: number;
+    height?: number;
+    mime: string;
+    dataUrl: string;
+    [key: string]: JSONValue | undefined;
+  };
+  type OnThumbnailHook = (ctx: Context) => Result | { thumbnail: string } | null | undefined;
   type Page = { prefix?: string; limit?: number; offset?: number };
   type Change = { key: string; value: JSONValue } | { key: string; delete: true };
   type Document<T> = { key: string; value: T };
@@ -231,6 +357,12 @@ declare namespace Files {
       list(index: number): Entry[];
       archive(index: number): Entry[];
       ebook(index: number, chapter?: number): Result;
+      comic(index: number, op: 'info'): ComicInfo;
+      comic(index: number, op: 'page', page?: number, maxDim?: number): RenderedImage;
+      comic(index: number, op: 'info' | 'page', page?: number, maxDim?: number): ComicInfo | RenderedImage;
+      adobe(index: number, op: 'info'): AdobeInfo;
+      adobe(index: number, op: 'render', maxDim?: number): RenderedImage;
+      adobe(index: number, op: 'info' | 'render', maxDim?: number): AdobeInfo | RenderedImage;
     };
     /** Reads are delivered to the host, never copied into JavaScript. */
     storage: { list(): Entry[]; read(): void };
@@ -274,6 +406,7 @@ declare namespace Files {
       detail(spec: DetailSpec): Result;
       form(spec: FormSpec): Result;
       grid(spec: GridSpec): Result;
+      media(spec: MediaSpec): Result;
       toast(title: string, tone?: ToastTone): Result;
     };
   }

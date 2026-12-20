@@ -2,6 +2,8 @@ package plugins
 
 import (
 	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/CorrectRoadH/Files/plugins/sdk"
 )
@@ -9,9 +11,56 @@ import (
 var (
 	uiTones      = []string{"", "neutral", "accent", "success", "warning", "danger"}
 	uiToastTones = []string{"", "info", "success", "warning", "danger"}
-	uiIcons      = []string{"", "file", "folder", "book", "archive", "clock", "tag", "key", "link", "check", "alert", "code", "server", "search", "info"}
+	uiIcons      = []string{"", "file", "folder", "book", "archive", "clock", "tag", "key", "link", "check", "alert", "code", "server", "search", "info", "image", "film", "layers", "palette", "book-open"}
 	uiFormTypes  = []string{"text", "password", "textarea", "number", "checkbox", "select"}
+	uiMediaKinds = []string{"", "image", "comic", "video", "audio"}
+	uiMediaModes = []string{"", "single", "scroll"}
+
+	mediaDataURLPrefixes = []string{
+		"data:image/png;base64,",
+		"data:image/jpeg;base64,",
+		"data:image/webp;base64,",
+		"data:image/gif;base64,",
+	}
+	thumbDataURLPrefixes = []string{
+		"data:image/png;base64,",
+		"data:image/jpeg;base64,",
+		"data:image/webp;base64,",
+	}
 )
+
+func isSafeImageDataURL(s string, prefixes []string, maxLen int) bool {
+	if len(s) == 0 || len(s) > maxLen || strings.ContainsAny(s, "\x00\r\n \t") {
+		return false
+	}
+	for _, p := range prefixes {
+		if strings.HasPrefix(s, p) {
+			return len(s) > len(p)
+		}
+	}
+	return false
+}
+
+func validMediaURL(s string, maxLen int) bool {
+	if s == "" || len(s) > maxLen {
+		return false
+	}
+	if strings.HasPrefix(s, "/api/media/") {
+		if len(s) > 2048 || strings.Contains(s, "..") {
+			return false
+		}
+		return strings.IndexFunc(s, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.IsControl(r)
+		}) < 0
+	}
+	return isSafeImageDataURL(s, mediaDataURLPrefixes, maxLen)
+}
+
+// ValidateThumbnailDataURL checks that s is a safe PNG, JPEG, or WebP base64
+// data URL within the 3 MiB thumbnail cap.
+func ValidateThumbnailDataURL(s string) bool {
+	return isSafeImageDataURL(s, thumbDataURLPrefixes, 3<<20)
+}
 
 func validateToast(t *sdk.Toast) error {
 	if t == nil {
@@ -60,14 +109,11 @@ func validateActions(list []sdk.ActionItem, maxCount int) error {
 	return nil
 }
 
-func validateDetail(d *sdk.DetailView) error {
-	if d == nil {
+func validateMetadata(list []sdk.MetaField) error {
+	if len(list) > 48 {
 		return ErrInvalid
 	}
-	if len(d.Title) > 256 || len(d.Subtitle) > 256 || len(d.Body) > 256<<10 || len(d.Metadata) > 48 {
-		return ErrInvalid
-	}
-	for _, m := range d.Metadata {
+	for _, m := range list {
 		if !validText(m.Label, 128) || len(m.Value) > 4096 {
 			return ErrInvalid
 		}
@@ -77,6 +123,19 @@ func validateDetail(d *sdk.DetailView) error {
 		if m.Progress != nil && (*m.Progress < 0 || *m.Progress > 100) {
 			return ErrInvalid
 		}
+	}
+	return nil
+}
+
+func validateDetail(d *sdk.DetailView) error {
+	if d == nil {
+		return ErrInvalid
+	}
+	if len(d.Title) > 256 || len(d.Subtitle) > 256 || len(d.Body) > 256<<10 {
+		return ErrInvalid
+	}
+	if err := validateMetadata(d.Metadata); err != nil {
+		return err
 	}
 	if err := validateActions(d.Actions, 12); err != nil {
 		return err
@@ -203,6 +262,39 @@ func validateGrid(g *sdk.GridView) error {
 	return validateToast(g.Toast)
 }
 
+func validateMedia(m *sdk.MediaView) error {
+	if m == nil {
+		return ErrInvalid
+	}
+	if !slices.Contains(uiMediaKinds, m.Kind) || !slices.Contains(uiMediaModes, m.Mode) {
+		return ErrInvalid
+	}
+	if len(m.Title) > 256 || len(m.Subtitle) > 256 || len(m.Caption) > 1024 || m.Current < 0 || m.Total < 0 {
+		return ErrInvalid
+	}
+	if m.Src != "" && !validMediaURL(m.Src, 10<<20) {
+		return ErrInvalid
+	}
+	if len(m.Slides) > 64 {
+		return ErrInvalid
+	}
+	for _, s := range m.Slides {
+		if len(s.Title) > 256 || len(s.Subtitle) > 256 || s.Width < 0 || s.Height < 0 || !validMediaURL(s.DataURL, 10<<20) {
+			return ErrInvalid
+		}
+	}
+	if m.Src == "" && len(m.Slides) == 0 {
+		return ErrInvalid
+	}
+	if err := validateMetadata(m.Metadata); err != nil {
+		return err
+	}
+	if err := validateActions(m.Actions, 16); err != nil {
+		return err
+	}
+	return validateToast(m.Toast)
+}
+
 func validateView(v *sdk.View) error {
 	if v == nil {
 		return nil
@@ -216,6 +308,8 @@ func validateView(v *sdk.View) error {
 		return validateForm(v.Form)
 	case "grid":
 		return validateGrid(v.Grid)
+	case "media":
+		return validateMedia(v.Media)
 	default:
 		return ErrInvalid
 	}

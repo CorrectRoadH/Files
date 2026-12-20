@@ -9,7 +9,7 @@ import {
   Trash2,
   X,
 } from 'lucide-solid';
-import { json, message, size, type Entry } from './api';
+import { json, message, size, type Entry, type FileTypeBadge } from './api';
 import { EntryIcon } from './Browser';
 
 const HISTORY_KEY = 'files_search_history';
@@ -42,6 +42,7 @@ function writeHistory(items: string[]) {
 
 export default function SearchDialog(props: {
   currentPath: string[];
+  fileTypes?: Map<string, FileTypeBadge>;
   onClose: () => void;
   onOpen: (path: string[], directory: boolean) => void;
 }) {
@@ -463,7 +464,12 @@ export default function SearchDialog(props: {
                     onMouseEnter={() => setActiveIndex(i())}
                     onClick={() => openHit(hit)}
                   >
-                    <EntryIcon entry={hit} path={hit.path.slice(0, -1)} thumbnails={false} />
+                    <EntryIcon
+                      entry={hit}
+                      path={hit.path.slice(0, -1)}
+                      thumbnails={false}
+                      fileTypes={props.fileTypes}
+                    />
                     <div class="search-hit-main">
                       <div class="search-hit-top">
                         <strong>{hit.name}</strong>

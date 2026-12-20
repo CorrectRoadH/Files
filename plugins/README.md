@@ -15,7 +15,7 @@ Files 宿主只内置本地文件系统与基础媒体/文档能力；远程存�
 | **1. 远程网络存储**（`provider: true`） | `smb`、`webdav`、`s3` | 侧栏「设置」管理连接，连接成功后出现在「位置」；支持流式下载（无 32 MiB 上限）、在线编辑/上传/重命名/删除，以及**远程 ↔ 本地双向后台任务复制** | 不要搞「仅保存 / 临时密码 5 分钟过期」两套模式；宿主已统一 ONE WAY 加密保存凭据 |
 | **2. 文件挂载型容器**（`provider: true` + `storage.vault`） | `veracrypt` | **完全走文件上下文**：本地目录 `+ 新建` / 右键空白创建 `.hc`，点击或右键 `.hc` 弹密码挂载；挂载后动态出现在左侧「位置」，顶栏提供「锁定并卸载」与「移除」 | **不要**出现在左侧「设置」或放空的 `+ 占位按钮`（宿主对 `storage.vault` 自动隐藏全局设置页） |
 | **3. 文件动作 / 后台任务插件**（`actions`） | `checksum`、`duplicates`、`disk-usage`、`selection-size`、Restic、Reader | 右键菜单（`menu`）、多选工具栏（`selection`）或详情面板（`inspector`）；耗时操作通过 `background(ctx)` / `threshold` 自动入队到「后台任务」并上报进度 | 不要强占侧栏「位置」；无配置字段时不要显示空设置页 |
-| **4. 文件预览器**（`preview`） | `ebook` | 按扩展名接管点击打开（`onOpen(ctx)`），失败自动回退宿主默认预览 | 不要占侧栏入口 |
+| **4. 文件预览器 / 缩略图提供方**（`preview` / `thumbnails` / `fileTypes`） | `ebook`、`comic`、`adobe` | 按扩展名接管点击打开（`onOpen(ctx)`）并支持右键「打开方式」切换；可通过 `onThumbnail(ctx)` 提供列表/网格缩略图（自动复用宿主磁盘缓存），通过 `fileTypes` 注册统一 ZimaOS 风格文件徽章 | 不要占侧栏入口 |
 | **5. 工作区独立视图**（`page` + `events`） | `file-notes`、`inspector` | 注册到侧栏「工作区」作为独立页面，通过 `onEvent(ctx)` 在文件移动/删除时保持元数据同步 | 不要占「位置」 |
 
 ---
@@ -64,7 +64,9 @@ export function run(ctx: Files.Context): Files.Result {
 | `permissions` | 权限白名单：`files.metadata`、`files.read`、`store`、`collections`、`cache`、`secrets`、`events`、`vault`、`services`、`exec`、`network`、`storage.{smb,webdav,s3,vault}` | — |
 | `fields` / `labelKey` | 声明设置/连接表单字段（≤32 项）；`labelKey` 指定默认连接显示名字段 | 可选 `settings(ctx)` |
 | `actions` | 命令数组（`id`、`label`、`kind`、`slots`、`multiple`、`extensions`、`background`、`threshold`） | `run(ctx)`（可选 `matches(ctx)`、`background(ctx)`） |
-| `preview` | 接管预览的扩展名列表（如 `["epub"]`） | `onOpen(ctx)`（可选 `match(ctx)`、`onBeforeClose(ctx)`、`onClose(ctx)`） |
+| `preview` | 接管预览的扩展名列表（如 `["cbz", "cbr", "cbt"]`） | `onOpen(ctx)`（可选 `match(ctx)`、`onBeforeClose(ctx)`、`onClose(ctx)`） |
+| `thumbnails` | 提供列表/网格封面缩略图的扩展名列表（如 `["psd", "psb", "ai", "indd"]`），返回 `data:image/(png\|jpeg\|webp);base64,...` 自动复用宿主缓存与 ETag | `onThumbnail(ctx)` |
+| `fileTypes` | 声明 ZimaOS 统一风格文件徽章图标（`extensions`、`label` ≤6 字符、`tone` 10 种内置色板） | — |
 | `page` | 侧栏「工作区」页面标题 | `page(ctx)` |
 | `events` | 订阅事件：`created`、`updated`、`moved`、`trashed`、`restored`、`jobCompleted`、`jobFailed`（需声明 `"events"` 权限） | `onEvent(ctx)` |
 | `provider` | 声明存储提供方（需且仅需声明一项 `storage.*` 权限） | `list(ctx)`、`read(ctx)` |
@@ -127,7 +129,7 @@ export function run(ctx: Files.Context): Files.Result {
 | `security` | 加密与安全 | Security | VeraCrypt、SHA-256 校验 |
 | `productivity` | 效率工具 | Productivity | 剪贴板、文件备注、文件活动 |
 | `analysis` | 分析与统计 | Analysis | 空间分析、重复文件查找、大小统计 |
-| `media` | 媒体与阅读 | Media | EPUB 阅读器 |
+| `media` | 媒体与阅读 | Media | EPUB 阅读器、漫画阅读器、Adobe 设计稿预览 |
 | `developer` | 开发与文本 | Developer | 文本与对比工具 |
 | `backup` | 备份与同步 | Backup | S3、Restic 备份 |
 | `automation` | 后台任务 | Background Jobs | 支持 `background(ctx)` 或远程后台传输的插件 |

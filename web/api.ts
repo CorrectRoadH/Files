@@ -40,6 +40,11 @@ export type Action = {
   background?: boolean;
   threshold?: number;
 };
+export type FileTypeBadge = {
+  extensions: string[];
+  label: string;
+  tone: 'blue' | 'indigo' | 'purple' | 'orange' | 'amber' | 'green' | 'teal' | 'red' | 'pink' | 'slate';
+};
 export type Manifest = {
   id: string;
   name: string;
@@ -52,6 +57,8 @@ export type Manifest = {
   labelKey?: string;
   page?: string;
   preview?: string[];
+  thumbnails?: string[];
+  fileTypes?: FileTypeBadge[];
   events?: string[];
   actions?: Action[];
 };
@@ -185,12 +192,34 @@ export type UIGridView = {
   actions?: UIAction[];
   toast?: UIToast;
 };
+export type UIMediaSlide = {
+  title?: string;
+  subtitle?: string;
+  dataUrl?: string;
+  width?: number;
+  height?: number;
+};
+export type UIMediaView = {
+  title?: string;
+  subtitle?: string;
+  kind?: 'image' | 'comic' | 'video' | 'audio';
+  mode?: 'single' | 'scroll';
+  current?: number;
+  total?: number;
+  src?: string;
+  slides?: UIMediaSlide[];
+  caption?: string;
+  metadata?: UIMetaField[];
+  actions?: UIAction[];
+  toast?: UIToast;
+};
 export type UIView = {
-  kind: 'list' | 'detail' | 'form' | 'grid';
+  kind: 'list' | 'detail' | 'form' | 'grid' | 'media';
   list?: UIListView;
   detail?: UIDetailView;
   form?: UIFormView;
   grid?: UIGridView;
+  media?: UIMediaView;
 };
 export type PluginResult = {
   title?: string;

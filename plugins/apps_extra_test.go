@@ -678,3 +678,132 @@ func TestUIViewValidationGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestComicPluginAndThumbnails(t *testing.T) {
+	m := fixture(t)
+	ctx := t.Context()
+	prog, pkg := loadCatalogPackage(t, "comic")
+	if _, err := m.db.Exec(`INSERT INTO files_extensions VALUES('a','comic','t','d','s',1,'r1')`); err != nil {
+		t.Fatal(err)
+	}
+	data := m.Data("a", pkg.ID, "r1")
+	samplePNG := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+	localLoc := sdk.LocationContext{
+		ID: "local", Provider: "local", Locality: "local", Speed: "fast", Medium: "posix",
+		Capabilities: []string{"read", "write", "localFD"},
+	}
+	remoteLoc := sdk.LocationContext{
+		ID: "smb-1", Provider: "smb", Locality: "remote", Speed: "slow", Medium: "network",
+		Capabilities: []string{"read"},
+	}
+	item := sdk.Item{Entry: Entry{Name: "vol1.cbz", Size: 2048}, Path: []string{"comics", "vol1.cbz"}, Ext: "cbz"}
+
+	// Match only when localFD is available.
+	if r, err := prog.Call(ctx, sdk.Request{Hook: "match", Location: localLoc, Items: []sdk.Item{item}}, nil); err != nil || !r.Matched {
+		t.Fatalf("expected comic match on localFD: %+v %v", r, err)
+	}
+	if r, err := prog.Call(ctx, sdk.Request{Hook: "match", Location: remoteLoc, Items: []sdk.Item{item}}, nil); err != nil || r.Matched {
+		t.Fatalf("expected comic NOT to match without localFD: %+v %v", r, err)
+	}
+
+	bridge := func(ctx context.Context, method string, args []json.RawMessage) (any, error) {
+		if method == "files.comic" {
+			var op string
+			_ = json.Unmarshal(args[1], &op)
+			if op == "info" {
+				return map[string]any{
+					"format": "CBZ",
+					"total":  3,
+					"pages": []map[string]any{
+						{"index": 0, "name": "001.png", "size": 500},
+						{"index": 1, "name": "002.png", "size": 600},
+						{"index": 2, "name": "003.png", "size": 700},
+					},
+				}, nil
+			}
+			var page int
+			if len(args) > 2 {
+				_ = json.Unmarshal(args[2], &page)
+			}
+			return map[string]any{
+				"name":    "00" + string(rune('1'+page)) + ".png",
+				"index":   page,
+				"total":   3,
+				"width":   800,
+				"height":  1200,
+				"mime":    "image/png",
+				"dataUrl": samplePNG,
+			}, nil
+		}
+		return data.Call(ctx, method, args)
+	}
+
+	// Thumbnail hook returns validated dataUrl.
+	thumb, err := prog.Call(ctx, sdk.Request{Hook: "onThumbnail", Location: localLoc, Items: []sdk.Item{item}}, bridge)
+	if err != nil || thumb.Thumbnail != samplePNG {
+		t.Fatalf("comic thumbnail: %+v %v", thumb, err)
+	}
+
+	// Single-page open, switch to scroll, and page TOC.
+	r, err := prog.Call(ctx, sdk.Request{Hook: "onOpen", Location: localLoc, Items: []sdk.Item{item}}, bridge)
+	if err != nil || r.View == nil || r.View.Kind != "media" || r.View.Media.Kind != "comic" || r.View.Media.Mode != "single" || r.View.Media.Total != 3 {
+		t.Fatalf("comic single open: %+v %v", r, err)
+	}
+	rScroll, err := prog.Call(ctx, sdk.Request{Hook: "onOpen", Location: localLoc, Input: "mode:scroll", Items: []sdk.Item{item}}, bridge)
+	if err != nil || rScroll.View == nil || rScroll.View.Kind != "media" || rScroll.View.Media.Mode != "scroll" || len(rScroll.View.Media.Slides) != 3 {
+		t.Fatalf("comic scroll open: %+v %v", rScroll, err)
+	}
+	rToc, err := prog.Call(ctx, sdk.Request{Hook: "onOpen", Location: localLoc, Input: "toc", Items: []sdk.Item{item}}, bridge)
+	if err != nil || rToc.View == nil || rToc.View.Kind != "list" || len(rToc.View.List.Items) != 3 {
+		t.Fatalf("comic toc: %+v %v", rToc, err)
+	}
+}
+
+func TestAdobePluginPreviewAndLayers(t *testing.T) {
+	ctx := t.Context()
+	prog, _ := loadCatalogPackage(t, "adobe")
+	samplePNG := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+	localLoc := sdk.LocationContext{
+		ID: "local", Provider: "local", Locality: "local", Speed: "fast", Medium: "posix",
+		Capabilities: []string{"read", "write", "localFD"},
+	}
+	item := sdk.Item{Entry: Entry{Name: "poster.psd", Size: 4096}, Path: []string{"design", "poster.psd"}, Ext: "psd"}
+
+	bridge := func(_ context.Context, method string, args []json.RawMessage) (any, error) {
+		if method == "files.adobe" {
+			var op string
+			_ = json.Unmarshal(args[1], &op)
+			if op == "info" {
+				return map[string]any{
+					"format":        "PSD",
+					"width":         1920,
+					"height":        1080,
+					"colorMode":     "RGB",
+					"depth":         8,
+					"channels":      4,
+					"resolutionDpi": 300,
+					"hasPreview":    true,
+					"layers": []map[string]any{
+						{"name": "Background", "visible": true, "opacity": 100, "blendMode": "norm", "width": 1920, "height": 1080},
+						{"name": "Logo Group", "visible": false, "opacity": 80, "blendMode": "mul ", "width": 400, "height": 200, "group": true},
+					},
+				}, nil
+			}
+			return map[string]any{"width": 1920, "height": 1080, "mime": "image/png", "dataUrl": samplePNG}, nil
+		}
+		return nil, nil
+	}
+
+	thumb, err := prog.Call(ctx, sdk.Request{Hook: "onThumbnail", Location: localLoc, Items: []sdk.Item{item}}, bridge)
+	if err != nil || thumb.Thumbnail != samplePNG {
+		t.Fatalf("adobe thumbnail: %+v %v", thumb, err)
+	}
+	r, err := prog.Call(ctx, sdk.Request{Hook: "onOpen", Location: localLoc, Items: []sdk.Item{item}}, bridge)
+	if err != nil || r.View == nil || r.View.Kind != "media" || r.View.Media.Kind != "image" || r.View.Media.Src != samplePNG {
+		t.Fatalf("adobe preview: %+v %v", r, err)
+	}
+	rLayers, err := prog.Call(ctx, sdk.Request{Hook: "onOpen", Location: localLoc, Input: "layers", Items: []sdk.Item{item}}, bridge)
+	if err != nil || rLayers.View == nil || rLayers.View.Kind != "list" || len(rLayers.View.List.Items) != 2 || rLayers.View.List.Items[1].Icon != "folder" {
+		t.Fatalf("adobe layers: %+v %v", rLayers, err)
+	}
+}

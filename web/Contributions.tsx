@@ -352,10 +352,15 @@ export function contributions(
       if (!signal.aborted) setPending(false);
     }
   }
-  async function open(entry: Entry, directory: string[], signal: AbortSignal) {
+  async function open(
+    entry: Entry,
+    directory: string[],
+    signal: AbortSignal,
+    location?: ActionLocation,
+  ) {
     for (const app of apps()) {
       if (!app.preview?.length || !ext(entry.name, app.preview)) continue;
-      const target = { app, items: [entry], directory };
+      const target: Target = { app, items: [entry], directory, location };
       try {
         const result = await invoke({ ...target, hook: 'match' }, signal);
         if (signal.aborted) return true;
@@ -368,6 +373,13 @@ export function contributions(
       }
     }
     return signal.aborted;
+  }
+  function previewersFor(entry: Entry): App[] {
+    if (entry.directory) return [];
+    return apps().filter((app) => !!app.preview?.length && ext(entry.name, app.preview));
+  }
+  function openWith(app: App, entry: Entry, directory: string[], location?: ActionLocation) {
+    return present({ app, items: [entry], directory, location }, true);
   }
   function Command(props: { target: Target; done?: () => void }) {
     const [visible, setVisible] = createSignal(props.target.app.probe === false);
@@ -477,7 +489,15 @@ export function contributions(
           <Modal
             title={v().title}
             onClose={() => void close()}
-            class={v().preview ? 'reading' : v().result.view ? 'pui-modal' : ''}
+            class={
+              v().result.view?.kind === 'media'
+                ? 'pui-modal pui-media-modal'
+                : v().preview
+                  ? 'reading'
+                  : v().result.view
+                    ? 'pui-modal'
+                    : ''
+            }
           >
             <Show when={pending()}>
               <div class="progress-hint" role="status">
@@ -548,6 +568,7 @@ export function contributions(
                   slot="preview"
                   items={v().target!.items}
                   directory={v().target!.directory}
+                  location={v().target!.location}
                 />
               </div>
             </Show>
@@ -560,5 +581,5 @@ export function contributions(
     clear();
     setActive({ title, result, selection });
   }
-  return { open, clear, showResult, Actions, Dialog, Page };
+  return { open, openWith, previewersFor, clear, showResult, Actions, Dialog, Page };
 }

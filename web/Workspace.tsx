@@ -33,6 +33,7 @@ import {
   size,
   type Connection,
   type Entry,
+  type FileTypeBadge,
   type Job,
   type Provider,
   type Right,
@@ -41,7 +42,7 @@ import {
 import { Modal } from './ui';
 import Catalog from './Catalog';
 import PluginSettings, { type Remote } from './PluginSettings';
-import { contributions } from './Contributions';
+import { contributions, type ActionLocation } from './Contributions';
 import { Browser } from './Browser';
 import {
   defaults,
@@ -191,6 +192,30 @@ export default function Workspace(props: {
     local() && props.session.rights.includes('delete') && !props.session.restricted;
   const pathOf = (e: Entry) => [...path(), e.name];
   const activeJobs = () => jobs().filter((j) => ['queued', 'running'].includes(j.status));
+  const pluginThumbExts = createMemo(() => {
+    const set = new Set<string>();
+    for (const app of props.session.apps) {
+      if (!app.enabled || app.damaged) continue;
+      for (const ext of app.thumbnails || []) {
+        const clean = ext.toLowerCase().replace(/^\./, '').trim();
+        if (clean) set.add(clean);
+      }
+    }
+    return set;
+  });
+  const pluginFileTypes = createMemo(() => {
+    const map = new Map<string, FileTypeBadge>();
+    for (const app of props.session.apps) {
+      if (!app.enabled || app.damaged) continue;
+      for (const badge of app.fileTypes || []) {
+        for (const ext of badge.extensions || []) {
+          const clean = ext.toLowerCase().replace(/^\./, '').trim();
+          if (clean && !map.has(clean)) map.set(clean, badge);
+        }
+      }
+    }
+    return map;
+  });
   const visible = createMemo(() => {
     const q = filter().toLowerCase().trim();
     const p = prefs();
@@ -540,10 +565,21 @@ export default function Workspace(props: {
   function downloadMany(items: Entry[]) {
     items.forEach(download);
   }
-  async function openEntry(entry: Entry, forceHere = false) {
+  function currentLocation(): ActionLocation {
+    const r = remote();
+    if (!local() && r) {
+      return {
+        provider: r.provider.id,
+        locationId: r.location.id,
+        locality: r.provider.id === 'veracrypt' ? 'virtual' : 'remote',
+      };
+    }
+    return { provider: 'local', locationId: 'local', locality: 'local' };
+  }
+  function openEntryDefault(entry: Entry) {
     setMenu();
     if (entry.directory) {
-      await list(pathOf(entry));
+      void list(pathOf(entry));
       return;
     }
     if (!local()) {
@@ -563,19 +599,43 @@ export default function Workspace(props: {
       return;
     }
     const url = '#/open/' + scoped(pathOf(entry));
+    history.replaceState(null, '', url);
+    const name = entry.name;
+    if (/\.hc$/i.test(name) && vaultProvider()) dialog('vault-mount', [entry]);
+    else if (supportsMedia(name)) dialog('media', [entry]);
+    else if (/\.(zip|tar|tar\.gz|tgz|7z|rar)$/i.test(name)) dialog('archive', [entry]);
+    else if (isText(name) && entry.size <= 4 * 1024 * 1024) dialog('editor', [entry]);
+    else dialog('info', [entry]);
+  }
+  async function openEntry(entry: Entry, forceHere = false) {
+    setMenu();
+    if (entry.directory) {
+      await list(pathOf(entry));
+      return;
+    }
+    if (!local()) {
+      if (!ext.previewersFor(entry).length) {
+        openEntryDefault(entry);
+        return;
+      }
+      await run(async (signal) => {
+        if ((await ext.open(entry, path(), signal, currentLocation())) || signal.aborted) return;
+        openEntryDefault(entry);
+      });
+      return;
+    }
+    if (!can(entry, 'download')) {
+      dialog('info', [entry]);
+      return;
+    }
+    const url = '#/open/' + scoped(pathOf(entry));
     if (prefs().newTab && !forceHere) {
       window.open(url, '_blank', 'noopener');
       return;
     }
     await run(async (signal) => {
-      if ((await ext.open(entry, path(), signal)) || signal.aborted) return;
-      history.replaceState(null, '', url);
-      const name = entry.name;
-      if (/\.hc$/i.test(name) && vaultProvider()) dialog('vault-mount', [entry]);
-      else if (supportsMedia(name)) dialog('media', [entry]);
-      else if (/\.(zip|tar|tar\.gz|tgz|7z|rar)$/i.test(name)) dialog('archive', [entry]);
-      else if (isText(name) && entry.size <= 4 * 1024 * 1024) dialog('editor', [entry]);
-      else dialog('info', [entry]);
+      if ((await ext.open(entry, path(), signal, currentLocation())) || signal.aborted) return;
+      openEntryDefault(entry);
     });
   }
   function zip(items: Entry[]) {
@@ -1021,6 +1081,14 @@ export default function Workspace(props: {
     closeMenu: () => setMenu(),
     openDialog: (kind, items = []) => dialog(kind, items),
     openEntry: (entry) => void openEntry(entry),
+    openEntryDefault,
+    previewersFor: (entry) => (local() && !can(entry, 'download') ? [] : ext.previewersFor(entry)),
+    openWithPlugin: (app, entry) => {
+      setMenu();
+      void ext.openWith(app, entry, path(), currentLocation()).then((ok) => {
+        if (ok === false) openEntryDefault(entry);
+      });
+    },
     paste: () => {
       if (clipboard()) void transfer(clipboard()!, path(), currentRemoteTarget()).catch(alert);
     },
@@ -1029,26 +1097,15 @@ export default function Workspace(props: {
     downloadMany,
     copyItems,
     star,
-    renderExtensions: (slot, items) => {
-      const r = remote();
-      const loc =
-        !local() && r
-          ? {
-              provider: r.provider.id,
-              locationId: r.location.id,
-              locality: (r.provider.id === 'veracrypt' ? 'virtual' : 'remote') as 'virtual' | 'remote',
-            }
-          : { provider: 'local', locationId: 'local', locality: 'local' as const };
-      return (
-        <ext.Actions
-          slot={slot}
-          items={items}
-          directory={path()}
-          location={loc}
-          done={() => setMenu()}
-        />
-      );
-    },
+    renderExtensions: (slot, items) => (
+      <ext.Actions
+        slot={slot}
+        items={items}
+        directory={path()}
+        location={currentLocation()}
+        done={() => setMenu()}
+      />
+    ),
   };
 
   function DialogContent(p: { kind: Dialog }) {
@@ -1091,6 +1148,7 @@ export default function Workspace(props: {
         return (
           <SearchDialog
             currentPath={local() ? path() : []}
+            fileTypes={pluginFileTypes()}
             onClose={() => closeDialog()}
             onOpen={showPath}
           />
@@ -1901,6 +1959,8 @@ export default function Workspace(props: {
               busy={busy()}
               query={filter()}
               favorite={isFavorite(path())}
+              extraThumbExts={pluginThumbExts()}
+              fileTypes={pluginFileTypes()}
               leading={
                 <button
                   class="mobile-only"

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
 import {
   Archive,
   BookOpen,
@@ -8,13 +8,20 @@ import {
   Code2,
   Copy,
   File,
+  Film,
   Folder,
+  Image,
   Info,
   KeyRound,
+  Layers,
   Link2,
+  Maximize2,
+  Palette,
   Search,
   Server,
   Tag,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-solid';
 import type {
   Entry,
@@ -25,6 +32,7 @@ import type {
   UIListItem,
   UIListSection,
   UIListView,
+  UIMediaView,
   UITag,
   UIView,
 } from './api';
@@ -42,7 +50,16 @@ function ViewIcon(props: { name?: string }) {
     case 'folder':
       return <Folder class="pui-icon folder" />;
     case 'book':
+    case 'book-open':
       return <BookOpen class="pui-icon" />;
+    case 'image':
+      return <Image class="pui-icon" />;
+    case 'film':
+      return <Film class="pui-icon" />;
+    case 'layers':
+      return <Layers class="pui-icon" />;
+    case 'palette':
+      return <Palette class="pui-icon" />;
     case 'archive':
       return <Archive class="pui-icon" />;
     case 'clock':
@@ -562,6 +579,333 @@ function GridRenderer(props: { spec: UIGridView; handlers: Handlers }) {
   );
 }
 
+function MediaRenderer(props: { spec: UIMediaView; handlers: Handlers }) {
+  const [zoom, setZoom] = createSignal(1);
+  const [fit, setFit] = createSignal<'contain' | 'width' | 'height'>('contain');
+  const [natSize, setNatSize] = createSignal<{ w: number; h: number }>();
+  const [panning, setPanning] = createSignal(false);
+
+  let stageRef: HTMLDivElement | undefined;
+  let scrollRef: HTMLDivElement | undefined;
+  let panOrigin = { x: 0, y: 0, left: 0, top: 0 };
+
+  const kind = () => props.spec.kind || 'image';
+  const isScrollComic = () =>
+    kind() === 'comic' && props.spec.mode === 'scroll' && !!props.spec.slides?.length;
+  const isSingleVisual = () =>
+    !isScrollComic() && kind() !== 'video' && kind() !== 'audio';
+  const activeSrc = () => props.spec.src || props.spec.slides?.[0]?.dataUrl || '';
+  const activeAlt = () => props.spec.slides?.[0]?.title || props.spec.title || '';
+  const pageBadge = () =>
+    props.spec.current !== undefined && props.spec.total !== undefined && props.spec.total > 0
+      ? `第 ${props.spec.current} / ${props.spec.total} 页`
+      : '';
+
+  createEffect(() => {
+    const src = activeSrc();
+    const slide = props.spec.slides?.[0];
+    void src;
+    setZoom(1);
+    setNatSize(
+      slide?.width && slide?.height ? { w: slide.width, h: slide.height } : undefined,
+    );
+    if (stageRef) {
+      stageRef.scrollTop = 0;
+      stageRef.scrollLeft = 0;
+    }
+    if (scrollRef) {
+      scrollRef.scrollTop = 0;
+    }
+  });
+
+  createEffect(() => {
+    if (kind() !== 'comic') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (props.handlers.busy || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest('input, textarea, select, [contenteditable]')) return;
+
+      const actions = props.spec.actions || [];
+      if (e.key === 'ArrowLeft') {
+        const prev = actions.find((a) => /上一页|prev/i.test(a.label));
+        if (prev) {
+          e.preventDefault();
+          runAction(prev, props.handlers);
+        }
+      } else if (e.key === 'ArrowRight') {
+        const next = actions.find((a) => /下一页|next/i.test(a.label));
+        if (next) {
+          e.preventDefault();
+          runAction(next, props.handlers);
+        }
+      } else if (e.key === ' ' && !isScrollComic() && !target?.closest('button, a')) {
+        const next = actions.find((a) => /下一页|next/i.test(a.label));
+        if (next) {
+          e.preventDefault();
+          runAction(next, props.handlers);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    onCleanup(() => window.removeEventListener('keydown', onKeyDown, true));
+  });
+
+  function stepZoom(delta: number) {
+    setFit('contain');
+    setZoom((z) => Math.max(0.25, Math.min(4, Math.round((z + delta) * 100) / 100)));
+  }
+
+  function resetFit() {
+    setZoom(1);
+    setFit('contain');
+  }
+
+  function toggleDoubleClickZoom() {
+    if (zoom() !== 1 || fit() !== 'contain') {
+      resetFit();
+    } else {
+      setFit('contain');
+      setZoom(2);
+    }
+  }
+
+  function setComicFit(mode: 'width' | 'height') {
+    setZoom(1);
+    setFit((prev) => (prev === mode ? 'contain' : mode));
+  }
+
+  function imgStyle() {
+    const z = zoom();
+    if (z === 1) return undefined;
+    const nat = natSize();
+    if (nat && stageRef) {
+      const pad = 24;
+      const availW = Math.max(200, stageRef.clientWidth - pad);
+      const availH = Math.max(200, stageRef.clientHeight - pad);
+      const baseScale = Math.min(availW / nat.w, availH / nat.h, 1);
+      return {
+        width: `${Math.round(nat.w * baseScale * z)}px`,
+        height: `${Math.round(nat.h * baseScale * z)}px`,
+      };
+    }
+    return { width: `${Math.round(z * 100)}%`, height: 'auto' };
+  }
+
+  function onStagePointerDown(e: PointerEvent) {
+    if (e.button !== 0 || !stageRef) return;
+    if (
+      stageRef.scrollWidth <= stageRef.clientWidth + 2 &&
+      stageRef.scrollHeight <= stageRef.clientHeight + 2
+    ) {
+      return;
+    }
+    panOrigin = {
+      x: e.clientX,
+      y: e.clientY,
+      left: stageRef.scrollLeft,
+      top: stageRef.scrollTop,
+    };
+    setPanning(true);
+    stageRef.setPointerCapture(e.pointerId);
+  }
+
+  function onStagePointerMove(e: PointerEvent) {
+    if (!panning() || !stageRef) return;
+    stageRef.scrollLeft = panOrigin.left - (e.clientX - panOrigin.x);
+    stageRef.scrollTop = panOrigin.top - (e.clientY - panOrigin.y);
+  }
+
+  function onStagePointerEnd(e: PointerEvent) {
+    if (!panning()) return;
+    setPanning(false);
+    if (stageRef?.hasPointerCapture(e.pointerId)) {
+      stageRef.releasePointerCapture(e.pointerId);
+    }
+  }
+
+  return (
+    <div class="pui-media">
+      <Show when={props.spec.subtitle || pageBadge() || isSingleVisual()}>
+        <div class="pui-media-bar">
+          <div class="pui-media-info">
+            <Show when={pageBadge()}>
+              <span class="pui-media-badge">{pageBadge()}</span>
+            </Show>
+            <Show when={props.spec.subtitle && props.spec.subtitle !== pageBadge()}>
+              <span class="pui-media-sub">{props.spec.subtitle}</span>
+            </Show>
+          </div>
+          <Show when={isSingleVisual()}>
+            <div class="pui-media-controls">
+              <div class="pui-zoom-group" role="group" aria-label="缩放控制">
+                <button
+                  type="button"
+                  title="缩小"
+                  aria-label="缩小"
+                  disabled={zoom() <= 0.25}
+                  onClick={() => stepZoom(-0.25)}
+                >
+                  <ZoomOut />
+                </button>
+                <button
+                  type="button"
+                  class="pui-zoom-readout"
+                  title="重置为 100%"
+                  onClick={() => setZoom(1)}
+                >
+                  {Math.round(zoom() * 100)}%
+                </button>
+                <button
+                  type="button"
+                  title="放大"
+                  aria-label="放大"
+                  disabled={zoom() >= 4}
+                  onClick={() => stepZoom(0.25)}
+                >
+                  <ZoomIn />
+                </button>
+                <button
+                  type="button"
+                  classList={{ active: zoom() === 1 && fit() === 'contain' }}
+                  title="适应窗口"
+                  onClick={resetFit}
+                >
+                  <Maximize2 />
+                  <span>适应</span>
+                </button>
+              </div>
+              <Show when={kind() === 'comic'}>
+                <div class="pui-zoom-group" role="group" aria-label="阅读适应模式">
+                  <button
+                    type="button"
+                    classList={{ active: zoom() === 1 && fit() === 'width' }}
+                    title="适应宽度"
+                    onClick={() => setComicFit('width')}
+                  >
+                    适宽
+                  </button>
+                  <button
+                    type="button"
+                    classList={{ active: zoom() === 1 && fit() === 'height' }}
+                    title="适应高度"
+                    onClick={() => setComicFit('height')}
+                  >
+                    适高
+                  </button>
+                </div>
+              </Show>
+            </div>
+          </Show>
+        </div>
+      </Show>
+
+      <Switch
+        fallback={
+          <div
+            ref={stageRef}
+            class="pui-media-stage checkered"
+            classList={{
+              zoomed: zoom() !== 1,
+              'fit-width': zoom() === 1 && fit() === 'width',
+              'fit-height': zoom() === 1 && fit() === 'height',
+              panning: panning(),
+            }}
+            onPointerDown={onStagePointerDown}
+            onPointerMove={onStagePointerMove}
+            onPointerUp={onStagePointerEnd}
+            onPointerCancel={onStagePointerEnd}
+          >
+            <Show
+              when={activeSrc()}
+              fallback={
+                <div class="pui-empty">
+                  <strong>暂无可预览的图像</strong>
+                </div>
+              }
+            >
+              {(src) => (
+                <img
+                  src={src()}
+                  alt={activeAlt()}
+                  draggable={false}
+                  style={imgStyle()}
+                  onDblClick={toggleDoubleClickZoom}
+                  onLoad={(e) => {
+                    const img = e.currentTarget;
+                    if (img.naturalWidth && img.naturalHeight) {
+                      setNatSize({ w: img.naturalWidth, h: img.naturalHeight });
+                    }
+                  }}
+                />
+              )}
+            </Show>
+          </div>
+        }
+      >
+        <Match when={isScrollComic()}>
+          <div ref={scrollRef} class="pui-media-scroll">
+            <For each={props.spec.slides}>
+              {(slide) => (
+                <Show when={slide.dataUrl}>
+                  <figure class="pui-media-slide">
+                    <img src={slide.dataUrl} alt={slide.title || ''} loading="lazy" />
+                    <Show when={slide.subtitle}>
+                      <figcaption>{slide.subtitle}</figcaption>
+                    </Show>
+                  </figure>
+                </Show>
+              )}
+            </For>
+          </div>
+        </Match>
+        <Match when={kind() === 'video' && props.spec.src}>
+          <div class="pui-media-stage media-av">
+            <video controls playsinline src={props.spec.src} />
+          </div>
+        </Match>
+        <Match when={kind() === 'audio' && props.spec.src}>
+          <div class="pui-media-stage media-av">
+            <audio controls src={props.spec.src} />
+          </div>
+        </Match>
+      </Switch>
+
+      <Show when={props.spec.caption}>
+        <p class="pui-media-caption">{props.spec.caption}</p>
+      </Show>
+
+      <Show when={props.spec.metadata?.length}>
+        <div class="pui-media-meta">
+          <For each={props.spec.metadata}>
+            {(m) => (
+              <div class="pui-media-chip">
+                <span class="pui-media-chip-label">{m.label}</span>
+                <Show when={m.value}>
+                  <strong class="pui-media-chip-val">{m.value}</strong>
+                </Show>
+                <Show when={m.copy && m.value}>
+                  <button
+                    type="button"
+                    class="pui-copy-inline"
+                    title={'复制 ' + m.label}
+                    aria-label={'复制 ' + m.label}
+                    onClick={() => runAction({ label: m.label, copy: m.value }, props.handlers)}
+                  >
+                    <Copy />
+                  </button>
+                </Show>
+                <Tags tags={m.tags} />
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <ActionBar actions={props.spec.actions} handlers={props.handlers} />
+    </div>
+  );
+}
+
 export default function PluginUI(props: {
   view: UIView;
   busy?: boolean;
@@ -596,6 +940,9 @@ export default function PluginUI(props: {
       </Match>
       <Match when={props.view.kind === 'grid' && props.view.grid}>
         {(spec) => <GridRenderer spec={spec()} handlers={handlers} />}
+      </Match>
+      <Match when={props.view.kind === 'media' && props.view.media}>
+        {(spec) => <MediaRenderer spec={spec()} handlers={handlers} />}
       </Match>
     </Switch>
   );

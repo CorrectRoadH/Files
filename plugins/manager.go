@@ -430,4 +430,28 @@ func (m *Manager) Acquire(ctx context.Context, user, id, revision string) (*Prog
 	stop := context.AfterFunc(a.ctx, cancel)
 	return a.program, c, func() { stop(); cancel() }, nil
 }
+
+// ThumbnailPlugin returns the first installed, enabled, non-damaged plugin for
+// user whose Thumbnails manifest list matches ext (case-insensitive, without dot).
+func (m *Manager) ThumbnailPlugin(ctx context.Context, user, ext string) (Installed, bool, error) {
+	ext = strings.ToLower(strings.TrimPrefix(ext, "."))
+	if ext == "" {
+		return Installed{}, false, nil
+	}
+	apps, err := m.Installed(ctx, user)
+	if err != nil {
+		return Installed{}, false, err
+	}
+	for _, app := range apps {
+		if !app.Enabled || app.Damaged {
+			continue
+		}
+		for _, t := range app.Thumbnails {
+			if strings.EqualFold(strings.TrimPrefix(t, "."), ext) {
+				return app, true, nil
+			}
+		}
+	}
+	return Installed{}, false, nil
+}
 func (p *Program) Manifest() sdk.Manifest { return p.manifest }

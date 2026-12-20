@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,14 +14,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/CorrectRoadH/Files/internal/documents"
+	"github.com/CorrectRoadH/Files/internal/formats"
 	"github.com/CorrectRoadH/Files/internal/fsroot"
 	"github.com/CorrectRoadH/Files/internal/httpx"
 	"github.com/CorrectRoadH/Files/internal/library"
 	"github.com/CorrectRoadH/Files/internal/media"
 	"github.com/CorrectRoadH/Files/internal/trash"
 	"github.com/CorrectRoadH/Files/plugins"
+	"github.com/CorrectRoadH/Files/plugins/sdk"
 )
 
 func (s *server) upload(w http.ResponseWriter, r *http.Request, a account) {
@@ -504,7 +508,19 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusNotModified)
 				return
 			}
+			if cached, ok := media.ReadThumbCache(f, name); ok {
+				w.Header().Set("Cache-Control", "private, max-age=3600")
+				w.Header().Set("ETag", etag)
+				w.Header().Set("Content-Type", detectThumbMIME(cached))
+				w.Write(cached)
+				return
+			}
 			data, e = media.Thumbnail(ctx, f, name)
+			if e == nil {
+				mimeType = detectThumbMIME(data)
+			} else if ctx.Err() == nil {
+				data, mimeType, e = s.pluginThumbnail(ctx, a, path, item, f)
+			}
 			if e == nil {
 				w.Header().Set("Cache-Control", "private, max-age=3600")
 				w.Header().Set("ETag", etag)
@@ -527,6 +543,90 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 	default:
 		httpx.Fail(w, 404, "接口不存在")
 	}
+}
+
+func detectThumbMIME(data []byte) string {
+	switch {
+	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		return "image/png"
+	case bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}):
+		return "image/jpeg"
+	case len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
+		return "image/webp"
+	}
+	switch t := http.DetectContentType(data); t {
+	case "image/png", "image/jpeg", "image/webp":
+		return t
+	default:
+		return "image/png"
+	}
+}
+
+func (s *server) pluginThumbnail(ctx context.Context, a account, path []string, item plugins.Entry, f *os.File) ([]byte, string, error) {
+	ext := itemExt(item.Name, item.Directory)
+	if ext == "" {
+		return nil, "", plugins.ErrInvalid
+	}
+	app, ok, err := s.apps.ThumbnailPlugin(ctx, a.Username, ext)
+	if err != nil || !ok {
+		return nil, "", plugins.ErrInvalid
+	}
+	prog, life, release, err := s.apps.Acquire(ctx, a.Username, app.ID, app.Revision)
+	if err != nil {
+		return nil, "", err
+	}
+	defer release()
+	callCtx, cancel := context.WithTimeout(life, 15*time.Second)
+	defer cancel()
+	locCtx, err := s.locationContext(callCtx, a, "local", "")
+	if err != nil {
+		return nil, "", err
+	}
+	data := s.apps.Data(a.Username, app.ID, app.Revision)
+	var profile map[string]string
+	if !app.Provider && len(app.Fields) > 0 {
+		if locs, err := data.Locations(callCtx); err == nil {
+			for _, l := range locs {
+				if l.ID == "settings" {
+					profile = l.Profile
+					break
+				}
+			}
+		}
+	}
+	dir := []string{}
+	if len(path) > 1 {
+		dir = append([]string(nil), path[:len(path)-1]...)
+	}
+	entry := item
+	entry.Rights = a.rights(path)
+	req := sdk.Request{
+		Hook:      "onThumbnail",
+		User:      a.Username,
+		Locale:    "zh-CN",
+		Location:  locCtx,
+		Directory: dir,
+		Items:     []sdk.Item{{Entry: entry, Path: path, Ext: ext}},
+		Profile:   profile,
+	}
+	res, err := prog.Call(callCtx, req, s.services(a, app.ID, req, data, nil, app.Revision))
+	if err != nil || res.Thumbnail == "" {
+		if err != nil {
+			return nil, "", err
+		}
+		return nil, "", plugins.ErrInvalid
+	}
+	mimeType, raw, err := formats.DecodeDataURL(res.Thumbnail)
+	if err != nil || len(raw) == 0 {
+		return nil, "", plugins.ErrInvalid
+	}
+	switch mimeType {
+	case "image/png", "image/jpeg", "image/webp":
+	default:
+		return nil, "", plugins.ErrInvalid
+	}
+	media.WriteThumbCache(f, item.Name, raw)
+	return raw, mimeType, nil
 }
 func safeMediaExt(name string) string {
 	ext := strings.ToLower(filepath.Ext(name))

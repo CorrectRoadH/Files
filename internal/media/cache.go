@@ -90,6 +90,24 @@ func cacheKey(file *os.File, name string) (string, bool) {
 	return hex.EncodeToString(sum[:]) + ".png", true
 }
 
+// ReadThumbCache returns a cached thumbnail for file if present.
+func ReadThumbCache(file *os.File, name string) ([]byte, bool) {
+	key, ok := cacheKey(file, name)
+	if !ok {
+		return nil, false
+	}
+	return readThumbCache(key)
+}
+
+// WriteThumbCache stores a thumbnail for file in the host thumbnail cache.
+func WriteThumbCache(file *os.File, name string, data []byte) {
+	key, ok := cacheKey(file, name)
+	if !ok {
+		return
+	}
+	writeThumbCache(key, data)
+}
+
 func readThumbCache(key string) ([]byte, bool) {
 	if !cacheName.MatchString(key) {
 		return nil, false

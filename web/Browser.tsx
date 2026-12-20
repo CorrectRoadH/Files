@@ -18,7 +18,7 @@ import {
   Star,
   X,
 } from 'lucide-solid';
-import { json, mediaURL, size, type Entry } from './api';
+import { json, mediaURL, size, type Entry, type FileTypeBadge } from './api';
 import type { Preferences } from './Panels';
 
 function ZimaFolderIcon(props: { name: string; large?: boolean }) {
@@ -95,33 +95,61 @@ function ZimaFolderIcon(props: { name: string; large?: boolean }) {
   );
 }
 
-function ZimaFileIcon(props: { name: string; large?: boolean }) {
-  const rawExt = props.name.includes('.') ? props.name.split('.').pop()!.toLowerCase() : '';
-  const ext = rawExt.slice(0, 4).toUpperCase() || 'FILE';
-  const color =
-    /^(pdf)$/.test(rawExt)
+const BADGE_TONES: Record<FileTypeBadge['tone'], { bg: string; fold: string; text: string }> = {
+  blue: { bg: '#007AE5', fold: '#D4E9FC', text: '#FFFFFF' },
+  indigo: { bg: '#4F46E5', fold: '#E0E2FE', text: '#FFFFFF' },
+  purple: { bg: '#7C3AED', fold: '#EDE4FE', text: '#FFFFFF' },
+  orange: { bg: '#EA580C', fold: '#FDE4D4', text: '#FFFFFF' },
+  amber: { bg: '#D97706', fold: '#FDECC8', text: '#FFFFFF' },
+  green: { bg: '#16A34A', fold: '#D6F5E0', text: '#FFFFFF' },
+  teal: { bg: '#0D9488', fold: '#CCF3EE', text: '#FFFFFF' },
+  red: { bg: '#E5484D', fold: '#FCDADA', text: '#FFFFFF' },
+  pink: { bg: '#DB2777', fold: '#FCE0EE', text: '#FFFFFF' },
+  slate: { bg: '#64748B', fold: '#E2E8F0', text: '#FFFFFF' },
+};
+
+function ZimaFileIcon(props: {
+  name: string;
+  large?: boolean;
+  fileTypes?: Map<string, FileTypeBadge>;
+}) {
+  const rawExt = () => (props.name.includes('.') ? props.name.split('.').pop()!.toLowerCase() : '');
+  const badge = () => (rawExt() ? props.fileTypes?.get(rawExt()) : undefined);
+  const tone = () => {
+    const b = badge();
+    return b ? (BADGE_TONES[b.tone] ?? BADGE_TONES.slate) : undefined;
+  };
+  const ext = () => (badge()?.label || rawExt() || 'FILE').slice(0, 4).toUpperCase();
+  const color = () => {
+    const t = tone();
+    if (t) return t.bg;
+    const r = rawExt();
+    return /^(pdf)$/.test(r)
       ? '#E5484D'
-      : /^(zip|tar|gz|tgz|7z|rar|bz2|xz)$/.test(rawExt)
+      : /^(zip|tar|gz|tgz|7z|rar|bz2|xz)$/.test(r)
         ? '#E69116'
-        : /^(jpe?g|png|webp|gif|avif|svg|bmp|heic|dng|cr2|arw)$/.test(rawExt)
+        : /^(jpe?g|png|webp|gif|avif|svg|bmp|heic|dng|cr2|arw)$/.test(r)
           ? '#16A34A'
-          : /^(mp4|mkv|mov|webm|avi|m4v)$/.test(rawExt)
+          : /^(mp4|mkv|mov|webm|avi|m4v)$/.test(r)
             ? '#7C3AED'
-            : /^(mp3|flac|wav|ogg|aac|m4a|opus)$/.test(rawExt)
+            : /^(mp3|flac|wav|ogg|aac|m4a|opus)$/.test(r)
               ? '#EC4899'
-              : /^(ts|tsx|js|jsx|go|rs|py|sh|json|yaml|yml|toml|html|css|nix)$/.test(rawExt)
+              : /^(ts|tsx|js|jsx|go|rs|py|sh|json|yaml|yml|toml|html|css|nix)$/.test(r)
                 ? '#007AE5'
-                : /^(md|txt|doc|docx|epub|rtf)$/.test(rawExt)
+                : /^(md|txt|doc|docx|epub|rtf)$/.test(r)
                   ? '#2563EB'
-                  : /^(xls|xlsx|csv)$/.test(rawExt)
+                  : /^(xls|xlsx|csv)$/.test(r)
                     ? '#15803D'
                     : '#64748B';
-  const dim = props.large ? 64 : 24;
+  };
+  const fold = () => tone()?.fold ?? '#E6ECF2';
+  const textColor = () => tone()?.text ?? '#FFFFFF';
+  const dim = () => (props.large ? 64 : 24);
   return (
     <svg
       class="zima-file"
-      width={dim}
-      height={dim}
+      width={dim()}
+      height={dim()}
       viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
@@ -132,18 +160,18 @@ function ZimaFileIcon(props: { name: string; large?: boolean }) {
         stroke="#D8DFE6"
         stroke-width="2"
       />
-      <path d="M40 6V16C40 18.2091 41.7909 20 44 20H54L40 6Z" fill="#E6ECF2" />
-      <rect x="6" y="34" width="38" height="16" rx="4" fill={color} />
+      <path d="M40 6V16C40 18.2091 41.7909 20 44 20H54L40 6Z" fill={fold()} />
+      <rect x="6" y="34" width="38" height="16" rx="4" fill={color()} />
       <text
         x="25"
         y="45.5"
         text-anchor="middle"
-        fill="#FFFFFF"
-        font-size="10"
+        fill={textColor()}
+        font-size={ext().length >= 4 ? '9' : '10'}
         font-weight="700"
         font-family="system-ui, -apple-system, sans-serif"
       >
-        {ext}
+        {ext()}
       </text>
     </svg>
   );
@@ -154,15 +182,19 @@ export function EntryIcon(props: {
   path: string[];
   thumbnails: boolean;
   large?: boolean;
+  extraThumbExts?: Set<string>;
+  fileTypes?: Map<string, FileTypeBadge>;
 }) {
   const [loaded, setLoaded] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
-  const name = props.entry.name;
+  const name = () => props.entry.name;
+  const extLower = () => (name().includes('.') ? name().split('.').pop()!.toLowerCase() : '');
   const cover = () =>
     !props.entry.directory &&
-    /\.(jpe?g|webp|gif|avif|png|bmp|dng|cr[23]|nef|arw|orf|rw2|raf|pef|srw|mp4|mkv|mov|webm|avi|m4v|ts|m2ts|flv|3gp|pdf|epub)$/i.test(
-      name,
-    );
+    (/\.(jpe?g|webp|gif|avif|png|bmp|dng|cr[23]|nef|arw|orf|rw2|raf|pef|srw|mp4|mkv|mov|webm|avi|m4v|ts|m2ts|flv|3gp|pdf|epub)$/i.test(
+      name(),
+    ) ||
+      !!props.extraThumbExts?.has(extLower()));
   const showThumb = () => props.thumbnails && cover() && !failed();
   return (
     <div
@@ -171,9 +203,9 @@ export function EntryIcon(props: {
     >
       <Show when={!showThumb() || !loaded()}>
         {props.entry.directory ? (
-          <ZimaFolderIcon name={name} large={props.large} />
+          <ZimaFolderIcon name={name()} large={props.large} />
         ) : (
-          <ZimaFileIcon name={name} large={props.large} />
+          <ZimaFileIcon name={name()} large={props.large} fileTypes={props.fileTypes} />
         )}
       </Show>
       <Show when={showThumb()}>
@@ -181,7 +213,7 @@ export function EntryIcon(props: {
           loading="lazy"
           alt=""
           classList={{ ready: loaded() }}
-          src={mediaURL('thumbnail', [...props.path, name])}
+          src={mediaURL('thumbnail', [...props.path, name()])}
           onLoad={() => setLoaded(true)}
           onError={() => setFailed(true)}
         />
@@ -203,6 +235,8 @@ export function Browser(props: {
   busy: boolean;
   query: string;
   favorite: boolean;
+  extraThumbExts?: Set<string>;
+  fileTypes?: Map<string, FileTypeBadge>;
   leading?: JSX.Element;
   trailing?: JSX.Element;
   actions?: JSX.Element;
@@ -351,6 +385,8 @@ export function Browser(props: {
             path={props.path}
             thumbnails={props.local && !!e.rights?.includes('download')}
             large={isGrid()}
+            extraThumbExts={props.extraThumbExts}
+            fileTypes={props.fileTypes}
           />
           <span>{e.name}</span>
         </button>

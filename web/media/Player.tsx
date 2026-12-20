@@ -14,6 +14,18 @@ type Stream = {
 };
 export type Info = { duration: number; format: string; streams: Stream[] };
 type AudioList = ArrayLike<{ enabled: boolean; label: string; language: string }>;
+const NON_WEB_CONTAINERS = /\.(mkv|avi|wmv|flv|ts|m2ts|mpeg|mpg|3gp|mov)$/i;
+const NATIVE_VIDEO_CODECS = new Set(['h264', 'vp8', 'vp9', 'av1']);
+const NATIVE_AUDIO_CODECS = new Set([
+  'aac',
+  'mp3',
+  'opus',
+  'vorbis',
+  'flac',
+  'pcm_s16le',
+  'pcm_s24le',
+  'pcm_f32le',
+]);
 function label(stream: Stream) {
   return [
     stream.tags?.title,
@@ -42,6 +54,19 @@ export default function Player(props: {
   const [problem, setProblem] = createSignal('');
   const [transcoding, setTranscoding] = createSignal(false);
   const activeSrc = () => (transcoding() && props.transcodeSrc ? props.transcodeSrc : props.src);
+  const needsTranscodeHint = createMemo(() => {
+    if (NON_WEB_CONTAINERS.test(props.name || '')) return true;
+    if (!props.info) return false;
+    for (const s of props.info.streams || []) {
+      const codec = (s.codec_name || '').toLowerCase();
+      if (s.codec_type === 'video' && !s.disposition?.attached_pic) {
+        if (!NATIVE_VIDEO_CODECS.has(codec)) return true;
+      } else if (s.codec_type === 'audio') {
+        if (!NATIVE_AUDIO_CODECS.has(codec)) return true;
+      }
+    }
+    return false;
+  });
   const audioStreams = () => props.info?.streams.filter((s) => s.codec_type === 'audio') ?? [];
   const tracks = createMemo(() => {
     const list = native();
@@ -202,7 +227,7 @@ export default function Player(props: {
             </select>
           </label>
         </Show>
-        <Show when={!props.audio && props.transcodeSrc}>
+        <Show when={!props.audio && props.transcodeSrc && (transcoding() || needsTranscodeHint())}>
           <button type="button" class="mv-mode" onClick={toggleTranscode}>
             {transcoding() ? '兼容转码中 · 切回原画' : '兼容转码播放'}
           </button>

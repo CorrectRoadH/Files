@@ -471,15 +471,24 @@
       "id": "ebook",
       "name": "EPUB 阅读器",
       "description": "按顺序阅读 EPUB 章节，记住每本书的阅读进度。",
-      "version": "1.1.0",
-      "file": "apps/ebook/1.1.0.ts",
-      "sha256": "deb056f121e40f590bfa0ce677dd8a110832cc73e6070698945df4c0a3568397",
+      "version": "1.2.0",
+      "file": "apps/ebook/1.2.0.ts",
+      "sha256": "a1cff30c669e5ef2a446377b953561e54c5208bfafef704a4d2291179748d94e",
       "permissions": [
         "files.read",
         "store"
       ],
       "preview": [
         "epub"
+      ],
+      "fileTypes": [
+        {
+          "extensions": [
+            "epub"
+          ],
+          "label": "EPUB",
+          "tone": "teal"
+        }
       ],
       "tags": [
         "media"
@@ -493,10 +502,123 @@
     },
     {
       "api": 1,
+      "id": "comic",
+      "name": "漫画阅读器",
+      "description": "浏览并阅读 CBZ、CBR、CBT 漫画归档，提供封面缩略图、单页/条漫模式、键盘翻页、页码目录与阅读进度记忆。",
+      "version": "1.0.0",
+      "file": "apps/comic/1.0.0.ts",
+      "sha256": "63f99db7bad708678a2848ace2110229adc20bcb861576f7e9b2acf306fdf9d1",
+      "permissions": [
+        "files.read",
+        "store"
+      ],
+      "preview": [
+        "cbz",
+        "cbr",
+        "cbt"
+      ],
+      "thumbnails": [
+        "cbz",
+        "cbr",
+        "cbt"
+      ],
+      "fileTypes": [
+        {
+          "extensions": [
+            "cbz"
+          ],
+          "label": "CBZ",
+          "tone": "pink"
+        },
+        {
+          "extensions": [
+            "cbr"
+          ],
+          "label": "CBR",
+          "tone": "purple"
+        },
+        {
+          "extensions": [
+            "cbt"
+          ],
+          "label": "CBT",
+          "tone": "indigo"
+        }
+      ],
+      "tags": [
+        "media"
+      ],
+      "i18n": {
+        "en": {
+          "name": "Comic Reader",
+          "description": "Read CBZ, CBR, and CBT comic archives with cover thumbnails, single-page/webtoon modes, keyboard navigation, and saved progress."
+        }
+      }
+    },
+    {
+      "api": 1,
+      "id": "adobe",
+      "name": "Adobe 设计稿预览",
+      "description": "无需外部设计软件，直接生成 PSD、PSB、AI 与 INDD 缩略图、高清画布缩放预览以及 Photoshop 图层与色彩模式检查。",
+      "version": "1.0.0",
+      "file": "apps/adobe/1.0.0.ts",
+      "sha256": "1fb1be3f2fd620a53dc82fcf2970762eeff2aa546eb07e6f764210b5bf7ee50a",
+      "permissions": [
+        "files.read"
+      ],
+      "preview": [
+        "psd",
+        "psb",
+        "ai",
+        "indd"
+      ],
+      "thumbnails": [
+        "psd",
+        "psb",
+        "ai",
+        "indd"
+      ],
+      "fileTypes": [
+        {
+          "extensions": [
+            "psd",
+            "psb"
+          ],
+          "label": "PSD",
+          "tone": "blue"
+        },
+        {
+          "extensions": [
+            "ai"
+          ],
+          "label": "AI",
+          "tone": "orange"
+        },
+        {
+          "extensions": [
+            "indd"
+          ],
+          "label": "INDD",
+          "tone": "pink"
+        }
+      ],
+      "tags": [
+        "media",
+        "developer"
+      ],
+      "i18n": {
+        "en": {
+          "name": "Adobe Design Preview",
+          "description": "Thumbnails, zoomable canvas previews, and Photoshop layer/color inspection for PSD, PSB, AI, and INDD files."
+        }
+      }
+    },
+    {
+      "api": 1,
       "id": "veracrypt",
       "name": "VeraCrypt 加密卷",
       "description": "创建、挂载并直接读写标准 VeraCrypt (.hc) 加密卷。挂载后出现在左侧栏位置中，支持浏览、上传、编辑与一键锁定，无需 root 权限。",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "file": "apps/veracrypt/2.0.0.ts",
       "sha256": "2bd4a30937e5b76bd61b6fe621299a8ee21ec5192240515536b3808f1c320fed",
       "permissions": [
@@ -505,6 +627,15 @@
       ],
       "provider": true,
       "labelKey": "path",
+      "fileTypes": [
+        {
+          "extensions": [
+            "hc"
+          ],
+          "label": "HC",
+          "tone": "indigo"
+        }
+      ],
       "fields": [
         {
           "key": "path",

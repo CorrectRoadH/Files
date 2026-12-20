@@ -38,6 +38,11 @@ type LocalePack struct {
 	Fields      map[string]FieldLocale `json:"fields,omitempty"`
 	Actions     map[string]string      `json:"actions,omitempty"`
 }
+type FileTypeBadge struct {
+	Extensions []string `json:"extensions"`
+	Label      string   `json:"label"`
+	Tone       string   `json:"tone"`
+}
 type Manifest struct {
 	ID          string                `json:"id"`
 	Name        string                `json:"name"`
@@ -52,6 +57,8 @@ type Manifest struct {
 	Actions     []Action              `json:"actions,omitempty"`
 	Events      []string              `json:"events,omitempty"`
 	Preview     []string              `json:"preview,omitempty"`
+	Thumbnails  []string              `json:"thumbnails,omitempty"`
+	FileTypes   []FileTypeBadge       `json:"fileTypes,omitempty"`
 	Page        string                `json:"page,omitempty"`
 }
 type Entry struct {
@@ -204,12 +211,34 @@ type GridView struct {
 	Actions           []ActionItem `json:"actions,omitempty"`
 	Toast             *Toast       `json:"toast,omitempty"`
 }
+type MediaSlide struct {
+	Title    string `json:"title,omitempty"`
+	Subtitle string `json:"subtitle,omitempty"`
+	DataURL  string `json:"dataUrl,omitempty"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
+}
+type MediaView struct {
+	Title    string       `json:"title,omitempty"`
+	Subtitle string       `json:"subtitle,omitempty"`
+	Kind     string       `json:"kind,omitempty"` // "image" | "comic" | "video" | "audio"
+	Mode     string       `json:"mode,omitempty"` // "single" | "scroll"
+	Current  int          `json:"current,omitempty"`
+	Total    int          `json:"total,omitempty"`
+	Src      string       `json:"src,omitempty"`
+	Slides   []MediaSlide `json:"slides,omitempty"`
+	Caption  string       `json:"caption,omitempty"`
+	Metadata []MetaField  `json:"metadata,omitempty"`
+	Actions  []ActionItem `json:"actions,omitempty"`
+	Toast    *Toast       `json:"toast,omitempty"`
+}
 type View struct {
 	Kind   string      `json:"kind"`
 	List   *ListView   `json:"list,omitempty"`
 	Detail *DetailView `json:"detail,omitempty"`
 	Form   *FormView   `json:"form,omitempty"`
 	Grid   *GridView   `json:"grid,omitempty"`
+	Media  *MediaView  `json:"media,omitempty"`
 }
 type Result struct {
 	Text         string     `json:"text,omitempty"`
@@ -226,6 +255,7 @@ type Result struct {
 	Copy         string     `json:"copy,omitempty"`
 	View         *View      `json:"view,omitempty"`
 	Toast        *Toast     `json:"toast,omitempty"`
+	Thumbnail    string     `json:"thumbnail,omitempty"`
 }
 type Document struct {
 	Key   string          `json:"key"`

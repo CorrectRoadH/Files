@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/CorrectRoadH/Files/internal/epub"
+	"github.com/CorrectRoadH/Files/internal/formats"
 	"github.com/CorrectRoadH/Files/internal/library"
 	"github.com/CorrectRoadH/Files/internal/veracrypt"
 	"github.com/CorrectRoadH/Files/plugins"
@@ -126,6 +127,55 @@ func (s *server) services(a account, pluginID string, req sdk.Request, data plug
 				return nil, plugins.ErrInvalid
 			}
 			return ebook(ctx, f, info.Size, chapter)
+		case "files.comic":
+			if len(args) < 2 || len(args) > 4 {
+				return nil, plugins.ErrInvalid
+			}
+			var op string
+			if json.Unmarshal(args[1], &op) != nil {
+				return nil, plugins.ErrInvalid
+			}
+			switch op {
+			case "info":
+				return formats.InspectComic(ctx, f, item.Name)
+			case "page":
+				var pageIndex, maxDim int
+				if len(args) > 2 && string(args[2]) != "null" {
+					if json.Unmarshal(args[2], &pageIndex) != nil || pageIndex < 0 {
+						return nil, plugins.ErrInvalid
+					}
+				}
+				if len(args) > 3 && string(args[3]) != "null" {
+					if json.Unmarshal(args[3], &maxDim) != nil || maxDim < 0 {
+						return nil, plugins.ErrInvalid
+					}
+				}
+				return formats.ReadComicPage(ctx, f, item.Name, pageIndex, maxDim)
+			default:
+				return nil, plugins.ErrInvalid
+			}
+		case "files.adobe":
+			if len(args) < 2 || len(args) > 3 {
+				return nil, plugins.ErrInvalid
+			}
+			var op string
+			if json.Unmarshal(args[1], &op) != nil {
+				return nil, plugins.ErrInvalid
+			}
+			switch op {
+			case "info":
+				return formats.InspectAdobe(ctx, f, item.Name)
+			case "render":
+				var maxDim int
+				if len(args) > 2 && string(args[2]) != "null" {
+					if json.Unmarshal(args[2], &maxDim) != nil || maxDim < 0 {
+						return nil, plugins.ErrInvalid
+					}
+				}
+				return formats.RenderAdobe(ctx, f, item.Name, maxDim)
+			default:
+				return nil, plugins.ErrInvalid
+			}
 		case "vault.inspect":
 			if !strings.HasSuffix(strings.ToLower(item.Name), ".hc") || !validSecret(req.Input) {
 				return nil, plugins.ErrInvalid

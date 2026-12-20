@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/CorrectRoadH/Files/plugins/sdk"
@@ -58,6 +59,7 @@ var ErrStale = errors.New("插件版本或来源已变化，请重新检查更�
 var grants = []string{"files.read", "files.metadata", "store", "cache", "collections", "secrets", "storage.smb", "storage.webdav", "storage.s3", "storage.vault", "events", "vault", "services", "exec", "network"}
 var Slots = []string{"menu", "selection", "background", "toolbar", "inspector", "preview", "result", "settings", "page"}
 var Events = []string{"created", "updated", "moved", "trashed", "restored", "jobCompleted", "jobFailed"}
+var fileTypeTones = []string{"blue", "indigo", "purple", "orange", "amber", "green", "teal", "red", "pink", "slate"}
 
 func Digest(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 func (p Package) Revision(source string) string {
@@ -115,6 +117,27 @@ func (p Package) valid() bool {
 	for _, ext := range p.Preview {
 		if !Segment(ext) {
 			return false
+		}
+	}
+	if len(p.Thumbnails) > 32 {
+		return false
+	}
+	for _, ext := range p.Thumbnails {
+		if !Segment(ext) {
+			return false
+		}
+	}
+	if len(p.FileTypes) > 16 {
+		return false
+	}
+	for _, ft := range p.FileTypes {
+		if len(ft.Extensions) == 0 || len(ft.Extensions) > 16 || !validText(ft.Label, 6) || !utf8.ValidString(ft.Label) || strings.IndexFunc(ft.Label, unicode.IsControl) >= 0 || !slices.Contains(fileTypeTones, ft.Tone) {
+			return false
+		}
+		for _, ext := range ft.Extensions {
+			if !Segment(ext) {
+				return false
+			}
 		}
 	}
 	for lang, pack := range p.I18n {

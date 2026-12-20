@@ -1,9 +1,10 @@
-import { onMount, Show, type JSX } from 'solid-js';
+import { For, onMount, Show, type JSX } from 'solid-js';
 import {
   Archive,
   ArrowDownToLine,
   ClipboardPaste,
   Copy,
+  ExternalLink,
   FilePlus2,
   Folder,
   FolderPlus,
@@ -11,6 +12,7 @@ import {
   Info,
   Move,
   Pencil,
+  Plug,
   RefreshCw,
   Scissors,
   Share2,
@@ -19,7 +21,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-solid';
-import type { Entry, Right } from './api';
+import type { App, Entry, Right } from './api';
 import { isText } from './documents/Editor';
 
 export type MenuState = { items: Entry[]; x: number; y: number };
@@ -55,6 +57,9 @@ export type MenuContext = {
   closeMenu: () => void;
   openDialog: (kind: MenuDialogKind, items?: Entry[]) => void;
   openEntry: (entry: Entry) => void;
+  openEntryDefault?: (entry: Entry) => void;
+  previewersFor?: (entry: Entry) => App[];
+  openWithPlugin?: (app: App, entry: Entry) => void;
   paste: () => void;
   reload: () => void;
   zip: (items: Entry[]) => void;
@@ -86,6 +91,10 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
   const zipped = () =>
     props.ctx.local() &&
     (props.items.some((x) => x.directory) || (many() && !props.ctx.separate()));
+  const previewers = () =>
+    !many() && !props.compact && one() && !one().directory
+      ? (props.ctx.previewersFor?.(one()) ?? [])
+      : [];
 
   return (
     <>
@@ -146,6 +155,22 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             <Folder />
             打开
           </button>
+          <Show when={previewers().length > 1}>
+            <For each={previewers()}>
+              {(app) => (
+                <button onClick={() => props.ctx.openWithPlugin?.(app, one())}>
+                  <Plug />
+                  用 {app.name} 打开
+                </button>
+              )}
+            </For>
+          </Show>
+          <Show when={previewers().length >= 1 && props.ctx.openEntryDefault}>
+            <button onClick={() => props.ctx.openEntryDefault?.(one())}>
+              <ExternalLink />
+              用系统默认打开
+            </button>
+          </Show>
         </Show>
         <Show when={downloadOK() && (!zipped() || !props.ctx.restricted())}>
           <button
