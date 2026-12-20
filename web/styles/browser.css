@@ -352,8 +352,7 @@
 }
 
 .file-row.chosen {
-  background: var(--wash-strong);
-  box-shadow: inset 2px 0 0 var(--accent);
+  background: var(--panel-active);
 }
 
 .file-row.dropping {
@@ -392,7 +391,7 @@
 }
 
 .sort.active {
-  color: var(--accent);
+  color: var(--text-strong);
 }
 
 .sort svg {
@@ -576,9 +575,9 @@
 }
 
 .mode-grid .file-row.chosen {
-  background: var(--wash-strong);
-  border-color: var(--accent-border);
-  box-shadow: inset 0 0 0 1px var(--accent-ring);
+  background: var(--panel-active);
+  border-color: var(--line-hover);
+  box-shadow: none;
 }
 
 .mode-grid .file-name {
@@ -824,13 +823,13 @@
 }
 
 .nav-pill-btn.active {
-  border-color: var(--accent-border);
-  background: var(--wash);
-  color: var(--accent);
+  border-color: var(--line-strong);
+  background: var(--panel-active);
+  color: var(--text-strong);
 }
 
 .nav-pill-btn.active svg {
-  color: var(--accent);
+  color: var(--text-strong);
 }
 
 .nav-pill-dot {
@@ -901,9 +900,9 @@
 }
 
 .dp-layout-grid button.active {
-  border-color: var(--accent-border);
-  background: var(--wash);
-  color: var(--accent);
+  border-color: var(--line-hover);
+  background: var(--panel-active);
+  color: var(--text-strong);
   font-weight: 500;
 }
 
@@ -1044,15 +1043,16 @@
 }
 
 .filter-pill.active {
-  border-color: var(--accent-border);
-  background: var(--wash);
-  color: var(--accent);
+  border-color: var(--line-hover);
+  background: var(--surface-elevated);
+  color: var(--text-strong);
   font-weight: 500;
+  box-shadow: var(--shadow-sm);
 }
 
 .filter-pill.active svg,
 .filter-pill.active b {
-  color: var(--accent);
+  color: var(--text-strong);
 }
 
 .filter-reset-btn {

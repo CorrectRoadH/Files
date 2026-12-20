@@ -131,9 +131,9 @@
 }
 
 .search-pill.active {
-  background: var(--wash);
-  border-color: var(--accent-border);
-  color: var(--accent);
+  background: var(--panel-active);
+  border-color: var(--line-strong);
+  color: var(--text-strong);
 }
 
 .search-divider {
@@ -315,8 +315,7 @@
 }
 
 .search-cmd-item.active {
-  background: var(--wash-strong);
-  box-shadow: inset 2px 0 0 var(--accent);
+  background: var(--panel-active);
 }
 
 .search-cmd-main {
@@ -348,7 +347,7 @@
   width: 15px;
   height: 15px;
   flex: none;
-  color: var(--accent);
+  color: var(--icon-muted);
 }
 
 .search-builtin-icon {
@@ -413,8 +412,7 @@
 }
 
 .search-hit.active {
-  background: var(--wash-strong);
-  box-shadow: inset 2px 0 0 var(--accent);
+  background: var(--panel-active);
 }
 
 .search-hit-main {

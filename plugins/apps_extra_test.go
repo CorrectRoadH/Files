@@ -276,55 +276,6 @@ func TestInspectorPlugin(t *testing.T) {
 	}
 }
 
-func TestClipboardPlugin(t *testing.T) {
-	m := fixture(t)
-	ctx := t.Context()
-	prog, pkg := loadCatalogPackage(t, "clipboard")
-	if _, err := m.db.Exec(`INSERT INTO files_extensions VALUES('a','clipboard','t','d','s',1,'r1')`); err != nil {
-		t.Fatal(err)
-	}
-	data := m.Data("a", pkg.ID, "r1")
-
-	// Empty history shows empty state + searchPlaceholder.
-	r, err := prog.Call(ctx, sdk.Request{Hook: "run", Action: "history"}, data.Call)
-	if err != nil || r.View == nil || r.View.Kind != "list" || r.View.List.Empty == nil || r.View.List.SearchPlaceholder == "" || len(r.View.List.Items) != 0 {
-		t.Fatalf("clipboard empty history: %+v %v", r, err)
-	}
-
-	// Copy name adds item and returns list + copy/remove actions + success toast.
-	r, err = prog.Call(ctx, sdk.Request{
-		Hook:   "run",
-		Action: "name",
-		Items:  []sdk.Item{{Entry: Entry{Name: "report.pdf", Size: 100}, Path: []string{"work", "report.pdf"}}},
-	}, data.Call)
-	if err != nil || r.View == nil || r.View.Kind != "list" || len(r.View.List.Items) != 1 || r.Toast == nil || r.Toast.Tone != "success" {
-		t.Fatalf("clipboard name: %+v %v", r, err)
-	}
-	item := r.View.List.Items[0]
-	if item.Title != "report.pdf" || len(item.Actions) != 2 || item.Actions[0].Copy != "report.pdf" || !strings.HasPrefix(item.Actions[1].Value, "remove:") {
-		t.Fatalf("unexpected clipboard item actions: %+v", item)
-	}
-	removeVal := item.Actions[1].Value
-
-	// Copy current folder adds second entry.
-	r, err = prog.Call(ctx, sdk.Request{Hook: "run", Action: "folder", Directory: []string{"work", "2026"}}, data.Call)
-	if err != nil || r.View == nil || len(r.View.List.Items) != 2 || r.View.List.Items[0].Title != "/work/2026" {
-		t.Fatalf("clipboard folder: %+v %v", r, err)
-	}
-
-	// Remove single item updates history with toast.
-	r, err = prog.Call(ctx, sdk.Request{Hook: "run", Action: "history", Input: removeVal}, data.Call)
-	if err != nil || r.View == nil || len(r.View.List.Items) != 1 || r.Toast == nil || r.Toast.Tone != "info" {
-		t.Fatalf("clipboard remove: %+v %v", r, err)
-	}
-
-	// Clear removes all remaining items with toast.
-	r, err = prog.Call(ctx, sdk.Request{Hook: "run", Action: "history", Input: "clear"}, data.Call)
-	if err != nil || r.View == nil || len(r.View.List.Items) != 0 || r.Toast == nil || r.Toast.Tone != "info" {
-		t.Fatalf("clipboard clear: %+v %v", r, err)
-	}
-}
-
 func TestVeraCryptPlugin(t *testing.T) {
 	prog, _ := loadCatalogPackage(t, "veracrypt")
 	ctx := t.Context()

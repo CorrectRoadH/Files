@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/CorrectRoadH/Files/plugins"
+	"github.com/CorrectRoadH/Files/plugins/sdk"
 )
 
 // fakeRclone creates an executable mock rclone backed by a real directory on
@@ -297,21 +298,37 @@ func TestSMBWriteStreamingAndBackgroundJobs(t *testing.T) {
 		t.Fatalf("local-to-remote copied file mismatch: %q %v", pushed, err)
 	}
 
-	// Cross-location plugin invocation: clipboard works on remote SMB files
-	clipRev := seedPlugin(t, db, "clipboard")
-	clipOut := api(t, h, "plugins/invoke", object{
-		"plugin":      "clipboard",
-		"revision":    clipRev,
+	// Cross-location plugin invocation: remote-capable plugin works on remote SMB files
+	remoteScript := `export function run(ctx) { return { text: '/' + ctx.items[0].path.join('/') }; }`
+	remotePkg := plugins.Package{
+		Manifest: sdk.Manifest{
+			ID: "remote-echo", Name: "Remote Echo", Description: "test", Version: "1.0.0",
+			Actions: []sdk.Action{{
+				ID: "echo", Label: "Echo", Kind: "any", Slots: []string{"menu"},
+				Localities: []string{"local", "remote"},
+			}},
+		},
+		API: 1, File: "remote-echo/index.ts", SHA256: plugins.Digest(remoteScript),
+	}
+	remoteDesc, _ := json.Marshal(remotePkg)
+	remoteRev := remotePkg.Revision(plugins.Official)
+	if _, err := db.Exec(`INSERT INTO files_extensions VALUES('a','remote-echo',$1,$2,$3,1,$4)`,
+		plugins.Official, string(remoteDesc), remoteScript, remoteRev); err != nil {
+		t.Fatal(err)
+	}
+	echoOut := api(t, h, "plugins/invoke", object{
+		"plugin":      "remote-echo",
+		"revision":    remoteRev,
 		"hook":        "run",
-		"action":      "path",
+		"action":      "echo",
 		"provider":    "smb",
 		"locationId":  locID,
 		"directory":   []string{"Photos", "Trip2026"},
 		"paths":       [][]string{{"Photos", "Trip2026", "hello.txt"}},
 		"remoteItems": []plugins.Entry{{Name: "hello.txt", Size: 14}},
 	}, 200)
-	if !strings.Contains(string(clipOut), "Photos/Trip2026/hello.txt") {
-		t.Fatalf("expected clipboard path copy on remote SMB item, got %s", clipOut)
+	if !strings.Contains(string(echoOut), "Photos/Trip2026/hello.txt") {
+		t.Fatalf("expected remote plugin invocation on remote SMB item, got %s", echoOut)
 	}
 	// Local-only plugin (checksum) must be denied on remote SMB location
 	hashRev := seedPlugin(t, db, "checksum")

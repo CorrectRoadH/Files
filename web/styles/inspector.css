@@ -57,10 +57,10 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 0;
 }
 
 .inspector-hero {
@@ -69,10 +69,9 @@
   align-items: center;
   text-align: center;
   gap: 6px;
-  padding: 14px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--panel);
+  padding: 18px 16px 16px;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
 }
 
 .inspector-preview {
@@ -106,14 +105,14 @@
 }
 
 .inspector-multi-badge {
-  width: 48px;
-  height: 48px;
-  border-radius: var(--radius-lg);
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md);
   display: grid;
   place-items: center;
-  background: var(--wash);
-  color: var(--accent);
-  border: 1px solid var(--accent-border);
+  background: var(--panel-3);
+  color: var(--text-strong);
+  border: 1px solid var(--line);
 }
 
 .inspector-multi-badge svg {
@@ -139,6 +138,8 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
 }
 
 .inspector-quick-actions button {
@@ -157,10 +158,9 @@
   margin: 0;
   display: grid;
   gap: 9px;
-  padding: 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--line);
-  background: var(--panel);
+  padding: 14px;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
 }
 
 .inspector-meta > div {
@@ -202,7 +202,8 @@
 }
 
 .inspector-stat-btn {
-  width: 100%;
+  width: calc(100% - 28px);
+  margin: 12px 14px 0;
   min-height: 30px;
   font-size: 12.5px;
 }
@@ -210,6 +211,8 @@
 .inspector-section {
   display: grid;
   gap: 6px;
+  padding: 14px;
+  border-bottom: 1px solid var(--line);
 }
 
 .inspector-section-title {
@@ -221,13 +224,10 @@
 
 .inspector-list {
   list-style: none;
-  padding: 6px;
+  padding: 0;
   margin: 0;
   display: grid;
   gap: 2px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--panel);
 }
 
 .inspector-list li {
@@ -254,8 +254,7 @@
 .inspector-ext {
   display: grid;
   gap: 6px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
+  padding: 12px 14px;
 }
 
 .inspector-ext:empty {

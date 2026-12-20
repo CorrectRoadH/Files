@@ -476,7 +476,7 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			w.Header().Set("Content-Type", kind)
-			w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'; base-uri 'none'")
+			w.Header().Set("Content-Security-Policy", mediaCSP(kind))
 		}
 		st, e := f.Stat()
 		if e != nil {
@@ -694,11 +694,18 @@ func (s *server) vaultMedia(w http.ResponseWriter, r *http.Request, a account) {
 			}
 		}
 		w.Header().Set("Content-Type", kind)
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'; base-uri 'none'")
+		w.Header().Set("Content-Security-Policy", mediaCSP(kind))
 		http.ServeContent(w, r, name, fr.ModTime(), fr)
 	default:
 		httpx.Fail(w, 422, "加密卷暂不支持服务端转码或缩略图")
 	}
+}
+
+func mediaCSP(kind string) string {
+	if kind == "application/pdf" {
+		return "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'"
+	}
+	return "default-src 'none'; frame-ancestors 'self'; base-uri 'none'"
 }
 
 func safeMedia(f *os.File, name string) string {

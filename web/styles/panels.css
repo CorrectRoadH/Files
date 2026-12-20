@@ -32,9 +32,9 @@
 }
 
 .tag-bar button.active {
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-  color: var(--accent);
+  background: var(--panel-active);
+  border-color: var(--line-hover);
+  color: var(--text-strong);
   font-weight: 500;
 }
 
@@ -166,57 +166,17 @@ button.plugin-tag:hover {
   display: grid;
   place-items: center;
   border-radius: var(--radius-md);
-  width: 38px;
-  height: 38px;
-  background: var(--wash);
-  color: var(--accent);
-  border: 1px solid var(--accent-border);
+  width: 36px;
+  height: 36px;
+  background: var(--panel-3);
+  color: var(--text-item);
+  border: 1px solid var(--line);
   flex: none;
 }
 
 .app-icon svg {
-  width: 18px;
-  height: 18px;
-}
-
-.app-icon[data-hue='1'] {
-  color: #7c3aed;
-  background: rgba(124, 58, 237, 0.11);
-  border-color: rgba(124, 58, 237, 0.24);
-}
-
-.app-icon[data-hue='2'] {
-  color: #16a34a;
-  background: rgba(22, 163, 74, 0.11);
-  border-color: rgba(22, 163, 74, 0.24);
-}
-
-.app-icon[data-hue='3'] {
-  color: #d97706;
-  background: rgba(217, 119, 6, 0.12);
-  border-color: rgba(217, 119, 6, 0.24);
-}
-
-.app-icon[data-hue='4'] {
-  color: #0284c7;
-  background: rgba(2, 132, 199, 0.12);
-  border-color: rgba(2, 132, 199, 0.24);
-}
-
-:root[data-theme='dark'] .app-icon[data-hue='1'] {
-  color: #c4b5fd;
-}
-
-:root[data-theme='dark'] .app-icon[data-hue='2'] {
-  color: #4ade80;
-}
-
-:root[data-theme='dark'] .app-icon[data-hue='3'] {
-  color: #fbbf24;
-}
-
-:root[data-theme='dark'] .app-icon[data-hue='4'] {
-  color: #38bdf8;
+  width: 17px;
+  height: 17px;
 }
 
 .card-actions {
@@ -330,7 +290,7 @@ button.plugin-tag:hover {
 .commit-box-head svg {
   width: 14px;
   height: 14px;
-  color: var(--accent);
+  color: var(--icon-muted);
 }
 
 .commit-state {
@@ -378,14 +338,15 @@ button.plugin-tag:hover {
   border-radius: 4px;
   border: 1px solid var(--line-strong);
   background: var(--panel-3);
-  color: var(--accent);
+  color: var(--muted);
   text-decoration: none;
   margin-top: 1px;
 }
 
 a.commit-sha:hover {
-  border-color: var(--accent-border);
-  background: var(--wash);
+  border-color: var(--line-hover);
+  background: var(--panel-active);
+  color: var(--text-strong);
 }
 
 .commit-main {

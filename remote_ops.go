@@ -139,7 +139,7 @@ func (s *server) remoteMedia(w http.ResponseWriter, r *http.Request, a account, 
 		}
 		err := s.transport.StreamRead(ctx, kind, in, func(entry plugins.Entry) {
 			w.Header().Set("Content-Type", mimeType)
-			w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'; base-uri 'none'")
+			w.Header().Set("Content-Security-Policy", mediaCSP(mimeType))
 			if entry.Size >= 0 {
 				w.Header().Set("Content-Length", strconv.FormatInt(entry.Size, 10))
 			}

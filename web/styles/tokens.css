@@ -64,14 +64,14 @@
   --kbd-border: rgba(15, 23, 42, 0.12);
   --backdrop: rgba(15, 17, 23, 0.36);
 
-  /* File & Folder Icon Adaptive Tokens */
+  /* File & Folder Icon Adaptive Tokens — Linear Neutral Slate */
   --file-paper: #ffffff;
   --file-stroke: #dcdfe6;
   --file-fold: #eceef3;
-  --folder-back: #5561c4;
-  --folder-front: #6e7ae0;
-  --folder-highlight: rgba(255, 255, 255, 0.22);
-  --folder-glyph: #414ca8;
+  --folder-back: #788091;
+  --folder-front: #969eae;
+  --folder-highlight: rgba(255, 255, 255, 0.25);
+  --folder-glyph: #5c6373;
 
   /* Elevation & Radii */
   --radius-xs: 4px;
@@ -166,14 +166,14 @@
   --kbd-border: rgba(255, 255, 255, 0.11);
   --backdrop: rgba(0, 0, 0, 0.64);
 
-  /* File & Folder Icon Adaptive Tokens */
+  /* File & Folder Icon Adaptive Tokens — Linear Neutral Slate */
   --file-paper: #1e2129;
   --file-stroke: #323745;
   --file-fold: #2a2e3a;
-  --folder-back: #4b56b3;
-  --folder-front: #6673dc;
-  --folder-highlight: rgba(255, 255, 255, 0.16);
-  --folder-glyph: #37408f;
+  --folder-back: #505666;
+  --folder-front: #687082;
+  --folder-highlight: rgba(255, 255, 255, 0.14);
+  --folder-glyph: #393e4b;
 
   /* Elevation */
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.04);

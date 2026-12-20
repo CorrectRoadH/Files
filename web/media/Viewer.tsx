@@ -119,7 +119,6 @@ function Preview(props: Props & { src: string; move: (delta: number) => void }) 
           </Match>
           <Match when={type === 'pdf'}>
             <iframe
-              sandbox=""
               title={props.entry.name}
               referrerpolicy="no-referrer"
               src={props.src}

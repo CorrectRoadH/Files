@@ -239,7 +239,7 @@
 }
 
 .side-scroll .active svg {
-  color: var(--accent);
+  color: var(--text-strong);
 }
 
 .side-scroll .side-loc-row.active .side-loc-more svg {

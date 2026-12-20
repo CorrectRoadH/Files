@@ -2,6 +2,7 @@ import { onMount, Show, type JSX } from 'solid-js';
 import {
   Archive,
   ArrowDownToLine,
+  ClipboardCopy,
   ClipboardPaste,
   Copy,
   ExternalLink,
@@ -70,6 +71,7 @@ export type MenuContext = {
   zip: (items: Entry[]) => void;
   downloadMany: (items: Entry[]) => void;
   copyItems: (items: Entry[], move: boolean) => void;
+  copyPaths: (items: Entry[]) => void;
   star: (dir: string[]) => void;
   renderExtensions: (
     slot: 'background' | 'menu' | 'selection' | ('selection' | 'toolbar')[],
@@ -181,6 +183,15 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
               <Show when={!props.compact}>
                 <Kbd hotkey={getEffectiveAppBinding('files.refresh')} class="menu-kbd" />
               </Show>
+            </button>
+            <button
+              onClick={() => {
+                props.ctx.closeMenu();
+                props.ctx.copyPaths([]);
+              }}
+            >
+              <ClipboardCopy />
+              <span class="menu-item-label">复制当前路径</span>
             </button>
             <button onClick={() => props.ctx.openDialog('info')}>
               <Info />
@@ -315,6 +326,17 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
               <Kbd hotkey={getEffectiveAppBinding('files.rename')} class="menu-kbd" />
             </button>
           </Show>
+        </Show>
+        <Show when={!props.compact}>
+          <button
+            onClick={() => {
+              props.ctx.closeMenu();
+              props.ctx.copyPaths(props.items);
+            }}
+          >
+            <ClipboardCopy />
+            <span class="menu-item-label">复制路径</span>
+          </button>
         </Show>
         <Show when={!props.compact && copyOK()}>
           <button onClick={() => props.ctx.copyItems(props.items, false)}>

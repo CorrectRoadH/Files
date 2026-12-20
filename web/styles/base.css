@@ -176,10 +176,6 @@ button:enabled:hover {
   color: var(--text-strong);
 }
 
-button:enabled:active {
-  transform: translateY(0.5px);
-}
-
 button.primary,
 button.update,
 button.secondary,
@@ -256,8 +252,8 @@ button.subtle-danger:enabled:hover {
 
 button.active,
 button.active:hover {
-  background: var(--wash);
-  color: var(--accent);
+  background: var(--panel-active);
+  color: var(--text-strong);
 }
 
 button.starred svg {
@@ -531,9 +527,7 @@ progress {
   display: grid;
   place-content: center;
   padding: 20px;
-  background:
-    radial-gradient(760px 380px at 50% 10%, var(--wash), transparent 68%),
-    var(--bg);
+  background: var(--bg);
 }
 
 .login form {
