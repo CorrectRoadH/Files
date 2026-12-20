@@ -79,6 +79,28 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" dist/* \
             --title "${GITHUB_REF_NAME}" \
             --generate-notes
+      - name: Notify downstream deployment workflow
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          DISPATCH_TOKEN: ${{ secrets.DOWNSTREAM_DISPATCH_TOKEN }}
+          DISPATCH_REPO: ${{ secrets.DOWNSTREAM_DISPATCH_REPO }}
+          DISPATCH_WORKFLOW: ${{ vars.DOWNSTREAM_DISPATCH_WORKFLOW || 'nixos-update.yml' }}
+          DISPATCH_REF: ${{ vars.DOWNSTREAM_DISPATCH_REF || 'main' }}
+          DISPATCH_INPUTS: ${{ vars.DOWNSTREAM_DISPATCH_INPUTS || '{"scope":"agents"}' }}
+        run: |
+          if [ -z "${DISPATCH_TOKEN}" ] || [ -z "${DISPATCH_REPO}" ]; then
+            echo "::notice::DOWNSTREAM_DISPATCH_TOKEN or DOWNSTREAM_DISPATCH_REPO not set; skipping downstream dispatch"
+            exit 0
+          fi
+          PAYLOAD="$(jq -nc --arg ref "${DISPATCH_REF}" --argjson inputs "${DISPATCH_INPUTS}" '{ref: $ref, inputs: $inputs}')"
+          if ! curl -fsS --retry 2 -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${DISPATCH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${DISPATCH_REPO}/actions/workflows/${DISPATCH_WORKFLOW}/dispatches" \
+            -d "${PAYLOAD}"; then
+            echo "::warning::Downstream workflow dispatch failed; release assets are already published"
+          fi
 
   docker:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'

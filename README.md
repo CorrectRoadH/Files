@@ -153,7 +153,7 @@ nix run 'https://github.com/CorrectRoadH/Files/releases/latest/download/files-ni
 
 执行 `sudo nixos-rebuild switch` 生效；首次登录完成后可从 `environmentFile` 中移除 `FILES_PASSWORD`。
 
-> **升级与自动维护**：使用 `releases/latest/download/files-nix.tar.gz` 时，执行 `nix flake update files && sudo nixos-rebuild switch` 即可平滑升级到最新预编译 Release；若配合 CI 定时 `nix flake update` 与 `comin` 拉取式 GitOps，可在发版后自动完成锁文件更新与滚动部署，无需手工修改版本号。
+> **升级与自动维护**：使用 `releases/latest/download/files-nix.tar.gz` 时，执行 `nix flake update files && sudo nixos-rebuild switch` 即可平滑升级到最新预编译 Release；若配合 CI 定时 `nix flake update` 与 `system.autoUpgrade` / `comin` 等拉取式 GitOps，可在发版后自动完成锁文件更新与滚动部署，无需手工修改版本号。
 
 ---
 
