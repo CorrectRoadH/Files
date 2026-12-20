@@ -2,6 +2,7 @@ import { createEffect, For, on, Show, type JSX } from 'solid-js';
 import {
   Cloud,
   HardDrive,
+  Keyboard,
   Link2,
   ListChecks,
   LogOut,
@@ -20,6 +21,7 @@ import {
   X,
 } from 'lucide-solid';
 import type { Connection, Provider, Session } from './api';
+import { formatAriaKey, formatKey, getEffectiveAppBinding, Kbd } from './hotkeys';
 import type { Remote } from './PluginSettings';
 import type { ThemeMode } from './theme';
 
@@ -34,10 +36,6 @@ export type Page =
   | 'preferences'
   | 'shares'
   | 'jobs';
-
-const isMac =
-  typeof navigator !== 'undefined' &&
-  /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
 
 export default function Sidebar(props: {
   session: Session;
@@ -56,6 +54,7 @@ export default function Sidebar(props: {
   onStar: (dir: string[]) => void;
   onDrop: (e: DragEvent, dir: string[]) => void;
   onSearch: () => void;
+  onShowHotkeys: () => void;
   onCycleTheme: () => void;
   onLogout: () => void;
 }) {
@@ -112,12 +111,17 @@ export default function Sidebar(props: {
           type="button"
           class="side-search"
           aria-label="搜索"
-          title={isMac ? '全局搜索 (⌘K)' : '全局搜索 (Ctrl+K)'}
+          aria-keyshortcuts={formatAriaKey(getEffectiveAppBinding('search.open'))}
+          title={
+            getEffectiveAppBinding('search.open')
+              ? `全局搜索 (${formatKey(getEffectiveAppBinding('search.open'))})`
+              : '全局搜索'
+          }
           onClick={props.onSearch}
         >
           <Search />
           <span>搜索</span>
-          <kbd>{isMac ? '⌘K' : 'Ctrl+K'}</kbd>
+          <Kbd hotkey={getEffectiveAppBinding('search.open')} />
         </button>
       </div>
       <div class="side-scroll" ref={navList}>
@@ -235,6 +239,19 @@ export default function Sidebar(props: {
             <span>{props.session.user}</span>
             <small>{props.session.admin ? '管理员' : '个人账号'}</small>
           </div>
+        </button>
+        <button
+          type="button"
+          class="identity-icon"
+          title={
+            getEffectiveAppBinding('hotkeys.help')
+              ? `快捷键 (${formatKey(getEffectiveAppBinding('hotkeys.help'))})`
+              : '快捷键'
+          }
+          aria-label="快捷键"
+          onClick={props.onShowHotkeys}
+        >
+          <Keyboard />
         </button>
         <button
           type="button"

@@ -23,7 +23,7 @@ var methods = map[string][]string{
 	"cache":       {"get", "set", "delete"},
 	"secrets":     {"get", "set", "delete"},
 	"jobs":        {"report", "cancelled"},
-	"files":       {"text", "hash", "stat", "list", "ebook", "archive", "comic", "adobe"},
+	"files":       {"text", "hash", "stat", "list", "ebook", "archive", "comic", "adobe", "readBase64", "mediaInfo", "writeText", "writeBase64", "mkdir", "rename"},
 	"storage":     {"list", "read"},
 	"vault":       {"inspect"},
 	"services":    {"request"},
@@ -86,6 +86,9 @@ func compile(ctx context.Context, p Package, code string) (prog *Program, err er
 	if p.Page != "" {
 		required = append(required, "page")
 	}
+	if p.Search {
+		required = append(required, "onSearch")
+	}
 	if len(required) == 0 && len(p.Fields) == 0 {
 		return nil, invalid
 	}
@@ -133,10 +136,19 @@ func (p *Program) allowed(group, method, hook string) bool {
 	case "storage":
 		return p.manifest.Provider && hook == method
 	case "files":
-		if method == "stat" {
+		switch method {
+		case "writeText", "writeBase64", "mkdir", "rename":
+			return (hook == "run" || hook == "onOpen" || hook == "page") && slices.Contains(p.manifest.Permissions, "files.write")
+		case "stat":
 			return slices.Contains(p.manifest.Permissions, "files.metadata") || slices.Contains(p.manifest.Permissions, "files.read")
 		}
 		return slices.Contains(p.manifest.Permissions, "files.read")
+	}
+	if hook == "onSearch" {
+		if (group == "store" || group == "collections" || group == "cache") && (method == "get" || method == "keys" || method == "list") {
+			return slices.Contains(p.manifest.Permissions, group)
+		}
+		return false
 	}
 	if (hook == "matches" || hook == "background" || hook == "match") && method != "get" && method != "keys" && method != "list" {
 		return false
@@ -203,6 +215,9 @@ func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out
 		}
 	}
 	calls, budget := 0, 24<<20
+	if slices.Contains(p.manifest.Permissions, "files.write") {
+		budget = 48 << 20
+	}
 	var cause error
 	for group, names := range methods {
 		ns := make(map[string]any)
@@ -220,6 +235,8 @@ func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out
 				decodeOpts := moejs.DecodeOptions{MaxBytes: 64 << 10, MaxNodes: 4096}
 				if group == "ui" {
 					decodeOpts = moejs.DecodeOptions{MaxBytes: 12 << 20, MaxNodes: 65536}
+				} else if group == "files" && (name == "writeText" || name == "writeBase64") {
+					decodeOpts = moejs.DecodeOptions{MaxBytes: 24 << 20, MaxNodes: 4096}
 				}
 				for i, a := range args {
 					if a.IsUndefined() {
@@ -299,6 +316,12 @@ func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out
 	}
 	if out.Thumbnail != "" && !ValidateThumbnailDataURL(out.Thumbnail) {
 		return sdk.Result{}, ErrInvalid
+	}
+	if len(out.Navigate) > 0 && !LocalPath(out.Navigate) {
+		return sdk.Result{}, ErrInvalid
+	}
+	if err := validateSearchHits(out.Hits); err != nil {
+		return sdk.Result{}, err
 	}
 	return out, nil
 }

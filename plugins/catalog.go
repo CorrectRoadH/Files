@@ -56,18 +56,66 @@ var sourcePath = regexp.MustCompile(`^/[a-zA-Z0-9_./-]+/catalog\.json$`)
 var invalid = errors.New("插件目录或校验信息无效")
 var ErrUnavailable = errors.New("无法下载，请检查来源、访问权限和网络")
 var ErrStale = errors.New("插件版本或来源已变化，请重新检查更新")
-var grants = []string{"files.read", "files.metadata", "store", "cache", "collections", "secrets", "storage.smb", "storage.webdav", "storage.s3", "storage.vault", "events", "vault", "services", "exec", "network"}
-var Slots = []string{"menu", "selection", "background", "toolbar", "inspector", "preview", "result", "settings", "page"}
+var grants = []string{"files.read", "files.write", "files.metadata", "store", "cache", "collections", "secrets", "storage.smb", "storage.webdav", "storage.s3", "storage.vault", "events", "vault", "services", "exec", "network"}
+var Slots = []string{"menu", "selection", "background", "toolbar", "inspector", "preview", "result", "settings", "page", "command"}
 var Events = []string{"created", "updated", "moved", "trashed", "restored", "jobCompleted", "jobFailed"}
 var fileTypeTones = []string{"blue", "indigo", "purple", "orange", "amber", "green", "teal", "red", "pink", "slate"}
 
 func Digest(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+
+// LocalPath reports whether parts is a valid local user path, rejecting
+// internal ".files-" prefixed segments.
+func LocalPath(parts []string) bool {
+	if !ValidPath(parts) {
+		return false
+	}
+	for _, part := range parts {
+		if strings.HasPrefix(part, ".files-") {
+			return false
+		}
+	}
+	return true
+}
 func (p Package) Revision(source string) string {
 	b, _ := json.Marshal(p)
 	return Digest(source + "\n" + string(b))
 }
 func validText(s string, n int) bool {
 	return strings.TrimSpace(s) != "" && len(s) <= n && !strings.ContainsAny(s, "\x00\r\n")
+}
+
+var hotkeyKeyPattern = regexp.MustCompile(`^([A-Z0-9]|F([1-9]|1[0-9]|2[0-4])|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Enter|Space|Backspace|Delete|Home|End|PageUp|PageDown|Tab|[.,/;'\[\]\\\-=` + "`" + `])$`)
+
+// validHotkey checks that a plugin-declared hotkey is a safe TanStack Hotkeys
+// chord containing at least one primary modifier (Mod/Control/Ctrl/Alt/Option/Meta/Command/Cmd)
+// and a single valid key token so plugins cannot hijack plain typing keys.
+func validHotkey(s string) bool {
+	if len(s) == 0 || len(s) > 48 || strings.TrimSpace(s) != s || !utf8.ValidString(s) || strings.ContainsAny(s, " \t\x00\r\n") {
+		return false
+	}
+	parts := strings.Split(s, "+")
+	if len(parts) < 2 || len(parts) > 5 {
+		return false
+	}
+	seenMod := map[string]bool{}
+	hasPrimary := false
+	for _, mod := range parts[:len(parts)-1] {
+		switch mod {
+		case "Mod", "CommandOrControl", "Control", "Ctrl", "Alt", "Option", "Meta", "Command", "Cmd":
+			hasPrimary = true
+		case "Shift":
+		default:
+			return false
+		}
+		if seenMod[mod] {
+			return false
+		}
+		seenMod[mod] = true
+	}
+	if !hasPrimary {
+		return false
+	}
+	return hotkeyKeyPattern.MatchString(parts[len(parts)-1])
 }
 func allowedAll(names, allowed []string) bool {
 	set := map[string]bool{}
@@ -106,6 +154,9 @@ func (p Package) valid() bool {
 	actionSubmenuLen := map[string]int{}
 	for _, a := range p.Actions {
 		if !idPattern.MatchString(a.ID) || actions[a.ID] || !validText(a.Label, 128) || len(a.Slots) == 0 || !allowedAll(a.Slots, Slots) || !allowedAll(a.Localities, []string{"local", "remote", "virtual"}) || !slices.Contains([]string{"file", "directory", "any", "background"}, a.Kind) || a.Threshold < 0 {
+			return false
+		}
+		if a.Hotkey != "" && !validHotkey(a.Hotkey) {
 			return false
 		}
 		for _, seg := range a.Submenu {

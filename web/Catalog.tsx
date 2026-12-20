@@ -11,7 +11,7 @@ import {
   Settings2,
   Trash2,
 } from 'lucide-solid';
-import { json, message, type App, type Package, type Session } from './api';
+import { json, message, type App, type Package, type Session, type Slot } from './api';
 import { AppIcon, Modal } from './ui';
 
 type Listing = Package & { installed?: string; update?: boolean; conflict?: boolean };
@@ -27,6 +27,7 @@ type Tab = '插件市场' | '已安装' | '来源';
 
 const grants: Record<string, string> = {
   'files.read': '读取选中文件',
+  'files.write': '写入与重命名文件（在当前目录创建、导出或重命名）',
   'files.metadata': '查看项目大小和元数据',
   store: '持久保存偏好',
   collections: '管理插件记录',
@@ -39,9 +40,24 @@ const grants: Record<string, string> = {
   exec: '执行本机命令（PATH 中的 CLI 工具）',
   network: '访问外部 HTTPS 网络接口',
 };
+const elevatedGrants = new Set(['files.write', 'exec', 'network', 'services']);
+export const isElevatedGrant = (key: string) => elevatedGrants.has(key);
 export const grantLabel = (key: string) =>
   grants[key] ||
   (key.startsWith('storage.') ? '访问 ' + key.slice(8).toUpperCase() + ' 服务器' : key);
+const slots: Record<Slot, string> = {
+  toolbar: '工具栏',
+  background: '目录空白处菜单',
+  menu: '右键菜单',
+  selection: '选中项操作栏',
+  inspector: '文件详情面板',
+  preview: '预览工具栏',
+  result: '结果操作栏',
+  page: '插件页面',
+  settings: '插件设置',
+  command: '命令面板 (⌘K)',
+};
+export const slotLabel = (slot: Slot) => slots[slot] || slot;
 function shortSource(url: string) {
   if (url === 'local://dev') return '本地开发';
   try {
@@ -343,15 +359,17 @@ export default function Catalog(props: {
                       <For
                         each={p.tags || []}
                         fallback={
-                          <span class="plugin-tag">
-                            {p.provider
-                              ? '远程存储'
-                              : p.preview?.length
-                                ? '预览'
-                                : p.page
-                                  ? '页面'
-                                  : '文件工具'}
-                          </span>
+                          <Show when={p.provider || p.preview?.length || p.page || !p.search}>
+                            <span class="plugin-tag">
+                              {p.provider
+                                ? '远程存储'
+                                : p.preview?.length
+                                  ? '预览'
+                                  : p.page
+                                    ? '页面'
+                                    : '文件工具'}
+                            </span>
+                          </Show>
                         }
                       >
                         {(t) => (
@@ -364,6 +382,9 @@ export default function Catalog(props: {
                           </button>
                         )}
                       </For>
+                      <Show when={p.search}>
+                        <span class="plugin-tag capability">⌘K 搜索</span>
+                      </Show>
                     </div>
                     <Show
                       when={own()?.source === p.source && !p.update && !own()?.damaged}
@@ -600,7 +621,7 @@ export default function Catalog(props: {
                 <div class="badges">
                   <For each={p().permissions} fallback={<span>无额外权限</span>}>
                     {(v) => (
-                      <span>
+                      <span classList={{ elevated: isElevatedGrant(v) }}>
                         {installed(p().id) && !installed(p().id)?.permissions?.includes(v)
                           ? '新增 · '
                           : ''}

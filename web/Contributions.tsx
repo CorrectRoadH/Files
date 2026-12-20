@@ -14,11 +14,20 @@ import {
 import { CopyButton, Modal } from './ui';
 import PluginUI from './PluginUI';
 import { buildMenuTree, RecursiveMenuItems } from './Submenu';
+import { formatKey, getEffectivePluginHotkey } from './hotkeys';
 
 export type ActionLocation = {
   provider: string;
   locationId: string;
   locality: 'local' | 'remote' | 'virtual';
+};
+export type PaletteCommand = {
+  id: string;
+  label: string;
+  pluginName: string;
+  subtitle?: string;
+  hotkey?: string | null;
+  run: () => void;
 };
 type Target = {
   app: App;
@@ -85,6 +94,7 @@ export function ResultContent(props: {
   result: PluginResult;
   choose?: (input: string) => void;
   visit?: (entry: Entry) => void;
+  navigate?: (dir: string[]) => void;
   notify?: (text: string) => void;
   busy?: boolean;
 }) {
@@ -105,6 +115,7 @@ export function ResultContent(props: {
             busy={props.busy}
             choose={props.choose}
             visit={props.visit}
+            navigate={props.navigate}
             notify={props.notify}
           />
         )}
@@ -231,6 +242,9 @@ export function contributions(
   onJob: (id: string) => void,
   notify: (s: string) => void,
   onMountVault?: (entry: Entry) => void,
+  onRefresh?: () => void,
+  onNavigate?: (dir: string[]) => void,
+  onOpenPage?: (appId: string) => void,
 ) {
   const [active, setActive] = createSignal<Active>();
   const [pending, setPending] = createSignal(false);
@@ -327,7 +341,29 @@ export function contributions(
         return;
       }
       if (!out.result.entries?.length && !out.result.view?.list && !browse.length) forget();
+      if (out.result.navigate?.length) {
+        clear();
+        onNavigate?.(out.result.navigate);
+        if (out.result.toast?.title) notify(out.result.toast.title);
+        return true;
+      }
+      if (out.result.refresh) onRefresh?.();
       if (out.result.toast?.title) notify(out.result.toast.title);
+      const hasBody = Boolean(
+        out.result.view ||
+          out.result.text ||
+          out.result.copy ||
+          out.result.prompt ||
+          out.result.choices?.length ||
+          out.result.columns?.length ||
+          out.result.entries?.length,
+      );
+      if (out.result.refresh && !hasBody) {
+        setActive(underlying);
+        underlying = undefined;
+        setRevision((n) => n + 1);
+        return true;
+      }
       setActive({
         target,
         title: out.result.title || title,
@@ -418,14 +454,28 @@ export function contributions(
     });
     return (
       <Show when={visible()}>
-        <button
-          class="contribution"
-          title={props.target.app.name}
-          onClick={() => triggerAction(props.target, props.done)}
-        >
-          {props.target.app.permissions.includes('storage.vault') ? <Shield /> : <Plug />}
-          <span>{props.target.action!.label}</span>
-        </button>
+        {(() => {
+          const hk = () =>
+            getEffectivePluginHotkey(
+              props.target.app.id,
+              props.target.action!.id,
+              props.target.action!.hotkey,
+            );
+          return (
+            <button
+              class="contribution"
+              title={
+                hk()
+                  ? `${props.target.app.name} (${formatKey(hk())})`
+                  : props.target.app.name
+              }
+              onClick={() => triggerAction(props.target, props.done)}
+            >
+              {props.target.app.permissions.includes('storage.vault') ? <Shield /> : <Plug />}
+              <span>{props.target.action!.label}</span>
+            </button>
+          );
+        })()}
       </Show>
     );
   }
@@ -462,14 +512,18 @@ export function contributions(
       return buildMenuTree(
         props.targets
           .filter((t) => map[t.app.id + ':' + t.action!.id])
-          .map((t) => ({
-            key: t.app.id + ':' + t.action!.id,
-            label: t.action!.label,
-            title: t.app.name,
-            submenu: t.action!.submenu,
-            icon: t.app.permissions.includes('storage.vault') ? <Shield /> : <Plug />,
-            onClick: () => triggerAction(t, props.done),
-          })),
+          .map((t) => {
+            const hk = getEffectivePluginHotkey(t.app.id, t.action!.id, t.action!.hotkey);
+            return {
+              key: t.app.id + ':' + t.action!.id,
+              label: t.action!.label,
+              title: t.app.name,
+              hotkey: typeof hk === 'string' ? hk : null,
+              submenu: t.action!.submenu,
+              icon: t.app.permissions.includes('storage.vault') ? <Shield /> : <Plug />,
+              onClick: () => triggerAction(t, props.done),
+            };
+          }),
       );
     });
     return <RecursiveMenuItems nodes={tree()} />;
@@ -543,7 +597,18 @@ export function contributions(
         <Show when={problem()}>
           <p role="alert">{problem()}</p>
         </Show>
-        <Show when={data()}>{(d) => <ResultContent result={d()} notify={notify} />}</Show>
+        <Show when={data()}>
+          {(d) => (
+            <ResultContent
+              result={d()}
+              notify={notify}
+              navigate={(dir) => {
+                clear();
+                onNavigate?.(dir);
+              }}
+            />
+          )}
+        </Show>
       </div>
     );
   }
@@ -590,6 +655,10 @@ export function contributions(
               result={v().result}
               busy={pending()}
               notify={notify}
+              navigate={(dir) => {
+                clear();
+                onNavigate?.(dir);
+              }}
               choose={
                 v().target
                   ? (value) => void present(v().target!, !!v().preview, value, [], v())
@@ -642,9 +711,68 @@ export function contributions(
       </Show>
     );
   }
+  function commands(directory: string[], location?: ActionLocation): PaletteCommand[] {
+    const locality = location?.locality || 'local';
+    const out: PaletteCommand[] = [];
+    for (const app of apps()) {
+      for (const action of app.actions || []) {
+        if (!action.slots.includes('command')) continue;
+        const allowed = action.localities?.length ? action.localities : ['local'];
+        if (!allowed.includes(locality)) continue;
+        if (action.kind !== 'background') continue;
+        const hk = getEffectivePluginHotkey(app.id, action.id, action.hotkey);
+        out.push({
+          id: app.id + ':' + action.id,
+          label: action.label,
+          pluginName: app.name,
+          subtitle: app.description,
+          hotkey: typeof hk === 'string' ? hk : null,
+          run: () => void present({ app, action, items: [], directory, location }),
+        });
+      }
+      if (app.page && onOpenPage) {
+        out.push({
+          id: 'page:' + app.id,
+          label: app.page,
+          pluginName: app.name,
+          subtitle: '打开插件页面',
+          run: () => onOpenPage(app.id),
+        });
+      }
+    }
+    return out;
+  }
+  function runHotkeyAction(
+    app: App,
+    action: Action,
+    items: Entry[],
+    directory: string[],
+    location?: ActionLocation,
+  ): boolean {
+    const locality = location?.locality || 'local';
+    const targetItems = action.kind === 'background' ? [] : items;
+    if (!applies(action, targetItems, locality)) return false;
+    triggerAction({ app, action, items: targetItems, directory, location });
+    return true;
+  }
+  function hasSearchPlugins() {
+    return apps().some((a) => !!a.search);
+  }
   function showResult(title: string, result: PluginResult, selection?: Selection) {
     clear();
     setActive({ title, result, selection });
   }
-  return { open, openWith, previewersFor, clear, showResult, Actions, Dialog, Page };
+  return {
+    open,
+    openWith,
+    previewersFor,
+    clear,
+    showResult,
+    commands,
+    hasSearchPlugins,
+    runHotkeyAction,
+    Actions,
+    Dialog,
+    Page,
+  };
 }

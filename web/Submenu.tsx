@@ -1,11 +1,13 @@
 import { createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { ChevronRight, Plug } from 'lucide-solid';
+import { Kbd } from './hotkeys';
 
 export type MenuLeafInput = {
   key: string;
   label: string;
   title?: string;
+  hotkey?: string | null;
   submenu?: string[];
   icon?: JSX.Element;
   onClick: () => void;
@@ -17,6 +19,7 @@ export type MenuTreeNode =
       key: string;
       label: string;
       title?: string;
+      hotkey?: string | null;
       icon?: JSX.Element;
       onClick: () => void;
     }
@@ -56,6 +59,7 @@ export function buildMenuTree(items: MenuLeafInput[]): MenuTreeNode[] {
       key: item.key,
       label: item.label,
       title: item.title,
+      hotkey: item.hotkey,
       icon: item.icon,
       onClick: item.onClick,
     });
@@ -207,7 +211,10 @@ export function RecursiveMenuItems(props: { nodes: MenuTreeNode[]; depth?: numbe
             onClick={node.onClick}
           >
             {node.icon ?? <Plug />}
-            <span>{node.label}</span>
+            <span class="menu-item-label">{node.label}</span>
+            <Show when={node.hotkey}>
+              <Kbd hotkey={node.hotkey} class="menu-kbd" />
+            </Show>
           </button>
         )
       }

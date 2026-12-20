@@ -80,6 +80,12 @@ declare namespace Files {
   type ManifestAction = {
     id: string;
     label: string;
+    submenu?: string[];
+    /**
+     * Optional TanStack Hotkeys chord using at least one primary modifier
+     * (e.g. "Mod+Shift+C", "Alt+Shift+R"). Users can remap or unbind it in Settings.
+     */
+    hotkey?: string;
     slots: string[];
     kind: 'file' | 'directory' | 'any' | 'background';
     localities?: StorageLocality[];
@@ -105,6 +111,7 @@ declare namespace Files {
     thumbnails?: string[];
     fileTypes?: FileTypeBadge[];
     page?: string;
+    search?: boolean;
   };
   type TagTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger';
   type ToastTone = 'info' | 'success' | 'warning' | 'danger';
@@ -135,9 +142,19 @@ declare namespace Files {
     value?: string;
     copy?: string;
     browse?: string;
+    navigate?: Path;
     primary?: boolean;
     danger?: boolean;
     confirm?: string;
+  };
+  type SearchHit = {
+    title: string;
+    subtitle?: string;
+    snippet?: string;
+    icon?: IconName;
+    path?: Path;
+    directory?: boolean;
+    value?: string;
   };
   type MetaField = {
     label: string;
@@ -246,6 +263,9 @@ declare namespace Files {
     prompt?: string; password?: boolean; choices?: Choice[];
     columns?: string[]; rows?: string[][]; entries?: Entry[];
     preventClose?: boolean;
+    refresh?: boolean;
+    navigate?: Path;
+    hits?: SearchHit[];
     view?: View;
     toast?: ToastSpec;
     thumbnail?: string;
@@ -294,6 +314,7 @@ declare namespace Files {
     [key: string]: JSONValue | undefined;
   };
   type OnThumbnailHook = (ctx: Context) => Result | { thumbnail: string } | null | undefined;
+  type OnSearchHook = (ctx: Context) => Result | { hits: SearchHit[] } | null | undefined;
   type Page = { prefix?: string; limit?: number; offset?: number };
   type Change = { key: string; value: JSONValue } | { key: string; delete: true };
   type Document<T> = { key: string; value: T };
@@ -364,6 +385,43 @@ declare namespace Files {
       adobe(index: number, op: 'info'): AdobeInfo;
       adobe(index: number, op: 'render', maxDim?: number): RenderedImage;
       adobe(index: number, op: 'info' | 'render', maxDim?: number): AdobeInfo | RenderedImage;
+      readBase64(index: number, offset?: number, length?: number): {
+        base64: string;
+        size: number;
+        offset: number;
+        read: number;
+        eof: boolean;
+      };
+      mediaInfo(index: number): {
+        duration: number;
+        format: string;
+        streams: Array<{
+          index: number;
+          codec_type: string;
+          codec_name: string;
+          width?: number;
+          height?: number;
+          channels?: number;
+        }>;
+      };
+      writeText(name: string, content: string, overwrite?: boolean): {
+        name: string;
+        path: Path;
+        size: number;
+      };
+      writeBase64(name: string, base64: string, overwrite?: boolean): {
+        name: string;
+        path: Path;
+        size: number;
+      };
+      mkdir(name: string): {
+        name: string;
+        path: Path;
+      };
+      rename(index: number, newName: string): {
+        name: string;
+        path: Path;
+      };
     };
     /** Reads are delivered to the host, never copied into JavaScript. */
     storage: { list(): Entry[]; read(): void };

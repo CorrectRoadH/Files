@@ -1,4 +1,5 @@
 import {
+  createEffect,
   createMemo,
   createSignal,
   Match,
@@ -55,6 +56,17 @@ import {
 } from './Panels';
 import Sidebar, { type Page } from './Sidebar';
 import SearchDialog from './SearchDialog';
+import HotkeysModal from './HotkeysModal';
+import {
+  collectPluginHotkeys,
+  createAppHotkey,
+  createHotkey,
+  createHotkeyScope,
+  formatKey,
+  getEffectiveAppBinding,
+  platform,
+} from './hotkeys';
+import { getHotkeyManager, type HotkeyRegistrationHandle } from '@tanstack/hotkeys';
 import { ContextMenu, MenuActions, type MenuContext, type MenuState } from './ContextMenu';
 import { applyTheme, cycleTheme, getStoredTheme, type ThemeMode } from './theme';
 import Accounts from './identity/Accounts';
@@ -68,6 +80,7 @@ import Uploader, { droppedFiles, type Upload as UploadFile } from './uploads/Upl
 type Dialog =
   | 'upload'
   | 'search'
+  | 'hotkeys'
   | 'new'
   | 'mkdir'
   | 'rename'
@@ -258,6 +271,9 @@ export default function Workspace(props: {
     },
     notify,
     (entry) => dialog('vault-mount', [entry]),
+    () => reload(),
+    (dir) => void list(dir, true),
+    (appId) => navigate('page', appId),
   );
 
   let saving = Promise.resolve();
@@ -848,10 +864,46 @@ export default function Workspace(props: {
     notify((move ? '已剪切 ' : '已复制 ') + items.length + ' 项，可在目标文件夹粘贴');
   }
 
-  function shortcut(e: KeyboardEvent) {
-    const key = e.key.toLowerCase();
-    const hot = e.ctrlKey || e.metaKey;
-    if (e.key === 'Escape') {
+  const noOverlay = () => !focus() && !menu() && !document.querySelector('dialog[open]');
+  const filesActive = () => files() && noOverlay();
+
+  // Activate the TanStack Hotkeys 'files' scope whenever browsing files cleanly.
+  createHotkeyScope('files', filesActive);
+
+  function moveListCursor(kind: 'down' | 'up' | 'home' | 'end', extend: boolean) {
+    const listRows = visible();
+    if (!listRows.length) return;
+    const items = selected();
+    const currentName = anchor || items.at(-1)?.name || '';
+    const currentIndex = listRows.findIndex((r) => r.name === currentName);
+    let nextIndex = 0;
+    if (kind === 'home') nextIndex = 0;
+    else if (kind === 'end') nextIndex = listRows.length - 1;
+    else if (kind === 'down')
+      nextIndex = currentIndex < 0 ? 0 : Math.min(listRows.length - 1, currentIndex + 1);
+    else nextIndex = currentIndex < 0 ? listRows.length - 1 : Math.max(0, currentIndex - 1);
+    const target = listRows[nextIndex];
+    if (extend && anchor) {
+      const a = listRows.findIndex((r) => r.name === anchor);
+      if (a >= 0) {
+        setSelected(listRows.slice(Math.min(a, nextIndex), Math.max(a, nextIndex) + 1));
+      } else {
+        anchor = target.name;
+        setSelected([target]);
+      }
+    } else {
+      anchor = target.name;
+      setSelected([target]);
+    }
+    const el = main?.querySelector(`[data-entry="${CSS.escape(target.name)}"]`);
+    el?.scrollIntoView({ block: 'nearest' });
+    el?.querySelector<HTMLButtonElement>('button.check')?.focus({ preventScroll: true });
+  }
+
+  // Global shortcuts (Mod+K, ?, theme, Escape)
+  createHotkey(
+    () => 'Escape',
+    (e) => {
       if (e.isComposing || document.querySelector('dialog[open]') || e.defaultPrevented) return;
       if (menu()) setMenu();
       else if (focus()) closeDialog();
@@ -859,101 +911,224 @@ export default function Workspace(props: {
       else if (sidebar()) setSidebar(false);
       else if (busy()) cancel();
       else clear();
-      return;
-    }
-    if (hot && key === 'k' && !e.isComposing && !document.querySelector('dialog[open]')) {
+    },
+    { ignoreInputs: false, preventDefault: false, stopPropagation: false },
+  );
+
+  createAppHotkey(
+    'search.open',
+    () => {
+      if (document.querySelector('dialog[open]')) return;
       if (focus()?.kind === 'search') {
-        e.preventDefault();
         closeDialog();
         return;
       }
-      if (!focus()) {
-        e.preventDefault();
-        dialog('search');
+      if (!focus()) dialog('search');
+    },
+    { enabled: () => !document.querySelector('dialog[open]') && (!focus() || focus()?.kind === 'search') },
+  );
+
+  createAppHotkey(
+    'search.slash',
+    () => {
+      if (filesActive()) dialog('search');
+    },
+    { enabled: filesActive },
+  );
+
+  createAppHotkey(
+    'hotkeys.help',
+    () => {
+      if (focus()?.kind === 'hotkeys') {
+        closeDialog();
         return;
       }
-    }
-    if (
-      !files() ||
-      focus() ||
-      menu() ||
-      e.isComposing ||
-      (e.target instanceof Element &&
-        e.target.closest('input,textarea,select,[contenteditable],dialog'))
-    )
-      return;
-    const items = selected();
-    if (hot && key === 'a') {
-      e.preventDefault();
-      selectAll();
-      return;
-    }
-    if (['arrowdown', 'arrowup', 'home', 'end'].includes(key)) {
-      const listRows = visible();
-      if (!listRows.length) return;
-      e.preventDefault();
-      const currentName = anchor || items.at(-1)?.name || '';
-      const currentIndex = listRows.findIndex((r) => r.name === currentName);
-      let nextIndex = 0;
-      if (key === 'home') nextIndex = 0;
-      else if (key === 'end') nextIndex = listRows.length - 1;
-      else if (key === 'arrowdown')
-        nextIndex = currentIndex < 0 ? 0 : Math.min(listRows.length - 1, currentIndex + 1);
-      else
-        nextIndex = currentIndex < 0 ? listRows.length - 1 : Math.max(0, currentIndex - 1);
-      const target = listRows[nextIndex];
-      if (e.shiftKey && anchor) {
-        const a = listRows.findIndex((r) => r.name === anchor);
-        if (a >= 0) {
-          setSelected(listRows.slice(Math.min(a, nextIndex), Math.max(a, nextIndex) + 1));
-        } else {
-          anchor = target.name;
-          setSelected([target]);
-        }
-      } else {
-        anchor = target.name;
-        setSelected([target]);
+      if (noOverlay()) dialog('hotkeys');
+    },
+    { enabled: noOverlay },
+  );
+
+  createAppHotkey(
+    'theme.cycle',
+    () => {
+      if (!noOverlay()) return;
+      save({ theme: cycleTheme(prefs().theme || 'system') });
+    },
+    { enabled: noOverlay },
+  );
+
+  // Vim-style two-key navigation sequences (G H, G S, G J, G T, G P, G ,)
+  createAppHotkey('nav.local', () => navigate('local'), { enabled: noOverlay });
+  createAppHotkey('nav.shares', () => navigate('shares'), { enabled: noOverlay });
+  createAppHotkey('nav.jobs', () => navigate('jobs'), { enabled: noOverlay });
+  createAppHotkey('nav.trash', () => navigate('trash'), {
+    enabled: () => noOverlay() && props.session.rights.includes('delete') && !props.session.restricted,
+  });
+  createAppHotkey('nav.plugins', () => navigate('plugins'), {
+    enabled: () => noOverlay() && props.session.admin,
+  });
+  createAppHotkey('nav.prefs', () => navigate('preferences'), { enabled: noOverlay });
+
+  // File browser actions (scoped to 'files')
+  createAppHotkey('files.selectAll', () => selectAll(), { enabled: filesActive });
+  createAppHotkey(
+    'files.copy',
+    () => {
+      const items = selected();
+      if (items.length) copyItems(items, false);
+    },
+    { enabled: () => filesActive() && selected().length > 0 },
+  );
+  createAppHotkey(
+    'files.cut',
+    () => {
+      const items = selected();
+      if (items.length && writable()) copyItems(items, true);
+    },
+    { enabled: () => filesActive() && selected().length > 0 && writable() },
+  );
+  createAppHotkey(
+    'files.paste',
+    () => {
+      if (clipboard() && writable()) {
+        void transfer(clipboard()!, path(), currentRemoteTarget()).catch(alert);
       }
-      const el = main?.querySelector(`[data-entry="${CSS.escape(target.name)}"]`);
-      el?.scrollIntoView({ block: 'nearest' });
-      el?.querySelector<HTMLButtonElement>('button.check')?.focus({ preventScroll: true });
-      return;
-    }
-    if (key === 'backspace' && path().length) {
-      e.preventDefault();
-      void list(path().slice(0, -1));
-      return;
-    }
-    if (
-      key === 'enter' &&
-      items.length === 1 &&
-      !(e.target as Element)?.closest('button:not(.check)')
-    ) {
-      e.preventDefault();
-      void openEntry(items[0]);
-      return;
-    }
-    if (hot && (key === 'c' || key === 'x') && items.length) {
-      if (key === 'x' && !writable()) return;
-      e.preventDefault();
-      copyItems(items, key === 'x');
-      return;
-    }
-    if (hot && key === 'v' && clipboard() && writable()) {
-      e.preventDefault();
-      void transfer(clipboard()!, path(), currentRemoteTarget()).catch(alert);
-      return;
-    }
-    if (key === 'f2' && items.length === 1) {
+    },
+    { enabled: () => filesActive() && !!clipboard() && writable() },
+  );
+  createAppHotkey(
+    'files.rename',
+    () => {
+      const items = selected();
+      if (items.length !== 1) return;
       if (local() ? can(items[0], 'delete') && can(items[0], 'write') : isWritableRemote()) {
         dialog('rename', items);
       }
-    }
-    if (key === 'delete' && items.length) {
+    },
+    { enabled: () => filesActive() && selected().length === 1 },
+  );
+  createAppHotkey(
+    'files.delete',
+    () => {
+      const items = selected();
+      if (!items.length) return;
       if (local() && removable()) dialog('trash', items);
       else if (isWritableRemote()) dialog('vault-delete', items);
+    },
+    { enabled: () => filesActive() && selected().length > 0 },
+  );
+  createAppHotkey(
+    'files.open',
+    (e) => {
+      const items = selected();
+      if (items.length !== 1) return;
+      if ((e.target as Element)?.closest('button:not(.check)')) return;
+      e.preventDefault();
+      void openEntry(items[0]);
+    },
+    {
+      enabled: () => filesActive() && selected().length === 1,
+      preventDefault: false,
+      stopPropagation: false,
+    },
+  );
+  createAppHotkey(
+    'files.parent',
+    () => {
+      if (path().length) void list(path().slice(0, -1));
+    },
+    { enabled: () => filesActive() && path().length > 0 },
+  );
+  createAppHotkey('files.mkdir', () => dialog('mkdir'), {
+    enabled: () => filesActive() && writable(),
+  });
+  createAppHotkey('files.newFile', () => dialog('new'), {
+    enabled: () => filesActive() && writable(),
+  });
+  createAppHotkey('files.upload', () => dialog('upload'), {
+    enabled: () => filesActive() && writable(),
+  });
+  createAppHotkey('files.refresh', () => reload(), { enabled: filesActive });
+  createAppHotkey(
+    'files.toggleHidden',
+    () => {
+      const next = !prefs().hidden;
+      save({ hidden: next });
+      notify(next ? '已显示隐藏项目' : '已隐藏点开头项目');
+    },
+    { enabled: filesActive },
+  );
+  createAppHotkey('files.viewList', () => save({ view: 'list' }), { enabled: filesActive });
+  createAppHotkey('files.viewGrid', () => save({ view: 'grid' }), { enabled: filesActive });
+  createAppHotkey('files.viewColumns', () => save({ view: 'columns' }), { enabled: filesActive });
+
+  // File list keyboard cursor navigation
+  createHotkey(() => 'ArrowDown', () => moveListCursor('down', false), {
+    scope: 'files',
+    ignoreInputs: true,
+    enabled: filesActive,
+  });
+  createHotkey(() => 'ArrowUp', () => moveListCursor('up', false), {
+    scope: 'files',
+    ignoreInputs: true,
+    enabled: filesActive,
+  });
+  createHotkey(() => 'Shift+ArrowDown', () => moveListCursor('down', true), {
+    scope: 'files',
+    ignoreInputs: true,
+    enabled: filesActive,
+  });
+  createHotkey(() => 'Shift+ArrowUp', () => moveListCursor('up', true), {
+    scope: 'files',
+    ignoreInputs: true,
+    enabled: filesActive,
+  });
+  createHotkey(() => 'Home', () => moveListCursor('home', false), {
+    scope: 'files',
+    ignoreInputs: true,
+    enabled: filesActive,
+  });
+  createHotkey(() => 'End', () => moveListCursor('end', false), {
+    scope: 'files',
+    ignoreInputs: true,
+    enabled: filesActive,
+  });
+
+  // Dynamic plugin-declared hotkeys (respecting user overrides from HotkeysModal / Preferences)
+  createEffect(() => {
+    const entriesList = collectPluginHotkeys(props.session.apps);
+    const manager = getHotkeyManager();
+    const handles: HotkeyRegistrationHandle[] = [];
+    for (const entry of entriesList) {
+      if (!entry.effectiveHotkey) continue;
+      const isGlobalCommand =
+        entry.action.kind === 'background' && entry.action.slots.includes('command');
+      const handle = manager.register(
+        entry.effectiveHotkey as never,
+        () => {
+          if (!noOverlay()) return;
+          if (!isGlobalCommand && !files()) return;
+          ext.runHotkeyAction(
+            entry.app,
+            entry.action,
+            selected(),
+            local() ? path() : [],
+            currentLocation(),
+          );
+        },
+        {
+          platform,
+          scope: isGlobalCommand ? 'global' : 'files',
+          ignoreInputs: true,
+          enabled: () => (isGlobalCommand ? noOverlay() : filesActive()),
+        },
+      );
+      handles.push(handle);
     }
-  }
+    onCleanup(() => {
+      for (const h of handles) h.unregister();
+    });
+  });
 
   function externalClick(e: PointerEvent) {
     const target = e.target as Element;
@@ -1034,7 +1209,6 @@ export default function Workspace(props: {
 
   let interval: number | undefined;
   onMount(async () => {
-    window.addEventListener('keydown', shortcut);
     window.addEventListener('pagehide', hide);
     window.addEventListener('popstate', applyHash);
     document.addEventListener('pointerdown', externalClick);
@@ -1058,7 +1232,6 @@ export default function Workspace(props: {
     clearInterval(interval);
     clearTimeout(noticeTimer);
     clearTimeout(jobTimer);
-    window.removeEventListener('keydown', shortcut);
     window.removeEventListener('pagehide', hide);
     window.removeEventListener('popstate', applyHash);
     document.removeEventListener('pointerdown', externalClick);
@@ -1146,13 +1319,20 @@ export default function Workspace(props: {
       actions: extra('inspector'),
     });
     switch (mode) {
+      case 'hotkeys':
+        return <HotkeysModal apps={props.session.apps} onClose={() => closeDialog()} />;
       case 'search':
         return (
           <SearchDialog
             currentPath={local() ? path() : []}
             fileTypes={pluginFileTypes()}
+            commands={ext.commands(local() ? path() : [], currentLocation())}
+            hasPluginSearch={ext.hasSearchPlugins()}
             onClose={() => closeDialog()}
             onOpen={showPath}
+            onPluginHit={(hit) => {
+              if (hit.path?.length) showPath(hit.path, !!hit.directory);
+            }}
           />
         );
       case 'new':
@@ -1627,17 +1807,17 @@ export default function Workspace(props: {
               setSaving(false);
             }
           }
+          createHotkeyScope('editor', () => true, { exclusive: true });
+          createAppHotkey(
+            'editor.save',
+            () => {
+              if (!loading() && !saving() && dirty()) void saveText();
+            },
+            { capture: true, ignoreInputs: false },
+          );
           return (
             <Modal title={entry()?.name || '编辑文本'} onClose={() => closeDialog()}>
-              <div
-                class="stack vault-editor"
-                onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
-                    e.preventDefault();
-                    void saveText();
-                  }
-                }}
-              >
+              <div class="stack vault-editor">
                 <Show when={!loading()} fallback={<p>正在解密读取…</p>}>
                   <textarea
                     rows={16}
@@ -1661,7 +1841,9 @@ export default function Workspace(props: {
                     disabled={loading() || saving() || !dirty()}
                     onClick={() => void saveText()}
                   >
-                    {saving() ? '保存中…' : '保存 (Ctrl+S)'}
+                    {saving()
+                      ? '保存中…'
+                      : `保存 (${formatKey(getEffectiveAppBinding('editor.save')) || 'Ctrl+S'})`}
                   </button>
                 </div>
               </div>
@@ -1914,6 +2096,7 @@ export default function Workspace(props: {
         onStar={star}
         onDrop={(e, dir) => void drop(e, dir)}
         onSearch={() => dialog('search')}
+        onShowHotkeys={() => dialog('hotkeys')}
         onCycleTheme={() => save({ theme: cycleTheme(prefs().theme || 'system') })}
         onLogout={() => void logout()}
       />
@@ -2103,7 +2286,7 @@ export default function Workspace(props: {
             <ext.Page app={activeApp()!} />
           </Match>
           <Match when={view() === 'preferences'}>
-            <PreferencesPanel prefs={prefs()} save={save} />
+            <PreferencesPanel prefs={prefs()} apps={props.session.apps} save={save} />
           </Match>
           <Match when={view() === 'account'}>
             <Accounts session={props.session} />

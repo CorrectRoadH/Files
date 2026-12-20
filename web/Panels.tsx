@@ -12,7 +12,8 @@ import {
   Sun,
   X,
 } from 'lucide-solid';
-import { json, message, type Entry, type Job, type PluginResult } from './api';
+import { json, message, type App, type Entry, type Job, type PluginResult } from './api';
+import { HotkeysPanel } from './HotkeysModal';
 import type { ThemeMode } from './theme';
 import { Modal } from './ui';
 
@@ -40,6 +41,7 @@ export const defaults: Preferences = {
 };
 export function PreferencesPanel(props: {
   prefs: Preferences;
+  apps?: App[];
   save: (changes: Partial<Preferences>) => void;
 }) {
   const toggles = [
@@ -100,6 +102,13 @@ export function PreferencesPanel(props: {
           </label>
         )}
       </For>
+      <section class="prefs-hotkeys">
+        <div class="prefs-hotkeys-head">
+          <h3>快捷键</h3>
+          <p>点击任意按键录制新绑定，支持双键跳转序列与插件快捷键</p>
+        </div>
+        <HotkeysPanel apps={props.apps || []} compact />
+      </section>
     </div>
   );
 }

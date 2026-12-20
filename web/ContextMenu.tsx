@@ -23,6 +23,7 @@ import {
 } from 'lucide-solid';
 import type { App, Entry, Right } from './api';
 import { isText } from './documents/Editor';
+import { getEffectiveAppBinding, Kbd } from './hotkeys';
 import { SubmenuBranch, type MenuTreeNode } from './Submenu';
 
 export type MenuState = { items: Entry[]; x: number; y: number };
@@ -107,21 +108,30 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             <Show when={props.ctx.writable()}>
               <button onClick={() => props.ctx.openDialog('new')}>
                 <FilePlus2 />
-                新建文件
+                <span class="menu-item-label">新建文件</span>
+                <Show when={!props.compact}>
+                  <Kbd hotkey={getEffectiveAppBinding('files.newFile')} class="menu-kbd" />
+                </Show>
               </button>
               <button onClick={() => props.ctx.openDialog('mkdir')}>
                 <FolderPlus />
-                新建文件夹
+                <span class="menu-item-label">新建文件夹</span>
+                <Show when={!props.compact}>
+                  <Kbd hotkey={getEffectiveAppBinding('files.mkdir')} class="menu-kbd" />
+                </Show>
               </button>
               <Show when={props.ctx.local() && props.ctx.vaultEnabled?.()}>
                 <button onClick={() => props.ctx.openDialog('vault-create')}>
                   <Shield />
-                  新建加密卷
+                  <span class="menu-item-label">新建加密卷</span>
                 </button>
               </Show>
               <button onClick={() => props.ctx.openDialog('upload')}>
                 <Upload />
-                上传
+                <span class="menu-item-label">上传</span>
+                <Show when={!props.compact}>
+                  <Kbd hotkey={getEffectiveAppBinding('files.upload')} class="menu-kbd" />
+                </Show>
               </button>
               <Show when={props.ctx.hasClipboard()}>
                 <button
@@ -131,7 +141,10 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
                   }}
                 >
                   <ClipboardPaste />
-                  粘贴
+                  <span class="menu-item-label">粘贴</span>
+                  <Show when={!props.compact}>
+                    <Kbd hotkey={getEffectiveAppBinding('files.paste')} class="menu-kbd" />
+                  </Show>
                 </button>
               </Show>
             </Show>
@@ -142,7 +155,10 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
               }}
             >
               <RefreshCw />
-              刷新
+              <span class="menu-item-label">刷新</span>
+              <Show when={!props.compact}>
+                <Kbd hotkey={getEffectiveAppBinding('files.refresh')} class="menu-kbd" />
+              </Show>
             </button>
             <button onClick={() => props.ctx.openDialog('info')}>
               <Info />
@@ -155,7 +171,8 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
         <Show when={!many() && !props.compact}>
           <button onClick={() => props.ctx.openEntry(one())}>
             <Folder />
-            打开
+            <span class="menu-item-label">打开</span>
+            <Kbd hotkey={getEffectiveAppBinding('files.open')} class="menu-kbd" />
           </button>
           <Show when={previewers().length >= 1}>
             <SubmenuBranch
@@ -243,14 +260,16 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
           <Show when={!many() && !props.compact}>
             <button onClick={() => props.ctx.openDialog('rename', props.items)}>
               <Pencil />
-              重命名
+              <span class="menu-item-label">重命名</span>
+              <Kbd hotkey={getEffectiveAppBinding('files.rename')} class="menu-kbd" />
             </button>
           </Show>
         </Show>
         <Show when={!props.compact && copyOK()}>
           <button onClick={() => props.ctx.copyItems(props.items, false)}>
             <Copy />
-            复制
+            <span class="menu-item-label">复制</span>
+            <Kbd hotkey={getEffectiveAppBinding('files.copy')} class="menu-kbd" />
           </button>
           <Show
             when={
@@ -261,7 +280,8 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
           >
             <button onClick={() => props.ctx.copyItems(props.items, true)}>
               <Scissors />
-              剪切
+              <span class="menu-item-label">剪切</span>
+              <Kbd hotkey={getEffectiveAppBinding('files.cut')} class="menu-kbd" />
             </button>
           </Show>
         </Show>
@@ -313,7 +333,10 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
         <Show when={all('delete') && props.ctx.removable()}>
           <button class="subtle-danger" onClick={() => props.ctx.openDialog('trash', props.items)}>
             <Trash2 />
-            移入回收站
+            <span class="menu-item-label">移入回收站</span>
+            <Show when={!props.compact}>
+              <Kbd hotkey={getEffectiveAppBinding('files.delete')} class="menu-kbd" />
+            </Show>
           </button>
         </Show>
       </Show>

@@ -258,8 +258,29 @@ function fmtCopied(ctx: Files.Context, count: number) {
 | `ctx.ui.toast(title, tone?)` | 顶部通知条（`info` / `success` / `warning` / `danger`），所有视图均支持附带 `toast` |
 | `ctx.ui.prompt` / `table` / `message` / `copy` | 轻量兼容接口（如 `veracrypt` 使用 `ctx.ui.prompt(msg, true)` 收集检查口令） |
 
-- **固定图标（14 种）**：`file`、`folder`、`book`、`archive`、`clock`、`tag`、`key`、`link`、`check`、`alert`、`code`、`server`、`search`、`info`。
+- **固定图标（17 种）**：`file`、`folder`、`book`、`archive`、`clock`、`tag`、`key`、`link`、`check`、`alert`、`code`、`server`、`search`、`info`、`image`、`layers`、`film`、`palette`。
 - **标签色阶（5 种）**：`neutral`、`accent`、`success`、`warning`、`danger`。
+- **宿主联动指令**：
+  - `ActionItem.navigate?: string[]`：点击行内按钮或详情按钮直接跳转至本地目标目录并关闭弹窗；
+  - `Result.refresh?: boolean`：文件写入/重命名完成后通知前端刷新当前目录列表；
+  - `Result.navigate?: string[]`：执行完成后直接跳转到指定本地目录。
+
+### 多级子菜单、快捷键与 `⌘K` 命令/全局搜索
+
+- **无限级右键子菜单**：在 `action` 中声明 `submenu: ["一级", "二级", ...]`（不限层级），宿主自动合并同名分支并渲染悬浮子菜单（移动端自动折叠展开）；英文译文在 `i18n.en.submenus[actionId]` 提供等长数组。
+- **插件快捷键（TanStack Hotkeys）**：在 `action` 中声明 `hotkey: "Mod+Shift+C"`（必须包含至少一个主修饰键 `Mod`/`Control`/`Alt`/`Meta` + 按键），宿主自动按系统格式化（macOS 显示 `⇧⌘C`、Windows/Linux 显示 `Ctrl+Shift+C`）、检测全局冲突，并允许用户在 `?` 速查表或「偏好设置 → 快捷键」中重新录制或解绑。
+- **接入 `⌘K` 命令面板**：在 `kind: "background"` 动作的 `slots` 中加入 `"command"`，即可在 `⌘K` 全局命令面板中模糊搜索并一键触发。
+- **接入 `⌘K` 全局搜索**：清单声明 `"search": true` 并导出 `onSearch(ctx): { hits: Files.SearchHit[] }`（只读 `store`/`collections`/`cache`，2 秒超时，单次最多返回 50 条），搜索结果会与本地文件并行呈现在 `⌘K` 对话框中。
+
+### 受控写文件、二进制读取与媒体元信息
+
+- **受控写操作（需声明高危权限 `"files.write"`）**：仅在 `run` / `onOpen` / `page` 阶段可用，严格限制在当前本地目录且禁止写入 `.files-*` 内部路径：
+  - `ctx.files.writeText(name, content, overwrite?)`（≤ 4 MiB UTF-8，原子落盘）
+  - `ctx.files.writeBase64(name, base64OrDataUrl, overwrite?)`（≤ 16 MiB 解码后字节，支持 `data:...;base64,`）
+  - `ctx.files.mkdir(name)` / `ctx.files.rename(index, newName)`（完整触发 `created` / `updated` / `moved` 文件事件）
+- **二进制读取与媒体探测（`"files.read"` / `"files.metadata"`）**：
+  - `ctx.files.readBase64(index, offset?, length?)`（单次最多 2 MiB 分块 Base64 读取）
+  - `ctx.files.mediaInfo(index)`（通过宿主 `ffprobe` 返回音视频编解码、分辨率、时长与字幕轨信息）
 
 ---
 

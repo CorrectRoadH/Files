@@ -1,22 +1,63 @@
-import { createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import {
   Clock,
   CornerDownLeft,
   FileText,
   Folder,
+  Plug,
   RefreshCw,
   Search,
+  Tag,
   Trash2,
   X,
 } from 'lucide-solid';
-import { json, message, size, type Entry, type FileTypeBadge } from './api';
+import {
+  json,
+  message,
+  size,
+  type Entry,
+  type FileTypeBadge,
+  type PluginSearchHit,
+} from './api';
 import { EntryIcon } from './Browser';
+import type { PaletteCommand } from './Contributions';
+import { Kbd } from './hotkeys';
 
 const HISTORY_KEY = 'files_search_history';
 const MAX_HISTORY = 8;
 
 type Hit = Entry & { path: string[]; snippet?: string };
 type Scope = 'all' | 'current';
+type NavItem =
+  | { kind: 'history'; term: string }
+  | { kind: 'command'; cmd: PaletteCommand }
+  | { kind: 'plugin'; hit: PluginSearchHit }
+  | { kind: 'file'; hit: Hit };
+
+function scoreCommand(cmd: PaletteCommand, q: string): number {
+  const hay = [cmd.label, cmd.pluginName, cmd.subtitle || ''].join(' ').toLowerCase();
+  if (hay.includes(q)) return 2;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1 && tokens.every((t) => hay.includes(t))) return 1;
+  const compactQuery = q.replace(/\s+/g, '');
+  if (!compactQuery) return 0;
+  const compact = (cmd.label + ' ' + cmd.pluginName).toLowerCase();
+  let pos = 0;
+  for (const ch of compactQuery) {
+    const idx = compact.indexOf(ch, pos);
+    if (idx === -1) return 0;
+    pos = idx + 1;
+  }
+  return 1;
+}
+
+function PluginHitIcon(props: { icon?: string; directory?: boolean }) {
+  if (props.directory || props.icon === 'folder') return <Folder class="search-plugin-icon" />;
+  if (props.icon === 'tag') return <Tag class="search-plugin-icon" />;
+  if (props.icon === 'clock') return <Clock class="search-plugin-icon" />;
+  if (props.icon === 'file') return <FileText class="search-plugin-icon" />;
+  return <Plug class="search-plugin-icon" />;
+}
 
 function readHistory(): string[] {
   try {
@@ -43,8 +84,11 @@ function writeHistory(items: string[]) {
 export default function SearchDialog(props: {
   currentPath: string[];
   fileTypes?: Map<string, FileTypeBadge>;
+  commands?: PaletteCommand[];
+  hasPluginSearch?: boolean;
   onClose: () => void;
   onOpen: (path: string[], directory: boolean) => void;
+  onPluginHit?: (hit: PluginSearchHit) => void;
 }) {
   let input!: HTMLInputElement;
   let listEl: HTMLDivElement | undefined;
@@ -52,6 +96,7 @@ export default function SearchDialog(props: {
   const [scope, setScope] = createSignal<Scope>('all');
   const [content, setContent] = createSignal(false);
   const [hits, setHits] = createSignal<Hit[]>();
+  const [pluginHits, setPluginHits] = createSignal<PluginSearchHit[]>([]);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   const [history, setHistory] = createSignal<string[]>(readHistory());
@@ -67,6 +112,31 @@ export default function SearchDialog(props: {
   const searchKey = () =>
     JSON.stringify([query().trim(), scope() === 'current' ? props.currentPath : [], content()]);
   const showHistory = () => !query().trim() && history().length > 0;
+
+  const matchingCommands = createMemo<PaletteCommand[]>(() => {
+    const cmds = props.commands || [];
+    const q = query().trim().toLowerCase();
+    if (!q) return cmds.slice(0, 6);
+    return cmds
+      .map((cmd, order) => ({ cmd, order, score: scoreCommand(cmd, q) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score || a.order - b.order)
+      .map((x) => x.cmd);
+  });
+
+  const navItems = createMemo<NavItem[]>(() => {
+    const q = query().trim();
+    const out: NavItem[] = [];
+    if (!q) {
+      for (const term of history()) out.push({ kind: 'history', term });
+      for (const cmd of matchingCommands()) out.push({ kind: 'command', cmd });
+      return out;
+    }
+    for (const cmd of matchingCommands()) out.push({ kind: 'command', cmd });
+    for (const hit of pluginHits()) out.push({ kind: 'plugin', hit });
+    for (const hit of hits() || []) out.push({ kind: 'file', hit });
+    return out;
+  });
 
   function cancelPending() {
     clearTimeout(debounceTimer);
@@ -103,6 +173,7 @@ export default function SearchDialog(props: {
     if (!q) {
       cancelPending();
       setHits(undefined);
+      setPluginHits([]);
       setError('');
       setLastKey('');
       setActiveIndex(0);
@@ -116,13 +187,22 @@ export default function SearchDialog(props: {
     setBusy(true);
     setError('');
     try {
-      const rows = await json<Hit[]>(
+      const fileSearch = json<Hit[]>(
         'library/search',
         { path: targetPath(), query: q, content: content() },
         signal,
       );
+      const pluginSearch = props.hasPluginSearch
+        ? json<PluginSearchHit[]>(
+            'plugins/search',
+            { query: q, directory: props.currentPath },
+            signal,
+          ).catch(() => [] as PluginSearchHit[])
+        : Promise.resolve([] as PluginSearchHit[]);
+      const [rows, pHits] = await Promise.all([fileSearch, pluginSearch]);
       if (signal.aborted) return;
       setHits(rows);
+      setPluginHits(Array.isArray(pHits) ? pHits : []);
       setLastKey(key);
       setActiveIndex(0);
     } catch (e) {
@@ -138,6 +218,7 @@ export default function SearchDialog(props: {
     if (!q) {
       cancelPending();
       setHits(undefined);
+      setPluginHits([]);
       setError('');
       setLastKey('');
       setActiveIndex(0);
@@ -159,6 +240,7 @@ export default function SearchDialog(props: {
     setQuery('');
     cancelPending();
     setHits(undefined);
+    setPluginHits([]);
     setError('');
     setLastKey('');
     setActiveIndex(0);
@@ -169,6 +251,7 @@ export default function SearchDialog(props: {
     if (scope() === next) return;
     setScope(next);
     setHits(undefined);
+    setPluginHits([]);
     setActiveIndex(0);
     if (query().trim() && !content()) {
       void executeSearch(false);
@@ -198,6 +281,26 @@ export default function SearchDialog(props: {
     props.onOpen(hit.path, hit.directory);
   }
 
+  function runCommand(cmd: PaletteCommand) {
+    props.onClose();
+    cmd.run();
+  }
+
+  function openPluginHit(hit: PluginSearchHit) {
+    recordHistory(query());
+    props.onClose();
+    props.onPluginHit?.(hit);
+  }
+
+  createEffect(() => {
+    const count = navItems().length;
+    if (count > 0 && activeIndex() >= count) {
+      setActiveIndex(count - 1);
+    } else if (count === 0 && activeIndex() !== 0) {
+      setActiveIndex(0);
+    }
+  });
+
   createEffect(() => {
     const idx = activeIndex();
     const row = listEl?.querySelector<HTMLElement>(`[data-idx="${idx}"]`);
@@ -219,7 +322,7 @@ export default function SearchDialog(props: {
       return;
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      const count = showHistory() ? history().length : hits()?.length || 0;
+      const count = navItems().length;
       if (!count) return;
       e.preventDefault();
       const delta = e.key === 'ArrowDown' ? 1 : -1;
@@ -228,20 +331,29 @@ export default function SearchDialog(props: {
     }
     if (e.key === 'Enter') {
       e.preventDefault();
-      if (showHistory()) {
-        const term = history()[activeIndex()];
-        if (term) pickHistory(term);
+      const q = query().trim();
+      const items = navItems();
+      if (!q) {
+        const item = items[activeIndex()];
+        if (item?.kind === 'history') pickHistory(item.term);
+        else if (item?.kind === 'command') runCommand(item.cmd);
         return;
       }
-      if (!query().trim()) return;
-      if (lastKey() !== searchKey() || hits() === undefined) {
+      const needsSearch = lastKey() !== searchKey() || hits() === undefined;
+      if (needsSearch) {
+        const current = items[activeIndex()];
+        if (!content() && current?.kind === 'command') {
+          runCommand(current.cmd);
+          return;
+        }
         void executeSearch(true);
         return;
       }
-      const list = hits();
-      if (list && list.length > 0) {
-        const hit = list[Math.min(activeIndex(), list.length - 1)];
-        if (hit) openHit(hit);
+      if (items.length > 0) {
+        const item = items[Math.min(activeIndex(), items.length - 1)];
+        if (item.kind === 'command') runCommand(item.cmd);
+        else if (item.kind === 'plugin') openPluginHit(item.hit);
+        else if (item.kind === 'file') openHit(item.hit);
       }
     }
   }
@@ -271,7 +383,11 @@ export default function SearchDialog(props: {
             data-bwignore="true"
             spellcheck={false}
             aria-label="搜索词"
-            placeholder="搜索文件名或通配符，如 *.pdf"
+            placeholder={
+              props.commands?.length || props.hasPluginSearch
+                ? '搜索文件名、插件内容或执行命令…'
+                : '搜索文件名或通配符，如 *.pdf'
+            }
             value={query()}
             onInput={(e) => onInput(e.currentTarget.value)}
           />
@@ -358,7 +474,10 @@ export default function SearchDialog(props: {
           <Show when={hits()}>
             {(rows) => (
               <span class="search-count" role="status">
-                {rows().length === 500 ? '仅显示前 500 项' : '找到 ' + rows().length + ' 项'}
+                {rows().length === 500
+                  ? '仅显示前 500 项文件' +
+                    (pluginHits().length ? ` · ${pluginHits().length} 项插件结果` : '')
+                  : '找到 ' + (rows().length + pluginHits().length) + ' 项'}
               </span>
             )}
           </Show>
@@ -411,7 +530,43 @@ export default function SearchDialog(props: {
             </div>
           </Show>
 
-          <Show when={!showHistory() && !query().trim()}>
+          <Show when={!query().trim() && matchingCommands().length > 0}>
+            <div class="search-results search-cmd-group" role="listbox" aria-label="插件命令">
+              <div class="search-section-label">插件命令</div>
+              <For each={matchingCommands()}>
+                {(cmd, i) => {
+                  const idx = () => history().length + i();
+                  return (
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={activeIndex() === idx()}
+                      class="search-cmd-item"
+                      classList={{ active: activeIndex() === idx() }}
+                      data-idx={idx()}
+                      onMouseEnter={() => setActiveIndex(idx())}
+                      onClick={() => runCommand(cmd)}
+                    >
+                      <Plug class="search-plugin-icon" />
+                      <div class="search-cmd-main">
+                        <strong>{cmd.label}</strong>
+                        <Show when={cmd.subtitle}>
+                          <small>{cmd.subtitle}</small>
+                        </Show>
+                      </div>
+                      <Show when={cmd.hotkey}>
+                        <Kbd hotkey={cmd.hotkey} class="search-cmd-kbd" />
+                      </Show>
+                      <span class="search-plugin-badge">{cmd.pluginName}</span>
+                      <CornerDownLeft class="search-enter-icon" />
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+
+          <Show when={!showHistory() && !query().trim() && matchingCommands().length === 0}>
             <div class="search-empty">
               <Search />
               <strong>快速定位文件和文件夹</strong>
@@ -419,7 +574,16 @@ export default function SearchDialog(props: {
             </div>
           </Show>
 
-          <Show when={query().trim() && !busy() && hits() && hits()!.length === 0}>
+          <Show
+            when={
+              query().trim() &&
+              !busy() &&
+              hits() &&
+              hits()!.length === 0 &&
+              matchingCommands().length === 0 &&
+              pluginHits().length === 0
+            }
+          >
             <div class="search-empty">
               <Search />
               <strong>
@@ -442,7 +606,17 @@ export default function SearchDialog(props: {
             </div>
           </Show>
 
-          <Show when={query().trim() && content() && hits() === undefined && !busy() && !error()}>
+          <Show
+            when={
+              query().trim() &&
+              content() &&
+              hits() === undefined &&
+              !busy() &&
+              !error() &&
+              matchingCommands().length === 0 &&
+              pluginHits().length === 0
+            }
+          >
             <div class="search-empty">
               <FileText />
               <strong>按 Enter 开始正文检索</strong>
@@ -450,41 +624,124 @@ export default function SearchDialog(props: {
             </div>
           </Show>
 
-          <Show when={hits() && hits()!.length > 0}>
+          <Show
+            when={
+              query().trim() &&
+              (matchingCommands().length > 0 ||
+                pluginHits().length > 0 ||
+                (hits() && hits()!.length > 0))
+            }
+          >
             <div class="search-results" role="listbox" aria-label="搜索结果">
-              <For each={hits()}>
-                {(hit, i) => (
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={activeIndex() === i()}
-                    class="search-hit"
-                    classList={{ active: activeIndex() === i() }}
-                    data-idx={i()}
-                    onMouseEnter={() => setActiveIndex(i())}
-                    onClick={() => openHit(hit)}
-                  >
-                    <EntryIcon
-                      entry={hit}
-                      path={hit.path.slice(0, -1)}
-                      thumbnails={false}
-                      fileTypes={props.fileTypes}
-                    />
-                    <div class="search-hit-main">
-                      <div class="search-hit-top">
-                        <strong>{hit.name}</strong>
-                        <small>{hit.directory ? '文件夹' : size(hit.size)}</small>
+              <Show when={matchingCommands().length > 0}>
+                <div class="search-section-label">插件命令</div>
+                <For each={matchingCommands()}>
+                  {(cmd, i) => (
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={activeIndex() === i()}
+                      class="search-cmd-item"
+                      classList={{ active: activeIndex() === i() }}
+                      data-idx={i()}
+                      onMouseEnter={() => setActiveIndex(i())}
+                      onClick={() => runCommand(cmd)}
+                    >
+                      <Plug class="search-plugin-icon" />
+                      <div class="search-cmd-main">
+                        <strong>{cmd.label}</strong>
+                        <Show when={cmd.subtitle}>
+                          <small>{cmd.subtitle}</small>
+                        </Show>
                       </div>
-                      <small class="search-hit-path">
-                        /{hit.path.slice(0, -1).join('/')}
-                      </small>
-                      <Show when={hit.snippet}>
-                        <span class="search-hit-snippet">{hit.snippet}</span>
+                      <Show when={cmd.hotkey}>
+                        <Kbd hotkey={cmd.hotkey} class="search-cmd-kbd" />
                       </Show>
-                    </div>
-                  </button>
-                )}
-              </For>
+                      <span class="search-plugin-badge">{cmd.pluginName}</span>
+                      <CornerDownLeft class="search-enter-icon" />
+                    </button>
+                  )}
+                </For>
+              </Show>
+
+              <Show when={pluginHits().length > 0}>
+                <div class="search-section-label">插件搜索结果</div>
+                <For each={pluginHits()}>
+                  {(hit, i) => {
+                    const idx = () => matchingCommands().length + i();
+                    return (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={activeIndex() === idx()}
+                        class="search-hit"
+                        classList={{ active: activeIndex() === idx() }}
+                        data-idx={idx()}
+                        onMouseEnter={() => setActiveIndex(idx())}
+                        onClick={() => openPluginHit(hit)}
+                      >
+                        <PluginHitIcon icon={hit.icon} directory={hit.directory} />
+                        <div class="search-hit-main">
+                          <div class="search-hit-top">
+                            <strong>{hit.title}</strong>
+                            <span class="search-plugin-badge">{hit.pluginName}</span>
+                          </div>
+                          <Show when={hit.subtitle || hit.path?.length}>
+                            <small class="search-hit-path">
+                              {hit.subtitle || '/' + hit.path!.join('/')}
+                            </small>
+                          </Show>
+                          <Show when={hit.snippet}>
+                            <span class="search-hit-snippet">{hit.snippet}</span>
+                          </Show>
+                        </div>
+                      </button>
+                    );
+                  }}
+                </For>
+              </Show>
+
+              <Show when={hits() && hits()!.length > 0}>
+                <Show when={matchingCommands().length > 0 || pluginHits().length > 0}>
+                  <div class="search-section-label">文件</div>
+                </Show>
+                <For each={hits()}>
+                  {(hit, i) => {
+                    const idx = () => matchingCommands().length + pluginHits().length + i();
+                    return (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={activeIndex() === idx()}
+                        class="search-hit"
+                        classList={{ active: activeIndex() === idx() }}
+                        data-idx={idx()}
+                        onMouseEnter={() => setActiveIndex(idx())}
+                        onClick={() => openHit(hit)}
+                      >
+                        <EntryIcon
+                          entry={hit}
+                          path={hit.path.slice(0, -1)}
+                          thumbnails={false}
+                          fileTypes={props.fileTypes}
+                        />
+                        <div class="search-hit-main">
+                          <div class="search-hit-top">
+                            <strong>{hit.name}</strong>
+                            <small>{hit.directory ? '文件夹' : size(hit.size)}</small>
+                          </div>
+                          <small class="search-hit-path">
+                            /{hit.path.slice(0, -1).join('/')}
+                          </small>
+                          <Show when={hit.snippet}>
+                            <span class="search-hit-snippet">{hit.snippet}</span>
+                          </Show>
+                        </div>
+                      </button>
+                    );
+                  }}
+                </For>
+              </Show>
             </div>
           </Show>
         </div>

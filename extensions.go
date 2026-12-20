@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/CorrectRoadH/Files/internal/fsroot"
 	"github.com/CorrectRoadH/Files/plugins"
 	"github.com/CorrectRoadH/Files/plugins/sdk"
 )
@@ -445,7 +447,7 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 		c := ctx
 		if hook != "run" || progress == nil {
 			duration := 20 * time.Second
-			if hook == "matches" || hook == "match" || hook == "background" || hook == "onBeforeClose" || hook == "onClose" {
+			if hook == "matches" || hook == "match" || hook == "background" || hook == "onBeforeClose" || hook == "onClose" || hook == "onSearch" {
 				duration = 2 * time.Second
 			}
 			if hook == "run" && (slices.Contains(p.Permissions, "vault") || slices.Contains(p.Permissions, "services") || slices.Contains(p.Permissions, "exec") || slices.Contains(p.Permissions, "network")) {
@@ -507,6 +509,10 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 		if p.Page == "" || len(items) != 0 {
 			return out, plugins.ErrDenied
 		}
+	case "onSearch":
+		if !p.Search {
+			return out, plugins.ErrDenied
+		}
 	case "match", "onOpen", "onBeforeClose", "onClose":
 		if len(items) != 1 || items[0].Directory || len(p.Preview) == 0 || !matchesExt(items[0].Name, p.Preview) {
 			return out, plugins.ErrDenied
@@ -557,4 +563,147 @@ func (s *server) emit(user, kind string, event any) {
 		_, _ = program.Call(life, req, s.apps.Data(user, app.ID, app.Revision).Call)
 		release()
 	}
+}
+
+type pluginSearchRequest struct {
+	Query     string   `json:"query"`
+	Directory []string `json:"directory,omitempty"`
+}
+
+type pluginSearchHit struct {
+	Plugin     string   `json:"plugin"`
+	PluginName string   `json:"pluginName"`
+	Title      string   `json:"title"`
+	Subtitle   string   `json:"subtitle,omitempty"`
+	Snippet    string   `json:"snippet,omitempty"`
+	Icon       string   `json:"icon,omitempty"`
+	Path       []string `json:"path,omitempty"`
+	Directory  bool     `json:"directory,omitempty"`
+	Value      string   `json:"value,omitempty"`
+}
+
+func readOnlyDataBridge(data plugins.Data) plugins.Bridge {
+	return func(ctx context.Context, method string, args []json.RawMessage) (any, error) {
+		switch method {
+		case "store.get", "store.keys", "collections.get", "collections.list", "cache.get":
+			return data.Call(ctx, method, args)
+		default:
+			return nil, plugins.ErrDenied
+		}
+	}
+}
+
+func (s *server) searchPlugins(w http.ResponseWriter, r *http.Request, a account) {
+	if !a.adminBrowser() {
+		send(w, 200, []pluginSearchHit{})
+		return
+	}
+	var in pluginSearchRequest
+	if !decode(r, &in) {
+		badInput(w)
+		return
+	}
+	query := strings.TrimSpace(in.Query)
+	if len(query) > 1024 || !fsroot.LocalPath(in.Directory) {
+		badInput(w)
+		return
+	}
+	if query == "" {
+		send(w, 200, []pluginSearchHit{})
+		return
+	}
+	ctx := r.Context()
+	apps, err := s.apps.Installed(ctx, a.Username)
+	if err != nil {
+		pluginFailure(w, err)
+		return
+	}
+	var targets []plugins.Installed
+	for _, app := range apps {
+		if app.Enabled && !app.Damaged && app.Search {
+			targets = append(targets, app)
+		}
+	}
+	if len(targets) == 0 {
+		send(w, 200, []pluginSearchHit{})
+		return
+	}
+	locale := plugins.RequestLocale(r)
+	searchCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	dir := in.Directory
+	if dir == nil {
+		dir = []string{}
+	}
+	locCtx, _ := s.locationContext(searchCtx, a, "local", "")
+
+	perPlugin := make([][]pluginSearchHit, len(targets))
+	var wg sync.WaitGroup
+	for i, app := range targets {
+		wg.Add(1)
+		go func(idx int, app plugins.Installed) {
+			defer wg.Done()
+			prog, life, release, err := s.apps.Acquire(searchCtx, a.Username, app.ID, app.Revision)
+			if err != nil {
+				return
+			}
+			defer release()
+			data := s.apps.Data(a.Username, app.ID, app.Revision)
+			var profile map[string]string
+			if !app.Provider {
+				if locs, err := data.Locations(life); err == nil {
+					for _, l := range locs {
+						if l.ID == "settings" {
+							profile = l.Profile
+						}
+					}
+				}
+			}
+			req := sdk.Request{
+				Hook:      "onSearch",
+				User:      a.Username,
+				Locale:    locale,
+				Location:  locCtx,
+				Directory: dir,
+				Input:     query,
+				Profile:   profile,
+			}
+			res, err := prog.Call(life, req, readOnlyDataBridge(data))
+			if err != nil || len(res.Hits) == 0 {
+				return
+			}
+			pluginName := plugins.LocalizeManifest(app.Manifest, locale).Name
+			hits := make([]pluginSearchHit, 0, len(res.Hits))
+			for _, h := range res.Hits {
+				hits = append(hits, pluginSearchHit{
+					Plugin:     app.ID,
+					PluginName: pluginName,
+					Title:      h.Title,
+					Subtitle:   h.Subtitle,
+					Snippet:    h.Snippet,
+					Icon:       h.Icon,
+					Path:       h.Path,
+					Directory:  h.Directory,
+					Value:      h.Value,
+				})
+			}
+			perPlugin[idx] = hits
+		}(i, app)
+	}
+	wg.Wait()
+
+	all := make([]pluginSearchHit, 0)
+	for _, hits := range perPlugin {
+		for _, h := range hits {
+			if len(all) >= 50 {
+				break
+			}
+			all = append(all, h)
+		}
+		if len(all) >= 50 {
+			break
+		}
+	}
+	send(w, 200, all)
 }

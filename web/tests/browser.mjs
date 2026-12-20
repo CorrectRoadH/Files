@@ -293,6 +293,21 @@ test(
     await page.goForward();
     await page.waitForURL(/#\/browse\/$/);
     await button(page, 'Team').waitFor();
+    // TanStack Hotkeys: ? cheatsheet modal, G->J / G->H sequences, and Mod+K palette.
+    await page.keyboard.press('Shift+?');
+    await page.locator('dialog').getByText('搜索与命令面板', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('dialog').waitFor({ state: 'detached' });
+    await page.keyboard.press('g');
+    await page.keyboard.press('j');
+    await page.waitForURL(/#\/jobs$/);
+    await page.keyboard.press('g');
+    await page.keyboard.press('h');
+    await page.waitForURL(/#\/browse\/$/);
+    await button(page, 'Team').waitFor();
+    await page.keyboard.press('Control+k');
+    await page.getByPlaceholder(/搜索/).waitFor();
+    await page.keyboard.press('Escape');
     await button(page, 'Team').click();
     await page.getByTitle('收藏此文件夹').click();
     await button(page.locator('aside'), '取消收藏 Team').waitFor();

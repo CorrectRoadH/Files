@@ -278,6 +278,10 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	case "POST /api/jobs/{action}":
 		s.jobAPI(w, r, a)
 	case "POST /api/plugins/{action}":
+		if action == "search" {
+			s.searchPlugins(w, r, a)
+			return
+		}
 		if !a.adminBrowser() {
 			httpx.Deny(w)
 			return

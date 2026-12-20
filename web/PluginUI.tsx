@@ -10,6 +10,7 @@ import {
   File,
   Film,
   Folder,
+  FolderOpen,
   Image,
   Info,
   KeyRound,
@@ -36,12 +37,14 @@ import type {
   UITag,
   UIView,
 } from './api';
+import { createAppHotkey, createHotkey, createHotkeyScope } from './hotkeys';
 import './plugin-ui.css';
 
 type Handlers = {
   busy?: boolean;
   choose?: (input: string) => void;
   visit?: (entry: Entry) => void;
+  navigate?: (dir: string[]) => void;
   notify?: (text: string) => void;
 };
 
@@ -119,6 +122,10 @@ function runAction(action: UIAction, h: Handlers) {
     h.visit?.({ name: action.browse, directory: true, size: 0 });
     return;
   }
+  if (Array.isArray(action.navigate)) {
+    h.navigate?.(action.navigate);
+    return;
+  }
   if (action.value !== undefined && action.value !== '') {
     h.choose?.(action.value);
   }
@@ -138,6 +145,9 @@ function ActionBar(props: { actions?: UIAction[]; handlers: Handlers }) {
             >
               <Show when={act.copy}>
                 <Copy />
+              </Show>
+              <Show when={Array.isArray(act.navigate)}>
+                <FolderOpen />
               </Show>
               {act.label}
             </button>
@@ -363,6 +373,9 @@ function ListRenderer(props: { spec: UIListView; handlers: Handlers }) {
                                   disabled={props.handlers.busy}
                                   onClick={() => runAction(item.action!, props.handlers)}
                                 >
+                                  <Show when={Array.isArray(item.action!.navigate)}>
+                                    <FolderOpen />
+                                  </Show>
                                   {item.action!.label}
                                 </button>
                               </Show>
@@ -374,6 +387,9 @@ function ListRenderer(props: { spec: UIListView; handlers: Handlers }) {
                                     disabled={props.handlers.busy}
                                     onClick={() => runAction(act, props.handlers)}
                                   >
+                                    <Show when={Array.isArray(act.navigate)}>
+                                      <FolderOpen />
+                                    </Show>
                                     {act.label}
                                   </button>
                                 )}
@@ -618,37 +634,35 @@ function MediaRenderer(props: { spec: UIMediaView; handlers: Handlers }) {
     }
   });
 
-  createEffect(() => {
-    if (kind() !== 'comic') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (props.handlers.busy || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
-      const target = e.target instanceof Element ? e.target : null;
-      if (target?.closest('input, textarea, select, [contenteditable]')) return;
-
-      const actions = props.spec.actions || [];
-      if (e.key === 'ArrowLeft') {
-        const prev = actions.find((a) => /上一页|prev/i.test(a.label));
-        if (prev) {
-          e.preventDefault();
-          runAction(prev, props.handlers);
-        }
-      } else if (e.key === 'ArrowRight') {
-        const next = actions.find((a) => /下一页|next/i.test(a.label));
-        if (next) {
-          e.preventDefault();
-          runAction(next, props.handlers);
-        }
-      } else if (e.key === ' ' && !isScrollComic() && !target?.closest('button, a')) {
-        const next = actions.find((a) => /下一页|next/i.test(a.label));
-        if (next) {
-          e.preventDefault();
-          runAction(next, props.handlers);
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    onCleanup(() => window.removeEventListener('keydown', onKeyDown, true));
-  });
+  createHotkeyScope('viewer', () => kind() === 'comic', { exclusive: true });
+  createAppHotkey(
+    'viewer.prev',
+    () => {
+      if (kind() !== 'comic' || props.handlers.busy) return;
+      const prev = (props.spec.actions || []).find((a) => /上一页|prev/i.test(a.label));
+      if (prev) runAction(prev, props.handlers);
+    },
+    { capture: true, enabled: () => kind() === 'comic' && !props.handlers.busy },
+  );
+  createAppHotkey(
+    'viewer.next',
+    () => {
+      if (kind() !== 'comic' || props.handlers.busy) return;
+      const next = (props.spec.actions || []).find((a) => /下一页|next/i.test(a.label));
+      if (next) runAction(next, props.handlers);
+    },
+    { capture: true, enabled: () => kind() === 'comic' && !props.handlers.busy },
+  );
+  createHotkey(
+    () => (kind() === 'comic' && !isScrollComic() ? 'Space' : null),
+    (e) => {
+      if (props.handlers.busy) return;
+      if (e.target instanceof Element && e.target.closest('button, a')) return;
+      const next = (props.spec.actions || []).find((a) => /下一页|next/i.test(a.label));
+      if (next) runAction(next, props.handlers);
+    },
+    { capture: true, scope: 'viewer', ignoreInputs: true },
+  );
 
   function stepZoom(delta: number) {
     setFit('contain');
@@ -911,6 +925,7 @@ export default function PluginUI(props: {
   busy?: boolean;
   choose?: (input: string) => void;
   visit?: (entry: Entry) => void;
+  navigate?: (dir: string[]) => void;
   notify?: (text: string) => void;
 }) {
   const handlers: Handlers = {
@@ -922,6 +937,9 @@ export default function PluginUI(props: {
     },
     get visit() {
       return props.visit;
+    },
+    get navigate() {
+      return props.navigate;
     },
     get notify() {
       return props.notify;

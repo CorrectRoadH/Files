@@ -19,6 +19,12 @@ import {
   X,
 } from 'lucide-solid';
 import type { Entry } from '../api';
+import {
+  createAppHotkey,
+  createHotkeyScope,
+  formatKey,
+  getEffectiveAppBinding,
+} from '../hotkeys';
 import Photo from './Photo';
 import Player, { type Info } from './Player';
 import './viewer.css';
@@ -200,6 +206,23 @@ export default function Viewer(props: Props) {
     if (items().length > 1)
       props.onOpen(items()[(index() + delta + items().length) % items().length]);
   }
+  const canStep = (e: KeyboardEvent) =>
+    !(e.target instanceof Element && e.target.closest('select,input,video,audio,textarea'));
+  createHotkeyScope('viewer', () => true, { exclusive: true });
+  createAppHotkey(
+    'viewer.prev',
+    (e) => {
+      if (canStep(e)) move(-1);
+    },
+    { capture: true, preventDefault: false, stopPropagation: false },
+  );
+  createAppHotkey(
+    'viewer.next',
+    (e) => {
+      if (canStep(e)) move(1);
+    },
+    { capture: true, preventDefault: false, stopPropagation: false },
+  );
   onMount(() => {
     dialog.showModal();
     onCleanup(() => dialog.close());
@@ -218,29 +241,24 @@ export default function Viewer(props: Props) {
       }}
       on:keydown={(e) => {
         e.stopPropagation();
-        if (
-          e.ctrlKey ||
-          e.altKey ||
-          e.metaKey ||
-          (e.target instanceof Element && e.target.closest('select,input,video,audio,textarea'))
-        )
-          return;
-        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-          e.preventDefault();
-          move(e.key === 'ArrowRight' ? 1 : -1);
-        }
       }}
     >
       <div class="mv-bar">
         <strong title={props.entry.name}>{props.entry.name}</strong>
         <Show when={items().length > 1}>
-          <button title="上一个 (←)" onClick={() => move(-1)}>
+          <button
+            title={`上一个 (${formatKey(getEffectiveAppBinding('viewer.prev')) || '←'})`}
+            onClick={() => move(-1)}
+          >
             <ChevronLeft />
           </button>
           <span>
             {index() + 1} / {items().length}
           </span>
-          <button title="下一个 (→)" onClick={() => move(1)}>
+          <button
+            title={`下一个 (${formatKey(getEffectiveAppBinding('viewer.next')) || '→'})`}
+            onClick={() => move(1)}
+          >
             <ChevronRight />
           </button>
         </Show>

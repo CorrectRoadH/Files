@@ -91,8 +91,26 @@ func validateActionItem(a sdk.ActionItem) error {
 	if a.Browse != "" && !Segment(a.Browse) {
 		return ErrInvalid
 	}
-	if a.Value == "" && a.Copy == "" && a.Browse == "" {
+	if len(a.Navigate) > 0 && !LocalPath(a.Navigate) {
 		return ErrInvalid
+	}
+	if a.Value == "" && a.Copy == "" && a.Browse == "" && a.Navigate == nil {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func validateSearchHits(hits []sdk.SearchHit) error {
+	if len(hits) > 50 {
+		return ErrInvalid
+	}
+	for _, h := range hits {
+		if !validText(h.Title, 256) || len(h.Subtitle) > 256 || len(h.Snippet) > 512 || !slices.Contains(uiIcons, h.Icon) || len(h.Value) > 1024 {
+			return ErrInvalid
+		}
+		if len(h.Path) > 0 && !LocalPath(h.Path) {
+			return ErrInvalid
+		}
 	}
 	return nil
 }

@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount, type JSX } from 'solid-js';
 import { History, RotateCcw, Save, X } from 'lucide-solid';
+import { formatKey, getEffectiveAppBinding, createAppHotkey, createHotkeyScope } from '../hotkeys';
 import { json } from '../api';
 import './editor.css';
 
@@ -141,13 +142,19 @@ export default function Editor(props: Props) {
   function close() {
     if (!busy() && (!dirty() || confirm('有未保存的编辑，确定要放弃并关闭吗？'))) props.onClose();
   }
+  createHotkeyScope('editor', () => true, { exclusive: true });
+  createAppHotkey(
+    'editor.save',
+    () => {
+      save();
+    },
+    { capture: true, ignoreInputs: false },
+  );
+
   function keydown(e: KeyboardEvent) {
     e.stopPropagation();
     if (e.isComposing) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      save();
-    } else if (e.key === 'Escape') {
+    if (e.key === 'Escape') {
       e.preventDefault();
       if (!busy() && preview()) back();
       else close();
@@ -214,7 +221,7 @@ export default function Editor(props: Props) {
         else { setHistory(true); void run(async () => { await list(); }); }
       }}><History/>历史</button>
       <Show when={props.writable}>
-        <Show when={preview()} fallback={<button class="primary" title="Ctrl / ⌘ + S" disabled={readonly() || !dirty()} onClick={save}><Save/>保存</button>}>
+        <Show when={preview()} fallback={<button class="primary" title={formatKey(getEffectiveAppBinding('editor.save')) || 'Ctrl / ⌘ + S'} disabled={readonly() || !dirty()} onClick={save}><Save/>保存</button>}>
           <button class="primary" disabled={busy()} onClick={restore}><RotateCcw/>恢复</button>
         </Show>
       </Show>

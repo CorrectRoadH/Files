@@ -159,7 +159,7 @@ func TestInstallLifecycle(t *testing.T) {
 	if e != nil || result.View == nil || result.View.Kind != "list" || len(result.View.List.Items) != 1 || result.View.List.Items[0].Title != "file" || len(result.View.List.Items[0].Tags) == 0 || result.View.List.Items[0].Tags[0].Text != "新建" {
 		t.Fatal(result, e)
 	}
-	p.Version = "1.2.0"
+	p.Version = "9.9.9"
 	upgrade := refresh()
 	if m.Install(ctx, "a", c) == nil {
 		t.Fatal("stale consent")

@@ -303,7 +303,7 @@
       "id": "clipboard",
       "name": "复制名称与路径",
       "description": "将名称或逻辑路径复制到剪贴板，并支持搜索、管理和重用最近复制记录。",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "file": "apps/clipboard/1.1.0.ts",
       "sha256": "5da9656c65362fa362cfd500cdbe9f15af8923d6591c9d3aaa66e7e4ca7c850f",
       "permissions": [
@@ -334,6 +334,7 @@
           "submenu": [
             "剪贴板"
           ],
+          "hotkey": "Mod+Shift+C",
           "kind": "any",
           "slots": [
             "menu",
@@ -355,7 +356,8 @@
           "kind": "background",
           "slots": [
             "background",
-            "toolbar"
+            "toolbar",
+            "command"
           ],
           "multiple": true,
           "localities": [
@@ -373,7 +375,8 @@
           "kind": "background",
           "slots": [
             "background",
-            "toolbar"
+            "toolbar",
+            "command"
           ],
           "multiple": false
         }
@@ -413,7 +416,7 @@
       "id": "inspector",
       "name": "文件活动",
       "description": "查看最近的文件变化与任务，可单独设置显示条数。",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "file": "apps/inspector/1.1.0.ts",
       "sha256": "bfe60721e437e18a2ca6f1736a5d7a7424569571db8c1fbb5817029b81fdc62d",
       "permissions": [
@@ -446,7 +449,8 @@
           "label": "最近文件活动",
           "kind": "background",
           "slots": [
-            "toolbar"
+            "toolbar",
+            "command"
           ],
           "multiple": true
         },
@@ -585,12 +589,13 @@
       "api": 1,
       "id": "adobe",
       "name": "Adobe 设计稿预览",
-      "description": "无需外部设计软件，直接生成 PSD、PSB、AI 与 INDD 缩略图、高清画布缩放预览以及 Photoshop 图层与色彩模式检查。",
-      "version": "1.0.0",
-      "file": "apps/adobe/1.0.0.ts",
-      "sha256": "1fb1be3f2fd620a53dc82fcf2970762eeff2aa546eb07e6f764210b5bf7ee50a",
+      "description": "无需外部设计软件，直接生成 PSD、PSB、AI 与 INDD 缩略图、高清画布缩放预览、Photoshop 图层检查，并支持一键导出为 PNG。",
+      "version": "1.1.0",
+      "file": "apps/adobe/1.1.0.ts",
+      "sha256": "ea2fed3b5e8835336e6b7ea21ed2f863df426b1eee7bf3567b402b5bc9503054",
       "permissions": [
-        "files.read"
+        "files.read",
+        "files.write"
       ],
       "preview": [
         "psd",
@@ -635,7 +640,7 @@
       "i18n": {
         "en": {
           "name": "Adobe Design Preview",
-          "description": "Thumbnails, zoomable canvas previews, and Photoshop layer/color inspection for PSD, PSB, AI, and INDD files."
+          "description": "Thumbnails, zoomable canvas previews, Photoshop layer/color inspection, and one-click PNG export for PSD, PSB, AI, and INDD files."
         }
       }
     },
@@ -742,10 +747,10 @@
       "api": 1,
       "id": "duplicates",
       "name": "重复文件查找",
-      "description": "对选中的多个文件先按大小快筛，再以 SHA-256 精确分组，列出重复项与可释放空间。",
-      "version": "1.1.0",
-      "file": "apps/duplicates/1.1.0.ts",
-      "sha256": "c23dbb3c34be7840af84591d3be4eccee855c1479fe1913a487eda1c72d55af3",
+      "description": "对选中的多个文件先按大小快筛，再以 SHA-256 精确分组，列出重复项、可释放空间并一键跳转所在目录。",
+      "version": "1.2.0",
+      "file": "apps/duplicates/1.2.0.ts",
+      "sha256": "db53cb73690046d40fa11c9689fff5bf8c7921c387d2b22c89efeb921dccd395",
       "permissions": [
         "files.read"
       ],
@@ -778,10 +783,10 @@
       "api": 1,
       "id": "disk-usage",
       "name": "空间占用分析",
-      "description": "可视化分析所选目录/文件的空间占比排行、目录文件类型分布以及压缩包内部构成。",
-      "version": "1.1.0",
-      "file": "apps/disk-usage/1.1.0.ts",
-      "sha256": "a36099f855679916787919e7d17b25ed21c981d17ee94b3b2d153697f967af50",
+      "description": "可视化分析所选目录/文件的空间占比排行、目录文件类型分布以及压缩包内部构成，支持一键进入目标目录。",
+      "version": "1.2.0",
+      "file": "apps/disk-usage/1.2.0.ts",
+      "sha256": "f1ee37d27e3aa8896fcfeb70bd7059e7a0efde21b38c69410956958e02f0803d",
       "permissions": [
         "files.read",
         "files.metadata"
@@ -950,15 +955,16 @@
       "api": 1,
       "id": "file-notes",
       "name": "文件备注与标签",
-      "description": "不改动原文件即可为任意文件或目录添加备注与 #标签，支持全局检索并在移动/删除时自动同步。",
-      "version": "1.2.0",
-      "file": "apps/file-notes/1.1.0.ts",
-      "sha256": "b64c395f2adda1393540f24f2469eba472238d3102b22547b3db29b8bed82dfb",
+      "description": "不改动原文件即可为任意文件或目录添加备注与 #标签，已接入 ⌘K 全局搜索并支持一键跳转目录，移动/删除时自动同步。",
+      "version": "1.3.0",
+      "file": "apps/file-notes/1.3.0.ts",
+      "sha256": "67a68c100ebb390324bd8ee177b27fc578857311b1178bb98a9d5d2fca9fb545",
       "permissions": [
         "collections",
         "events"
       ],
       "page": "文件备注",
+      "search": true,
       "fields": [
         {
           "key": "limit",
@@ -976,6 +982,7 @@
           "submenu": [
             "文件备注"
           ],
+          "hotkey": "Mod+Shift+M",
           "kind": "any",
           "slots": [
             "menu",
@@ -1002,7 +1009,8 @@
           "kind": "background",
           "slots": [
             "toolbar",
-            "page"
+            "page",
+            "command"
           ],
           "multiple": false
         }
@@ -1018,7 +1026,7 @@
       "i18n": {
         "en": {
           "name": "File Notes & Tags",
-          "description": "Attach notes and #tags to any file or folder without modifying it, synced on move/delete.",
+          "description": "Attach notes and #tags to any file or folder without modifying it, searchable via ⌘K and synced on move/delete.",
           "page": "Notes",
           "fields": {
             "limit": {
@@ -1037,6 +1045,44 @@
             "view": [
               "File Notes"
             ]
+          }
+        }
+      }
+    },
+    {
+      "api": 1,
+      "id": "batch-rename",
+      "name": "批量重命名",
+      "description": "支持模板编号（{name}、{n:3}、{ext}）、查找替换（含正则）与大小写风格转换，执行前完整预览并自动检测重名冲突。",
+      "version": "1.0.0",
+      "file": "apps/batch-rename/1.0.0.ts",
+      "sha256": "5eea1c1ab2bac3e1ce26db6f4105f6ae108b7a6be1b0706ff8e201ed168212d6",
+      "permissions": [
+        "files.write"
+      ],
+      "actions": [
+        {
+          "id": "rename",
+          "label": "批量重命名",
+          "hotkey": "Alt+Shift+R",
+          "kind": "any",
+          "slots": [
+            "menu",
+            "selection"
+          ],
+          "multiple": true
+        }
+      ],
+      "tags": [
+        "productivity",
+        "automation"
+      ],
+      "i18n": {
+        "en": {
+          "name": "Batch Rename",
+          "description": "Rename multiple files and folders with templates ({name}, {n:3}, {ext}), find/replace (regex), or case conversion, with conflict preview.",
+          "actions": {
+            "rename": "Batch Rename"
           }
         }
       }

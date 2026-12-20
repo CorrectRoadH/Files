@@ -28,11 +28,13 @@ export type Slot =
   | 'preview'
   | 'result'
   | 'page'
-  | 'settings';
+  | 'settings'
+  | 'command';
 export type Action = {
   id: string;
   label: string;
   submenu?: string[];
+  hotkey?: string;
   slots: Slot[];
   kind: 'file' | 'directory' | 'any' | 'background';
   localities?: ('local' | 'remote' | 'virtual')[];
@@ -61,6 +63,7 @@ export type Manifest = {
   thumbnails?: string[];
   fileTypes?: FileTypeBadge[];
   events?: string[];
+  search?: boolean;
   actions?: Action[];
 };
 export type Package = Manifest & {
@@ -114,6 +117,7 @@ export type UIAction = {
   value?: string;
   copy?: string;
   browse?: string;
+  navigate?: string[];
   primary?: boolean;
   danger?: boolean;
   confirm?: string;
@@ -234,8 +238,21 @@ export type PluginResult = {
   entries?: Entry[];
   matched?: boolean;
   preventClose?: boolean;
+  refresh?: boolean;
+  navigate?: string[];
   view?: UIView;
   toast?: UIToast;
+};
+export type PluginSearchHit = {
+  plugin: string;
+  pluginName: string;
+  title: string;
+  subtitle?: string;
+  snippet?: string;
+  icon?: string;
+  path?: string[];
+  directory?: boolean;
+  value?: string;
 };
 export type Job = {
   id: string;

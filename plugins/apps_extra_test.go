@@ -430,7 +430,7 @@ func TestDiskUsagePlugin(t *testing.T) {
 		}
 		return nil, nil
 	})
-	if err != nil || r.View == nil || r.View.Kind != "detail" || len(r.View.Detail.Metadata) != 2 || r.View.Detail.Metadata[0].Label != "photos" || r.View.Detail.Metadata[0].Progress == nil || *r.View.Detail.Metadata[0].Progress != 75.0 {
+	if err != nil || r.View == nil || r.View.Kind != "list" || len(r.View.List.Items) != 2 || r.View.List.Items[0].Title != "photos" || r.View.List.Items[0].Action == nil || len(r.View.List.Items[0].Action.Navigate) != 1 || r.View.List.Items[0].Action.Navigate[0] != "photos" {
 		t.Fatalf("rank: %+v %v", r, err)
 	}
 
@@ -813,5 +813,84 @@ func TestAdobePluginPreviewAndLayers(t *testing.T) {
 	rLayers, err := prog.Call(ctx, sdk.Request{Hook: "onOpen", Location: localLoc, Input: "layers", Items: []sdk.Item{item}}, bridge)
 	if err != nil || rLayers.View == nil || rLayers.View.Kind != "list" || len(rLayers.View.List.Items) != 2 || rLayers.View.List.Items[1].Icon != "folder" {
 		t.Fatalf("adobe layers: %+v %v", rLayers, err)
+	}
+
+	var wroteName, wroteData string
+	exportBridge := func(c context.Context, method string, args []json.RawMessage) (any, error) {
+		if method == "files.writeBase64" {
+			_ = json.Unmarshal(args[0], &wroteName)
+			_ = json.Unmarshal(args[1], &wroteData)
+			return map[string]any{"name": wroteName, "size": 67}, nil
+		}
+		return bridge(c, method, args)
+	}
+	rExport, err := prog.Call(ctx, sdk.Request{Hook: "onOpen", Location: localLoc, Input: "export-png", Items: []sdk.Item{item}}, exportBridge)
+	if err != nil || !rExport.Refresh || wroteName != "poster.png" || wroteData != samplePNG {
+		t.Fatalf("adobe export-png: wroteName=%q refresh=%v res=%+v err=%v", wroteName, rExport.Refresh, rExport, err)
+	}
+}
+
+func TestBatchRenamePlugin(t *testing.T) {
+	prog, _ := loadCatalogPackage(t, "batch-rename")
+	ctx := t.Context()
+	items := []sdk.Item{
+		{Entry: Entry{Name: "photo a.jpg", Size: 100}, Path: []string{"pics", "photo a.jpg"}},
+		{Entry: Entry{Name: "photo b.jpg", Size: 200}, Path: []string{"pics", "photo b.jpg"}},
+	}
+
+	// Step 1: initial form.
+	rForm, err := prog.Call(ctx, sdk.Request{Hook: "run", Action: "rename", Items: items}, nil)
+	if err != nil || rForm.View == nil || rForm.View.Kind != "form" {
+		t.Fatalf("batch-rename form: %+v %v", rForm, err)
+	}
+
+	// Step 2: preview list.
+	rPrev, err := prog.Call(ctx, sdk.Request{
+		Hook:   "run",
+		Action: "rename",
+		Items:  items,
+		Input:  `{"mode":"template","template":"trip_{n:3}{ext}","start":"1"}`,
+	}, nil)
+	if err != nil || rPrev.View == nil || rPrev.View.Kind != "list" || len(rPrev.View.List.Items) != 2 || !strings.Contains(rPrev.View.List.Items[0].Title, "trip_001.jpg") {
+		t.Fatalf("batch-rename preview: %+v %v", rPrev, err)
+	}
+
+	// Step 3: apply -> calls files.rename and returns refresh: true.
+	var renamed []string
+	rApply, err := prog.Call(ctx, sdk.Request{
+		Hook:   "run",
+		Action: "rename",
+		Items:  items,
+		Input:  `{"mode":"template","template":"trip_{n:3}{ext}","start":"1","apply":true}`,
+	}, func(_ context.Context, method string, args []json.RawMessage) (any, error) {
+		if method != "files.rename" {
+			t.Fatalf("unexpected bridge method %s", method)
+		}
+		var idx int
+		var next string
+		_ = json.Unmarshal(args[0], &idx)
+		_ = json.Unmarshal(args[1], &next)
+		renamed = append(renamed, next)
+		return map[string]any{"name": next}, nil
+	})
+	if err != nil || !rApply.Refresh || len(renamed) != 2 || renamed[0] != "trip_001.jpg" || renamed[1] != "trip_002.jpg" {
+		t.Fatalf("batch-rename apply: renamed=%v res=%+v err=%v", renamed, rApply, err)
+	}
+}
+
+func TestFileNotesOnSearch(t *testing.T) {
+	prog, _ := loadCatalogPackage(t, "file-notes")
+	ctx := t.Context()
+	r, err := prog.Call(ctx, sdk.Request{Hook: "onSearch", Input: "#finance"}, func(_ context.Context, method string, _ []json.RawMessage) (any, error) {
+		if method == "collections.list" {
+			return []map[string]any{
+				{"key": "n-1", "value": map[string]any{"path": "docs/invoice.pdf", "note": "Q4 receipt #finance", "tags": []string{"#finance"}, "updated": "2026-12-20T00:00:00Z"}},
+				{"key": "n-2", "value": map[string]any{"path": "notes/todo.txt", "note": "buy milk #personal", "tags": []string{"#personal"}, "updated": "2026-12-20T00:00:00Z"}},
+			}, nil
+		}
+		return nil, ErrDenied
+	})
+	if err != nil || len(r.Hits) != 1 || r.Hits[0].Title != "invoice.pdf" || len(r.Hits[0].Path) != 2 || r.Hits[0].Path[0] != "docs" {
+		t.Fatalf("file-notes onSearch: %+v %v", r, err)
 	}
 }

@@ -20,6 +20,7 @@ type Action struct {
 	ID         string   `json:"id"`
 	Label      string   `json:"label"`
 	Submenu    []string `json:"submenu,omitempty"`
+	Hotkey     string   `json:"hotkey,omitempty"`
 	Slots      []string `json:"slots"`
 	Kind       string   `json:"kind"`
 	Localities []string `json:"localities,omitempty"`
@@ -62,6 +63,7 @@ type Manifest struct {
 	Thumbnails  []string              `json:"thumbnails,omitempty"`
 	FileTypes   []FileTypeBadge       `json:"fileTypes,omitempty"`
 	Page        string                `json:"page,omitempty"`
+	Search      bool                  `json:"search,omitempty"`
 }
 type Entry struct {
 	Name      string   `json:"name"`
@@ -126,13 +128,23 @@ type Toast struct {
 	Tone  string `json:"tone,omitempty"`
 }
 type ActionItem struct {
-	Label   string `json:"label"`
-	Value   string `json:"value,omitempty"`
-	Copy    string `json:"copy,omitempty"`
-	Browse  string `json:"browse,omitempty"`
-	Primary bool   `json:"primary,omitempty"`
-	Danger  bool   `json:"danger,omitempty"`
-	Confirm string `json:"confirm,omitempty"`
+	Label    string   `json:"label"`
+	Value    string   `json:"value,omitempty"`
+	Copy     string   `json:"copy,omitempty"`
+	Browse   string   `json:"browse,omitempty"`
+	Navigate []string `json:"navigate"`
+	Primary  bool     `json:"primary,omitempty"`
+	Danger   bool     `json:"danger,omitempty"`
+	Confirm  string   `json:"confirm,omitempty"`
+}
+type SearchHit struct {
+	Title     string   `json:"title"`
+	Subtitle  string   `json:"subtitle,omitempty"`
+	Snippet   string   `json:"snippet,omitempty"`
+	Icon      string   `json:"icon,omitempty"`
+	Path      []string `json:"path,omitempty"`
+	Directory bool     `json:"directory,omitempty"`
+	Value     string   `json:"value,omitempty"`
 }
 type MetaField struct {
 	Label    string   `json:"label"`
@@ -243,21 +255,24 @@ type View struct {
 	Media  *MediaView  `json:"media,omitempty"`
 }
 type Result struct {
-	Text         string     `json:"text,omitempty"`
-	Matched      bool       `json:"matched,omitempty"`
-	Background   bool       `json:"background,omitempty"`
-	PreventClose bool       `json:"preventClose,omitempty"`
-	Password     bool       `json:"password,omitempty"`
-	Prompt       string     `json:"prompt,omitempty"`
-	Choices      []Choice   `json:"choices,omitempty"`
-	Columns      []string   `json:"columns,omitempty"`
-	Rows         [][]string `json:"rows,omitempty"`
-	Entries      []Entry    `json:"entries,omitempty"`
-	Title        string     `json:"title,omitempty"`
-	Copy         string     `json:"copy,omitempty"`
-	View         *View      `json:"view,omitempty"`
-	Toast        *Toast     `json:"toast,omitempty"`
-	Thumbnail    string     `json:"thumbnail,omitempty"`
+	Text         string      `json:"text,omitempty"`
+	Matched      bool        `json:"matched,omitempty"`
+	Background   bool        `json:"background,omitempty"`
+	PreventClose bool        `json:"preventClose,omitempty"`
+	Refresh      bool        `json:"refresh,omitempty"`
+	Navigate     []string    `json:"navigate,omitempty"`
+	Hits         []SearchHit `json:"hits,omitempty"`
+	Password     bool        `json:"password,omitempty"`
+	Prompt       string      `json:"prompt,omitempty"`
+	Choices      []Choice    `json:"choices,omitempty"`
+	Columns      []string    `json:"columns,omitempty"`
+	Rows         [][]string  `json:"rows,omitempty"`
+	Entries      []Entry     `json:"entries,omitempty"`
+	Title        string      `json:"title,omitempty"`
+	Copy         string      `json:"copy,omitempty"`
+	View         *View       `json:"view,omitempty"`
+	Toast        *Toast      `json:"toast,omitempty"`
+	Thumbnail    string      `json:"thumbnail,omitempty"`
 }
 type Document struct {
 	Key   string          `json:"key"`
