@@ -348,8 +348,9 @@ export default function Catalog(props: {
                     <AppIcon app={p} />
                     <div>
                       <h3>{p.name}</h3>
-                      <small>
+                      <small title={'修订指纹 ' + p.revision}>
                         {shortSource(p.source)} · v{p.version}
+                        {p.revision ? ' · #' + p.revision.slice(0, 7) : ''}
                       </small>
                     </div>
                   </div>
@@ -459,8 +460,9 @@ export default function Catalog(props: {
                         <code>{a.revision}</code>
                       </details>
                     </Show>
-                    <small>
-                      v{a.version} · {shortSource(a.source)} ·{' '}
+                    <small title={'修订指纹 ' + a.revision}>
+                      v{a.version}
+                      {a.revision ? ' · #' + a.revision.slice(0, 7) : ''} · {shortSource(a.source)} ·{' '}
                       {a.damaged ? '文件损坏' : a.enabled ? '已启用' : '已停用'}
                     </small>
                   </div>
@@ -470,7 +472,11 @@ export default function Catalog(props: {
                     {(p) => (
                       <button disabled={busy()} class="update" onClick={() => confirmItem(p())}>
                         <ArrowUpCircle />
-                        {a.damaged ? '修复' : '更新至 ' + p().version}
+                        {a.damaged
+                          ? '修复'
+                          : p().version === a.version && p().revision
+                            ? '更新 · #' + p().revision.slice(0, 7)
+                            : '更新至 ' + p().version}
                       </button>
                     )}
                   </Show>
@@ -608,10 +614,15 @@ export default function Catalog(props: {
               <div class="technical">
                 <small>下载地址</small>
                 <code>{scriptLocation(p().source, p().file)}</code>
-                <small>版本</small>
+                <small>版本与修订</small>
                 <code>
-                  {p().installed ? p().installed + ' → ' : ''}
-                  {p().version} · Files SDK v{p().api}
+                  {(() => {
+                    const prev = installed(p().id);
+                    if (prev && p().installed === p().version && prev.revision && p().revision) {
+                      return `v${p().version} (#${prev.revision.slice(0, 7)} → #${p().revision.slice(0, 7)}) · Files SDK v${p().api}`;
+                    }
+                    return `${p().installed ? 'v' + p().installed + ' → ' : ''}v${p().version}${p().revision ? ' · #' + p().revision.slice(0, 7) : ''} · Files SDK v${p().api}`;
+                  })()}
                 </code>
                 <small>SHA-256</small>
                 <code>{p().sha256}</code>

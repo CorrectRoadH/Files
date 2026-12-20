@@ -652,16 +652,19 @@ fieldset {
   width: 7px;
   height: 7px;
 }
-.side-scroll .fav-row {
+.side-scroll .fav-row,
+.side-scroll .side-loc-row {
   display: flex;
   align-items: center;
   gap: 2px;
 }
-.side-scroll .fav-row > button:first-child {
+.side-scroll .fav-row > button:first-child,
+.side-scroll .side-loc-row > button:first-child {
   flex: 1;
   min-width: 0;
 }
-.side-scroll .fav-remove {
+.side-scroll .fav-remove,
+.side-scroll .side-loc-act {
   width: auto;
   height: 28px;
   flex: none;
@@ -669,13 +672,30 @@ fieldset {
   opacity: 0;
   color: var(--muted-2);
 }
+.side-scroll .side-loc-act svg {
+  width: 15px;
+  height: 15px;
+}
+.side-scroll .side-loc-unmount {
+  opacity: 0.72;
+  color: var(--muted);
+}
+.side-scroll .side-loc-unmount:hover {
+  opacity: 1;
+  color: var(--danger-text);
+  background: var(--danger-soft);
+}
 .side-scroll .fav-row:hover .fav-remove,
 .side-scroll .fav-row:focus-within .fav-remove,
-.side-scroll .fav-remove:focus-visible {
+.side-scroll .side-loc-row:hover .side-loc-act,
+.side-scroll .side-loc-row:focus-within .side-loc-act,
+.side-scroll .fav-remove:focus-visible,
+.side-scroll .side-loc-act:focus-visible {
   opacity: 1;
 }
 @media (hover: none) {
-  .side-scroll .fav-remove {
+  .side-scroll .fav-remove,
+  .side-scroll .side-loc-act {
     opacity: 0.85;
   }
 }

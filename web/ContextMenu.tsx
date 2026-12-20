@@ -5,11 +5,13 @@ import {
   ClipboardPaste,
   Copy,
   ExternalLink,
+  FileEdit,
   FilePlus2,
   Folder,
   FolderPlus,
   History,
   Info,
+  Lock,
   Move,
   Pencil,
   Plug,
@@ -21,8 +23,8 @@ import {
   Trash2,
   Upload,
 } from 'lucide-solid';
-import type { App, Entry, Right } from './api';
-import { isText } from './documents/Editor';
+import type { App, Connection, Entry, Right } from './api';
+import { canEditAsText, isText } from './documents/Editor';
 import { getEffectiveAppBinding, Kbd } from './hotkeys';
 import { SubmenuBranch, type MenuTreeNode } from './Submenu';
 
@@ -60,6 +62,9 @@ export type MenuContext = {
   openDialog: (kind: MenuDialogKind, items?: Entry[]) => void;
   openEntry: (entry: Entry) => void;
   openEntryDefault?: (entry: Entry) => void;
+  editEntry?: (entry: Entry) => void;
+  mountedVaultFor?: (entry: Entry) => Connection | undefined;
+  unmountVaultLocation?: (location: Connection) => void;
   previewersFor?: (entry: Entry) => App[];
   openWithPlugin?: (app: App, entry: Entry) => void;
   paste: () => void;
@@ -98,6 +103,21 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
     !many() && !props.compact && one() && !one().directory
       ? (props.ctx.previewersFor?.(one()) ?? [])
       : [];
+  const editableText = () =>
+    !many() &&
+    one() &&
+    !one().directory &&
+    (props.ctx.local() ? can(one(), 'download') : true) &&
+    canEditAsText(one().name, one().size);
+  const vaultCandidate = () =>
+    !many() &&
+    !props.compact &&
+    props.ctx.local() &&
+    !!props.ctx.vaultEnabled?.() &&
+    one() &&
+    !one().directory &&
+    (/\.(hc|tc|vc)$/i.test(one().name) || one().size >= 256 * 1024);
+  const mountedVault = () => (vaultCandidate() ? props.ctx.mountedVaultFor?.(one()) : undefined);
 
   return (
     <>
@@ -178,6 +198,35 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             <span class="menu-item-label">打开</span>
             <Kbd hotkey={getEffectiveAppBinding('files.open')} class="menu-kbd" />
           </button>
+          <Show when={editableText() && props.ctx.editEntry}>
+            <button onClick={() => props.ctx.editEntry?.(one())}>
+              <FileEdit />
+              <span class="menu-item-label">{isText(one().name) ? '编辑' : '以文本编辑'}</span>
+            </button>
+          </Show>
+          <Show when={vaultCandidate()}>
+            <Show
+              when={mountedVault()}
+              fallback={
+                <button onClick={() => props.ctx.openDialog('vault-mount', [one()])}>
+                  <Shield />
+                  <span class="menu-item-label">挂载为加密卷…</span>
+                </button>
+              }
+            >
+              {(loc) => (
+                <button
+                  onClick={() => {
+                    props.ctx.closeMenu();
+                    props.ctx.unmountVaultLocation?.(loc());
+                  }}
+                >
+                  <Lock />
+                  <span class="menu-item-label">锁定并卸载加密卷</span>
+                </button>
+              )}
+            </Show>
+          </Show>
           <Show when={previewers().length >= 1}>
             <SubmenuBranch
               depth={0}

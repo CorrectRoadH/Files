@@ -5,7 +5,7 @@ type Block =
   | { kind: 'code'; lang: string; text: string }
   | { kind: 'hr' }
   | { kind: 'quote'; lines: string[] }
-  | { kind: 'list'; ordered: boolean; items: { text: string; checked?: boolean }[] }
+  | { kind: 'list'; ordered: boolean; items: { text: string; checked?: boolean; line?: number }[] }
   | { kind: 'table'; headers: string[]; rows: string[][] }
   | { kind: 'paragraph'; text: string };
 
@@ -136,20 +136,22 @@ function parseMarkdown(source: string): Block[] {
     if (ulMatch || olMatch) {
       const ordered = Boolean(olMatch);
       const itemRe = ordered ? /^\s*\d+\.\s+(.*)$/ : /^\s*[-*+]\s+(.*)$/;
-      const items: { text: string; checked?: boolean }[] = [];
+      const items: { text: string; checked?: boolean; line?: number }[] = [];
       while (i < lines.length) {
         const m = lines[i].match(itemRe);
         if (!m) break;
         let itemText = m[1];
         let checked: boolean | undefined;
+        let lineNum: number | undefined;
         if (!ordered) {
           const task = itemText.match(/^\[([ xX])\]\s+(.*)$/);
           if (task) {
             checked = task[1].toLowerCase() === 'x';
             itemText = task[2];
+            lineNum = i;
           }
         }
-        items.push({ text: itemText, checked });
+        items.push({ text: itemText, checked, line: lineNum });
         i++;
       }
       blocks.push({ kind: 'list', ordered, items });
@@ -175,11 +177,37 @@ function parseMarkdown(source: string): Block[] {
   return blocks;
 }
 
-export default function MarkdownPreview(props: { text: string }) {
+export default function MarkdownPreview(props: {
+  text: string;
+  onToggleTask?: (lineIndex: number, checked: boolean) => void;
+  onRequestEdit?: () => void;
+}) {
   const blocks = createMemo(() => parseMarkdown(props.text));
   return (
-    <article class="md-preview">
-      <For each={blocks()} fallback={<p class="md-empty">（空文档）</p>}>
+    <article
+      class="md-preview"
+      classList={{ editable: !!props.onRequestEdit }}
+      title={props.onRequestEdit ? '双击切换到编辑模式' : undefined}
+      onDblClick={(e) => {
+        if (!props.onRequestEdit) return;
+        const t = e.target as HTMLElement | null;
+        if (t?.closest('a, input, button')) return;
+        props.onRequestEdit();
+      }}
+    >
+      <For
+        each={blocks()}
+        fallback={
+          <div class="md-empty">
+            <p>（空文档）</p>
+            <Show when={props.onRequestEdit}>
+              <button type="button" class="primary" onClick={() => props.onRequestEdit?.()}>
+                开始编辑
+              </button>
+            </Show>
+          </div>
+        }
+      >
         {(b) => (
           <Switch>
             <Match when={b.kind === 'heading' ? b : null}>
@@ -221,7 +249,16 @@ export default function MarkdownPreview(props: { text: string }) {
                         {(item) => (
                           <li classList={{ 'md-task': item.checked !== undefined }}>
                             <Show when={item.checked !== undefined}>
-                              <input type="checkbox" checked={item.checked} disabled />
+                              <input
+                                type="checkbox"
+                                checked={item.checked}
+                                disabled={!props.onToggleTask}
+                                onChange={(e) => {
+                                  if (props.onToggleTask && item.line !== undefined) {
+                                    props.onToggleTask(item.line, e.currentTarget.checked);
+                                  }
+                                }}
+                              />
                             </Show>
                             <span>{renderInline(item.text)}</span>
                           </li>

@@ -73,7 +73,7 @@ import { applyTheme, cycleTheme, getStoredTheme, type ThemeMode } from './theme'
 import Accounts from './identity/Accounts';
 import { Shares, CreateShare } from './sharing/Shares';
 import Viewer, { supportsMedia } from './media/Viewer';
-import Editor, { isText } from './documents/Editor';
+import Editor, { canEditAsText, isMarkdown, isText, type EditorViewMode } from './documents/Editor';
 import { ArchivePanel, InfoPanel } from './library/Library';
 import TrashPanel from './trash/TrashPanel';
 import Uploader, { droppedFiles, type Upload as UploadFile } from './uploads/Uploader';
@@ -106,6 +106,7 @@ type Focus = {
   destination?: string[];
   vaultLocation?: Connection;
   initialError?: string;
+  initialEditorMode?: EditorViewMode;
 };
 type Clipboard = {
   directory: string[];
@@ -459,17 +460,19 @@ export default function Workspace(props: {
       }
     });
   }
-  async function unmountVault(r: Remote) {
+  async function unmountVault(provider: Provider, loc: Connection) {
     await run(async (signal) => {
       await json(
         'providers/veracrypt/unmount',
-        { id: r.location.id, revision: r.provider.revision },
+        { id: loc.id, revision: provider.revision },
         signal,
       );
       const nextSession = await json<Session>('session', {}, signal);
       if (signal.aborted) return;
       props.update(nextSession);
-      selectLocal([]);
+      if (view() === 'remote' && remote()?.location.id === loc.id) {
+        selectLocal([]);
+      }
       notify('加密卷已锁定并卸载');
     });
   }
@@ -484,9 +487,39 @@ export default function Workspace(props: {
       if (signal.aborted) return;
       props.update(nextSession);
       closeDialog(true);
-      selectLocal([]);
-      notify('已锁定并从侧栏移除（原 .hc 文件未删除）');
+      if (view() === 'remote' && remote()?.location.id === loc.id) {
+        selectLocal([]);
+      }
+      notify('已锁定并从侧栏移除（原加密卷文件未删除）');
     });
+  }
+  function mountedVaultFor(entry: Entry): Connection | undefined {
+    const vc = vaultProvider();
+    if (!vc?.locations?.length) return undefined;
+    const target = pathOf(entry).join('/');
+    return vc.locations.find(
+      (loc) =>
+        loc.mounted &&
+        (loc.profile?.path || '').replace(/^\/+/, '').replace(/\/+$/, '') === target,
+    );
+  }
+  function editEntry(entry: Entry) {
+    setMenu();
+    const initialMode: EditorViewMode = isMarkdown(entry.name)
+      ? typeof window !== 'undefined' && window.innerWidth >= 920
+        ? 'split'
+        : 'code'
+      : 'code';
+    if (!local()) {
+      setFocus({ kind: 'vault-editor', items: [entry], initialEditorMode: initialMode });
+      return;
+    }
+    if (!can(entry, 'download')) {
+      dialog('info', [entry]);
+      return;
+    }
+    history.replaceState(null, '', '#/open/' + scoped(pathOf(entry)));
+    setFocus({ kind: 'editor', items: [entry], initialEditorMode: initialMode });
   }
   function remoteBody(next: string[], entry?: Entry) {
     const r = remote()!;
@@ -1257,6 +1290,12 @@ export default function Workspace(props: {
     openDialog: (kind, items = []) => dialog(kind, items),
     openEntry: (entry) => void openEntry(entry),
     openEntryDefault,
+    editEntry,
+    mountedVaultFor,
+    unmountVaultLocation: (loc) => {
+      const vc = vaultProvider();
+      if (vc) void unmountVault(vc, loc);
+    },
     previewersFor: (entry) => (local() && !can(entry, 'download') ? [] : ext.previewersFor(entry)),
     openWithPlugin: (app, entry) => {
       setMenu();
@@ -1358,6 +1397,17 @@ export default function Workspace(props: {
                     text: '',
                     overwrite: false,
                   });
+                  reload();
+                  if (canEditAsText(name, 0)) {
+                    const created: Entry = {
+                      name,
+                      directory: false,
+                      size: 0,
+                      modified: Date.now(),
+                    };
+                    queueMicrotask(() => editEntry(created));
+                  }
+                  return;
                 } else if (mode === 'mkdir') {
                   await json(prefix + 'mkdir', { ...base, path: next });
                 } else {
@@ -1370,8 +1420,21 @@ export default function Workspace(props: {
                 reload();
                 return;
               }
-              if (mode === 'new') await json('documents/create', { path: next, text: '' });
-              else if (mode === 'mkdir') await json('providers/local/mkdir', { path: next });
+              if (mode === 'new') {
+                await json('documents/create', { path: next, text: '' });
+                reload();
+                if (canEditAsText(name, 0)) {
+                  const created: Entry = {
+                    name,
+                    directory: false,
+                    size: 0,
+                    modified: Date.now(),
+                    rights: ['read', 'download', 'write', 'delete'],
+                  };
+                  queueMicrotask(() => editEntry(created));
+                }
+                return;
+              } else if (mode === 'mkdir') await json('providers/local/mkdir', { path: next });
               else {
                 const oldPath = openPath();
                 await json('providers/local/move', { path: oldPath, destination: next });
@@ -1572,6 +1635,7 @@ export default function Workspace(props: {
             <Editor
               path={openPath()}
               writable={isWritableRemote()}
+              initialMode={current()?.initialEditorMode}
               remote={{
                 providerId: r.provider.id,
                 locationId: r.location.id,
@@ -1692,6 +1756,7 @@ export default function Workspace(props: {
                 path={openPath()}
                 writable={can(e(), 'write')}
                 history={mode === 'history'}
+                initialMode={current()?.initialEditorMode}
                 onRefresh={reload}
                 onClose={() => closeDialog()}
                 actions={extra('preview')}
@@ -1825,6 +1890,8 @@ export default function Workspace(props: {
         onNavigate={(page, id) => navigate(page, id)}
         onConfigure={(id, conn) => configure(id, conn)}
         onConnect={(provider, loc) => void connect(provider, loc)}
+        onUnmountVault={(provider, loc) => void unmountVault(provider, loc)}
+        onForgetVault={(provider, loc) => void forgetVault(provider, loc)}
         onSelectLocal={selectLocal}
         onStar={star}
         onDrop={(e, dir) => void drop(e, dir)}
@@ -1935,7 +2002,7 @@ export default function Workspace(props: {
                         <Show when={r().provider.id === 'veracrypt'}>
                           <button
                             class="secondary"
-                            onClick={() => void unmountVault(r())}
+                            onClick={() => void unmountVault(r().provider, r().location)}
                           >
                             <Lock />
                             锁定并卸载

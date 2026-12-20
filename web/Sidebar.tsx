@@ -5,6 +5,7 @@ import {
   Keyboard,
   Link2,
   ListChecks,
+  Lock,
   LogOut,
   Moon,
   Plug,
@@ -50,6 +51,8 @@ export default function Sidebar(props: {
   onNavigate: (page: Page, id?: string) => void;
   onConfigure: (id: string, connection?: string) => void;
   onConnect: (provider: Provider, location: Connection) => void;
+  onUnmountVault: (provider: Provider, location: Connection) => void;
+  onForgetVault: (provider: Provider, location: Connection) => void;
   onSelectLocal: (dir: string[]) => void;
   onStar: (dir: string[]) => void;
   onDrop: (e: DragEvent, dir: string[]) => void;
@@ -143,25 +146,75 @@ export default function Sidebar(props: {
                 }
               >
                 {(location) => (
-                  <button
-                    classList={{ active: props.remote?.location.id === location.id }}
-                    aria-current={props.remote?.location.id === location.id ? 'location' : undefined}
-                    title={provider.label + ' · ' + location.label}
-                    onClick={() => props.onConnect(provider, location)}
+                  <Show
+                    when={provider.id === 'veracrypt'}
+                    fallback={
+                      <button
+                        classList={{ active: props.remote?.location.id === location.id }}
+                        aria-current={
+                          props.remote?.location.id === location.id ? 'location' : undefined
+                        }
+                        title={provider.label + ' · ' + location.label}
+                        onClick={() => props.onConnect(provider, location)}
+                      >
+                        <Cloud />
+                        <span>{location.label}</span>
+                        <Show when={props.remote?.location.id === location.id}>
+                          <i />
+                        </Show>
+                      </button>
+                    }
                   >
-                    <Show
-                      when={provider.id === 'veracrypt'}
-                      fallback={<Cloud />}
-                    >
-                      <Show when={location.mounted} fallback={<Shield />}>
-                        <ShieldCheck />
+                    <div class="side-loc-row">
+                      <button
+                        classList={{ active: props.remote?.location.id === location.id }}
+                        aria-current={
+                          props.remote?.location.id === location.id ? 'location' : undefined
+                        }
+                        title={
+                          provider.label +
+                          ' · ' +
+                          location.label +
+                          (location.mounted ? '（已挂载）' : '（已锁定，点击解锁挂载）')
+                        }
+                        onClick={() => props.onConnect(provider, location)}
+                      >
+                        <Show when={location.mounted} fallback={<Shield />}>
+                          <ShieldCheck />
+                        </Show>
+                        <span>{location.label}</span>
+                        <Show when={location.mounted}>
+                          <i />
+                        </Show>
+                      </button>
+                      <Show when={location.mounted}>
+                        <button
+                          type="button"
+                          class="side-loc-act side-loc-unmount"
+                          title="锁定并卸载加密卷 (Unmount)"
+                          aria-label={'锁定并卸载 ' + location.label}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onUnmountVault(provider, location);
+                          }}
+                        >
+                          <Lock />
+                        </button>
                       </Show>
-                    </Show>
-                    <span>{location.label}</span>
-                    <Show when={props.remote?.location.id === location.id || location.mounted}>
-                      <i />
-                    </Show>
-                  </button>
+                      <button
+                        type="button"
+                        class="side-loc-act fav-remove"
+                        title="从侧栏移除（不删除原加密卷文件）"
+                        aria-label={'从侧栏移除 ' + location.label}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          props.onForgetVault(provider, location);
+                        }}
+                      >
+                        <X />
+                      </button>
+                    </div>
+                  </Show>
                 )}
               </For>
             )}
