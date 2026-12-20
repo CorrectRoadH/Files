@@ -39,7 +39,7 @@
             '';
             postInstall = ''
               if [ -f "$out/bin/Files" ]; then mv "$out/bin/Files" "$out/bin/files"; fi
-              wrapProgram "$out/bin/files" --prefix PATH : "${pkgs.lib.makeBinPath (with pkgs; [ ffmpeg poppler-utils rclone _7zz cryptsetup ])}"
+              wrapProgram "$out/bin/files" --prefix PATH : "${pkgs.lib.makeBinPath (with pkgs; [ ffmpeg poppler-utils rclone _7zz ])}"
             '';
             meta = with pkgs.lib; {
               description = "Self-hosted Linux file manager";

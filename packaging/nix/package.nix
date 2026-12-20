@@ -10,7 +10,6 @@
   poppler-utils,
   rclone,
   _7zz,
-  cryptsetup,
 }:
 stdenv.mkDerivation {
   pname = "files";
@@ -44,7 +43,7 @@ stdenv.mkDerivation {
       --replace-fail '/usr/lib/files/files' "$out/lib/files/files"
 
     wrapProgram "$out/bin/files" \
-      --prefix PATH : "${lib.makeBinPath [ ffmpeg poppler-utils rclone _7zz cryptsetup ]}"
+      --prefix PATH : "${lib.makeBinPath [ ffmpeg poppler-utils rclone _7zz ]}"
     runHook postInstall
   '';
 

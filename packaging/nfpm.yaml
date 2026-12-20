@@ -18,7 +18,6 @@ recommends:
   - ffmpeg
   - poppler-utils
   - rclone
-  - cryptsetup
   - 7zip | p7zip-full
 
 contents:

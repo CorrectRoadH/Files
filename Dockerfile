@@ -20,7 +20,7 @@ RUN --mount=type=cache,id=files-gomod,target=/go/pkg/mod \
 
 FROM debian:trixie-slim AS runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg poppler-utils rclone 7zip cryptsetup-bin \
+    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg poppler-utils rclone 7zip \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 files \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin files \
