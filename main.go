@@ -67,6 +67,9 @@ func run() error {
 	if err = app.auth.Initialize(ctx, env("FILES_ADMIN"), env("FILES_PASSWORD")); err != nil {
 		return err
 	}
+	if err = app.auth.EnsureOIDCAdmin(ctx, env("FILES_ADMIN"), env("FILES_OIDC_ISSUER"), env("FILES_OIDC_ADMIN_SUBJECT")); err != nil {
+		return err
+	}
 	os.Unsetenv("FILES_PASSWORD")
 
 	host := env("FILES_HOST")

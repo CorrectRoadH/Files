@@ -6,8 +6,11 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"time"
+	"unicode"
 )
 
 func localOnly() bool {
@@ -82,5 +85,49 @@ func (s *Service) firstAdmin(ctx context.Context, user, password, token string) 
 			}
 		}
 		return audit(ctx, tx, user, "初始化管理员")
+	})
+}
+
+// EnsureOIDCAdmin declaratively binds an operator-configured OIDC (issuer, subject)
+// pair onto the bootstrap admin account when it has no existing OIDC binding.
+// It never creates accounts, never modifies non-admin users, and never overwrites
+// an existing different OIDC binding.
+func (s *Service) EnsureOIDCAdmin(ctx context.Context, user, issuer, subject string) error {
+	if !oidcEnabled() || user == "" || issuer == "" || subject == "" {
+		return nil
+	}
+	u, err := url.Parse(issuer)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return errors.New("FILES_OIDC_ISSUER must be an https URL")
+	}
+	if !validName(user) || len(subject) > 256 || strings.TrimSpace(subject) != subject || strings.IndexFunc(subject, unicode.IsControl) >= 0 {
+		return errors.New("invalid FILES_ADMIN or FILES_OIDC_ADMIN_SUBJECT")
+	}
+	return s.write(ctx, func(tx *sql.Tx) error {
+		users, err := accounts(ctx, tx)
+		if err != nil {
+			return err
+		}
+		var target *policy
+		for i := range users {
+			if users[i].Issuer == issuer && users[i].Subject == subject && users[i].User != user {
+				return errors.New("FILES_OIDC_ADMIN_SUBJECT is already bound to another account")
+			}
+			if users[i].User == user {
+				target = &users[i]
+			}
+		}
+		if target == nil || !target.Admin {
+			return nil
+		}
+		if target.Subject != "" {
+			return nil
+		}
+		target.Issuer = issuer
+		target.Subject = subject
+		if _, err := tx.ExecContext(ctx, "UPDATE files_identity SET policy=$1 WHERE username=$2", encode(*target), user); err != nil {
+			return err
+		}
+		return audit(ctx, tx, user, "引导绑定 OIDC")
 	})
 }

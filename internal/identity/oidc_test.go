@@ -102,3 +102,33 @@ func TestOIDC(t *testing.T) {
 		}
 	}
 }
+
+func TestEnsureOIDCAdmin(t *testing.T) {
+	f := setup(t)
+	const issuer = "https://auth.example.invalid/application/o/files/"
+	t.Setenv("FILES_OIDC_ISSUER", issuer)
+	t.Setenv("FILES_OIDC_CLIENT_ID", "files")
+
+	// Bind admin via bootstrap env helper.
+	if err := f.EnsureOIDCAdmin(t.Context(), "admin", issuer, "sub-ctrdh-123"); err != nil {
+		t.Fatalf("EnsureOIDCAdmin first bind: %v", err)
+	}
+	// Idempotent re-run with same subject succeeds.
+	if err := f.EnsureOIDCAdmin(t.Context(), "admin", issuer, "sub-ctrdh-123"); err != nil {
+		t.Fatalf("EnsureOIDCAdmin idempotent: %v", err)
+	}
+	// Attempting to bind a different subject must NOT overwrite existing binding.
+	if err := f.EnsureOIDCAdmin(t.Context(), "admin", issuer, "sub-other"); err != nil {
+		t.Fatalf("EnsureOIDCAdmin non-overwrite: %v", err)
+	}
+	admin := f.login("admin")
+	var listResp struct {
+		Users []policy `json:"users"`
+	}
+	if err := json.Unmarshal(f.post("admin/list", object{}, 200, admin).Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Users) != 1 || listResp.Users[0].Issuer != issuer || listResp.Users[0].Subject != "sub-ctrdh-123" {
+		t.Fatalf("unexpected bound admin policy: %+v", listResp.Users)
+	}
+}
