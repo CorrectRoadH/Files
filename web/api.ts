@@ -32,6 +32,7 @@ export type Slot =
 export type Action = {
   id: string;
   label: string;
+  submenu?: string[];
   slots: Slot[];
   kind: 'file' | 'directory' | 'any' | 'background';
   localities?: ('local' | 'remote' | 'virtual')[];

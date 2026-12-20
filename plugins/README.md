@@ -63,7 +63,7 @@ export function run(ctx: Files.Context): Files.Result {
 | `i18n` | 清单静态文案的多语言覆盖表（见第 4 节） | — |
 | `permissions` | 权限白名单：`files.metadata`、`files.read`、`store`、`collections`、`cache`、`secrets`、`events`、`vault`、`services`、`exec`、`network`、`storage.{smb,webdav,s3,vault}` | — |
 | `fields` / `labelKey` | 声明设置/连接表单字段（≤32 项）；`labelKey` 指定默认连接显示名字段 | 可选 `settings(ctx)` |
-| `actions` | 命令数组（`id`、`label`、`kind`、`slots`、`multiple`、`extensions`、`background`、`threshold`） | `run(ctx)`（可选 `matches(ctx)`、`background(ctx)`） |
+| `actions` | 命令数组（`id`、`label`、`submenu` 无限级子菜单路径、`kind`、`slots`、`localities`、`multiple`、`extensions`、`background`、`threshold`） | `run(ctx)`（可选 `matches(ctx)`、`background(ctx)`） |
 | `preview` | 接管预览的扩展名列表（如 `["cbz", "cbr", "cbt"]`） | `onOpen(ctx)`（可选 `match(ctx)`、`onBeforeClose(ctx)`、`onClose(ctx)`） |
 | `thumbnails` | 提供列表/网格封面缩略图的扩展名列表（如 `["psd", "psb", "ai", "indd"]`），返回 `data:image/(png\|jpeg\|webp);base64,...` 自动复用宿主缓存与 ETag | `onThumbnail(ctx)` |
 | `fileTypes` | 声明 ZimaOS 统一风格文件徽章图标（`extensions`、`label` ≤6 字符、`tone` 10 种内置色板） | — |

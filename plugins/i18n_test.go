@@ -101,3 +101,54 @@ func TestRequestLocalePrecedence(t *testing.T) {
 		t.Fatalf("expected Accept-Language fallback en-US, got %q", got)
 	}
 }
+
+func TestUnlimitedNestedSubmenusAndI18n(t *testing.T) {
+	deep := Package{
+		API:    1,
+		File:   "index.ts",
+		SHA256: Digest("export function run() {}"),
+		Manifest: sdk.Manifest{
+			ID:          "deep-menu",
+			Name:        "深度菜单测试",
+			Version:     "1.0.0",
+			Permissions: []string{},
+			Tags:        []string{"productivity"},
+			Actions: []sdk.Action{{
+				ID:      "act",
+				Label:   "叶子动作",
+				Submenu: []string{"一级", "二级", "三级", "四级", "五级"},
+				Kind:    "file",
+				Slots:   []string{"menu"},
+			}},
+			I18n: map[string]sdk.LocalePack{
+				"en": {
+					Actions:  map[string]string{"act": "Leaf Action"},
+					Submenus: map[string][]string{"act": {"L1", "L2", "L3", "L4", "L5"}},
+				},
+			},
+		},
+	}
+	if !deep.valid() {
+		t.Fatal("expected 5-level nested submenu package to pass validation without depth cap")
+	}
+	en := LocalizeManifest(deep.Manifest, "en")
+	if len(en.Actions[0].Submenu) != 5 || en.Actions[0].Submenu[4] != "L5" || en.Actions[0].Label != "Leaf Action" {
+		t.Fatalf("unexpected localized deep submenu: %+v", en.Actions[0])
+	}
+
+	// Reject mismatched i18n submenu depth or empty segment.
+	badLen := deep
+	badLen.I18n = map[string]sdk.LocalePack{
+		"en": {Submenus: map[string][]string{"act": {"L1", "L2"}}},
+	}
+	if badLen.valid() {
+		t.Fatal("expected mismatched submenu i18n depth to fail validation")
+	}
+	badEmpty := deep
+	badEmpty.Actions = []sdk.Action{{
+		ID: "act", Label: "x", Submenu: []string{"一级", "  "}, Kind: "file", Slots: []string{"menu"},
+	}}
+	if badEmpty.valid() {
+		t.Fatal("expected blank submenu segment to fail validation")
+	}
+}

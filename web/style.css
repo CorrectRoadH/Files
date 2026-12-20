@@ -823,6 +823,46 @@ fieldset {
 .context-menu button.subtle-danger svg {
   color: var(--danger);
 }
+.submenu-item {
+  position: relative;
+}
+.submenu-trigger {
+  justify-content: space-between;
+}
+.submenu-trigger .submenu-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+.submenu-trigger .submenu-chevron {
+  margin-left: auto;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  opacity: 0.72;
+  transition: transform 0.14s ease;
+}
+.submenu-trigger.open {
+  background: var(--panel-hover);
+}
+.context-submenu {
+  min-width: 176px;
+}
+.submenu-inline {
+  display: flex;
+  flex-direction: column;
+  margin-left: 14px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+@media (max-width: 720px) {
+  .submenu-trigger.open .submenu-chevron {
+    transform: rotate(90deg);
+  }
+}
 .context-menu button:focus:not(:focus-visible) {
   outline: 0;
 }

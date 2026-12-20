@@ -103,11 +103,18 @@ func (p Package) valid() bool {
 		return false
 	}
 	actions := map[string]bool{}
+	actionSubmenuLen := map[string]int{}
 	for _, a := range p.Actions {
 		if !idPattern.MatchString(a.ID) || actions[a.ID] || !validText(a.Label, 128) || len(a.Slots) == 0 || !allowedAll(a.Slots, Slots) || !allowedAll(a.Localities, []string{"local", "remote", "virtual"}) || !slices.Contains([]string{"file", "directory", "any", "background"}, a.Kind) || a.Threshold < 0 {
 			return false
 		}
+		for _, seg := range a.Submenu {
+			if !validText(seg, 64) {
+				return false
+			}
+		}
 		actions[a.ID] = true
+		actionSubmenuLen[a.ID] = len(a.Submenu)
 		for _, ext := range a.Extensions {
 			if !Segment(ext) {
 				return false
@@ -161,6 +168,16 @@ func (p Package) valid() bool {
 		for ak, al := range pack.Actions {
 			if !actions[ak] || (al != "" && !validText(al, 128)) {
 				return false
+			}
+		}
+		for ak, sub := range pack.Submenus {
+			if !actions[ak] || len(sub) != actionSubmenuLen[ak] {
+				return false
+			}
+			for _, seg := range sub {
+				if !validText(seg, 64) {
+					return false
+				}
 			}
 		}
 	}

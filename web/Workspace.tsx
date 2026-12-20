@@ -257,6 +257,7 @@ export default function Workspace(props: {
       void loadJobs();
     },
     notify,
+    (entry) => dialog('vault-mount', [entry]),
   );
 
   let saving = Promise.resolve();
@@ -1097,12 +1098,13 @@ export default function Workspace(props: {
     downloadMany,
     copyItems,
     star,
-    renderExtensions: (slot, items) => (
+    renderExtensions: (slot, items, nested) => (
       <ext.Actions
         slot={slot}
         items={items}
         directory={path()}
         location={currentLocation()}
+        nested={nested}
         done={() => setMenu()}
       />
     ),

@@ -303,7 +303,7 @@
       "id": "clipboard",
       "name": "复制名称与路径",
       "description": "将名称或逻辑路径复制到剪贴板，并支持搜索、管理和重用最近复制记录。",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "file": "apps/clipboard/1.1.0.ts",
       "sha256": "5da9656c65362fa362cfd500cdbe9f15af8923d6591c9d3aaa66e7e4ca7c850f",
       "permissions": [
@@ -313,6 +313,9 @@
         {
           "id": "name",
           "label": "复制名称",
+          "submenu": [
+            "剪贴板"
+          ],
           "kind": "any",
           "slots": [
             "menu",
@@ -328,6 +331,9 @@
         {
           "id": "path",
           "label": "复制路径",
+          "submenu": [
+            "剪贴板"
+          ],
           "kind": "any",
           "slots": [
             "menu",
@@ -343,6 +349,9 @@
         {
           "id": "folder",
           "label": "复制当前路径",
+          "submenu": [
+            "剪贴板"
+          ],
           "kind": "background",
           "slots": [
             "background",
@@ -358,6 +367,9 @@
         {
           "id": "history",
           "label": "剪贴板记录",
+          "submenu": [
+            "剪贴板"
+          ],
           "kind": "background",
           "slots": [
             "background",
@@ -378,6 +390,20 @@
             "path": "Copy Path",
             "folder": "Copy Folder Path",
             "history": "Clipboard History"
+          },
+          "submenus": {
+            "name": [
+              "Clipboard"
+            ],
+            "path": [
+              "Clipboard"
+            ],
+            "folder": [
+              "Clipboard"
+            ],
+            "history": [
+              "Clipboard"
+            ]
           }
         }
       }
@@ -618,7 +644,7 @@
       "id": "veracrypt",
       "name": "VeraCrypt 加密卷",
       "description": "创建、挂载并直接读写标准 VeraCrypt 加密卷（支持 .hc/.tc/.vc 及任意无后缀容器文件）。挂载后出现在左侧栏位置中，支持浏览、上传、编辑与一键锁定，无需 root 权限。",
-      "version": "2.1.0",
+      "version": "2.2.0",
       "file": "apps/veracrypt/2.1.0.ts",
       "sha256": "5efdc3a98edd57535f7c664c573de0559f0a916ae190191594f699118b45b45e",
       "permissions": [
@@ -655,8 +681,23 @@
       ],
       "actions": [
         {
+          "id": "mount",
+          "label": "挂载加密卷",
+          "submenu": [
+            "VeraCrypt 加密卷"
+          ],
+          "kind": "file",
+          "slots": [
+            "menu"
+          ],
+          "multiple": false
+        },
+        {
           "id": "inspect",
           "label": "查看卷信息",
+          "submenu": [
+            "VeraCrypt 加密卷"
+          ],
           "kind": "file",
           "slots": [
             "menu",
@@ -683,7 +724,16 @@
             }
           },
           "actions": {
+            "mount": "Mount Vault",
             "inspect": "Inspect Vault Header"
+          },
+          "submenus": {
+            "mount": [
+              "VeraCrypt Vault"
+            ],
+            "inspect": [
+              "VeraCrypt Vault"
+            ]
           }
         }
       }
@@ -813,7 +863,7 @@
       "id": "text-tools",
       "name": "文本分析与对比",
       "description": "统计字数/行数与阅读耗时；支持 JSON 校验美化、CSV/TSV 表格预览、Markdown 大纲与双文件逐行对比。",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "file": "apps/text-tools/1.1.0.ts",
       "sha256": "51eacbc8456acbdcb86a88a344775aea754aeb710c64717d3ab12d884000384d",
       "permissions": [
@@ -823,6 +873,9 @@
         {
           "id": "stats",
           "label": "字数与行数统计",
+          "submenu": [
+            "文本分析与对比"
+          ],
           "kind": "file",
           "slots": [
             "menu",
@@ -835,6 +888,9 @@
         {
           "id": "structure",
           "label": "结构化查看 (JSON/CSV/MD)",
+          "submenu": [
+            "文本分析与对比"
+          ],
           "kind": "file",
           "slots": [
             "menu",
@@ -853,6 +909,9 @@
         {
           "id": "diff",
           "label": "对比两个文本文件",
+          "submenu": [
+            "文本分析与对比"
+          ],
           "kind": "file",
           "slots": [
             "selection"
@@ -872,6 +931,17 @@
             "stats": "Text Stats",
             "structure": "Format / Outline",
             "diff": "Compare Two Files"
+          },
+          "submenus": {
+            "stats": [
+              "Text & Diff"
+            ],
+            "structure": [
+              "Text & Diff"
+            ],
+            "diff": [
+              "Text & Diff"
+            ]
           }
         }
       }
@@ -881,7 +951,7 @@
       "id": "file-notes",
       "name": "文件备注与标签",
       "description": "不改动原文件即可为任意文件或目录添加备注与 #标签，支持全局检索并在移动/删除时自动同步。",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "file": "apps/file-notes/1.1.0.ts",
       "sha256": "b64c395f2adda1393540f24f2469eba472238d3102b22547b3db29b8bed82dfb",
       "permissions": [
@@ -903,6 +973,9 @@
         {
           "id": "edit",
           "label": "编辑备注 / 标签",
+          "submenu": [
+            "文件备注"
+          ],
           "kind": "any",
           "slots": [
             "menu",
@@ -913,6 +986,9 @@
         {
           "id": "view",
           "label": "查看备注",
+          "submenu": [
+            "文件备注"
+          ],
           "kind": "any",
           "slots": [
             "menu",
@@ -953,6 +1029,14 @@
             "edit": "Edit Note",
             "view": "View Note",
             "filter": "Filter by Tag"
+          },
+          "submenus": {
+            "edit": [
+              "File Notes"
+            ],
+            "view": [
+              "File Notes"
+            ]
           }
         }
       }

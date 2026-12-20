@@ -19,6 +19,7 @@ type Field struct {
 type Action struct {
 	ID         string   `json:"id"`
 	Label      string   `json:"label"`
+	Submenu    []string `json:"submenu,omitempty"`
 	Slots      []string `json:"slots"`
 	Kind       string   `json:"kind"`
 	Localities []string `json:"localities,omitempty"`
@@ -37,6 +38,7 @@ type LocalePack struct {
 	Page        string                 `json:"page,omitempty"`
 	Fields      map[string]FieldLocale `json:"fields,omitempty"`
 	Actions     map[string]string      `json:"actions,omitempty"`
+	Submenus    map[string][]string    `json:"submenus,omitempty"`
 }
 type FileTypeBadge struct {
 	Extensions []string `json:"extensions"`

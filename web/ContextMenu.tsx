@@ -1,4 +1,4 @@
-import { For, onMount, Show, type JSX } from 'solid-js';
+import { onMount, Show, type JSX } from 'solid-js';
 import {
   Archive,
   ArrowDownToLine,
@@ -23,6 +23,7 @@ import {
 } from 'lucide-solid';
 import type { App, Entry, Right } from './api';
 import { isText } from './documents/Editor';
+import { SubmenuBranch, type MenuTreeNode } from './Submenu';
 
 export type MenuState = { items: Entry[]; x: number; y: number };
 
@@ -69,6 +70,7 @@ export type MenuContext = {
   renderExtensions: (
     slot: 'background' | 'menu' | 'selection' | ('selection' | 'toolbar')[],
     items: Entry[],
+    nested?: boolean,
   ) => JSX.Element;
 };
 
@@ -146,7 +148,7 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
               <Info />
               当前位置详情
             </button>
-            {props.ctx.renderExtensions('background', [])}
+            {props.ctx.renderExtensions('background', [], !props.compact)}
           </>
         }
       >
@@ -155,21 +157,38 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             <Folder />
             打开
           </button>
-          <Show when={previewers().length > 1}>
-            <For each={previewers()}>
-              {(app) => (
-                <button onClick={() => props.ctx.openWithPlugin?.(app, one())}>
-                  <Plug />
-                  用 {app.name} 打开
-                </button>
-              )}
-            </For>
-          </Show>
-          <Show when={previewers().length >= 1 && props.ctx.openEntryDefault}>
-            <button onClick={() => props.ctx.openEntryDefault?.(one())}>
-              <ExternalLink />
-              用系统默认打开
-            </button>
+          <Show when={previewers().length >= 1}>
+            <SubmenuBranch
+              depth={0}
+              node={{
+                kind: 'submenu',
+                key: 'open-with',
+                label: '打开方式',
+                icon: <ExternalLink />,
+                children: [
+                  ...previewers().map(
+                    (app): MenuTreeNode => ({
+                      kind: 'item',
+                      key: 'open-with:' + app.id,
+                      label: app.name,
+                      icon: <Plug />,
+                      onClick: () => props.ctx.openWithPlugin?.(app, one()),
+                    }),
+                  ),
+                  ...(props.ctx.openEntryDefault
+                    ? [
+                        {
+                          kind: 'item' as const,
+                          key: 'open-with:default',
+                          label: '系统默认',
+                          icon: <ExternalLink />,
+                          onClick: () => props.ctx.openEntryDefault?.(one()),
+                        },
+                      ]
+                    : []),
+                ],
+              }}
+            />
           </Show>
         </Show>
         <Show when={downloadOK() && (!zipped() || !props.ctx.restricted())}>
@@ -275,24 +294,11 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             </button>
           </Show>
         </Show>
-        <Show
-          when={
-            props.ctx.local() &&
-            !many() &&
-            !one().directory &&
-            (/\.(hc|tc|vc)$/i.test(one().name) || one().size >= 256 * 1024) &&
-            props.ctx.vaultEnabled?.()
-          }
-        >
-          <button onClick={() => props.ctx.openDialog('vault-mount', props.items)}>
-            <Shield />
-            挂载加密卷
-          </button>
-        </Show>
         <Show when={!props.ctx.local() || downloadOK()}>
           {props.ctx.renderExtensions(
             props.compact ? ['selection', 'toolbar'] : many() ? 'selection' : 'menu',
             props.items,
+            !props.compact,
           )}
         </Show>
         <Show when={!!props.ctx.writableRemote?.()}>

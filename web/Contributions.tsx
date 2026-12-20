@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
-import { ArrowLeft, Clipboard, File, Folder, Plug, RefreshCw, X } from 'lucide-solid';
+import { ArrowLeft, Clipboard, File, Folder, Plug, RefreshCw, Shield, X } from 'lucide-solid';
 import {
   json,
   message,
@@ -13,6 +13,7 @@ import {
 } from './api';
 import { CopyButton, Modal } from './ui';
 import PluginUI from './PluginUI';
+import { buildMenuTree, RecursiveMenuItems } from './Submenu';
 
 export type ActionLocation = {
   provider: string;
@@ -229,6 +230,7 @@ export function contributions(
   session: () => Session,
   onJob: (id: string) => void,
   notify: (s: string) => void,
+  onMountVault?: (entry: Entry) => void,
 ) {
   const [active, setActive] = createSignal<Active>();
   const [pending, setPending] = createSignal(false);
@@ -381,6 +383,20 @@ export function contributions(
   function openWith(app: App, entry: Entry, directory: string[], location?: ActionLocation) {
     return present({ app, items: [entry], directory, location }, true);
   }
+  function triggerAction(target: Target, done?: () => void) {
+    done?.();
+    if (
+      onMountVault &&
+      target.app.provider &&
+      target.app.permissions.includes('storage.vault') &&
+      target.action?.id === 'mount' &&
+      target.items[0]
+    ) {
+      onMountVault(target.items[0]);
+      return;
+    }
+    void present(target);
+  }
   function Command(props: { target: Target; done?: () => void }) {
     const [visible, setVisible] = createSignal(props.target.app.probe === false);
     createEffect(() => {
@@ -405,17 +421,58 @@ export function contributions(
         <button
           class="contribution"
           title={props.target.app.name}
-          onClick={() => {
-            const target = props.target;
-            props.done?.();
-            void present(target);
-          }}
+          onClick={() => triggerAction(props.target, props.done)}
         >
-          <Plug />
+          {props.target.app.permissions.includes('storage.vault') ? <Shield /> : <Plug />}
           <span>{props.target.action!.label}</span>
         </button>
       </Show>
     );
+  }
+  function NestedActions(props: { targets: Target[]; done?: () => void }) {
+    const [vis, setVis] = createSignal<Record<string, boolean>>({});
+    createEffect(() => {
+      const list = props.targets;
+      const initial: Record<string, boolean> = {};
+      const toProbe: { key: string; target: Target }[] = [];
+      for (const t of list) {
+        const key = t.app.id + ':' + t.action!.id;
+        if (t.app.probe === false) {
+          initial[key] = true;
+        } else {
+          toProbe.push({ key, target: t });
+        }
+      }
+      setVis(initial);
+      if (!toProbe.length) return;
+      const ctrl = new AbortController();
+      for (const { key, target } of toProbe) {
+        void probe({ ...target, hook: 'matches' }, ctrl.signal)
+          .then((r) => {
+            if (!ctrl.signal.aborted && r.result.matched) {
+              setVis((prev) => ({ ...prev, [key]: true }));
+            }
+          })
+          .catch(() => {});
+      }
+      onCleanup(() => ctrl.abort());
+    });
+    const tree = createMemo(() => {
+      const map = vis();
+      return buildMenuTree(
+        props.targets
+          .filter((t) => map[t.app.id + ':' + t.action!.id])
+          .map((t) => ({
+            key: t.app.id + ':' + t.action!.id,
+            label: t.action!.label,
+            title: t.app.name,
+            submenu: t.action!.submenu,
+            icon: t.app.permissions.includes('storage.vault') ? <Shield /> : <Plug />,
+            onClick: () => triggerAction(t, props.done),
+          })),
+      );
+    });
+    return <RecursiveMenuItems nodes={tree()} />;
   }
   function Actions(props: {
     slot: Slot | Slot[];
@@ -423,6 +480,7 @@ export function contributions(
     directory: string[];
     location?: ActionLocation;
     plugin?: string;
+    nested?: boolean;
     done?: () => void;
   }) {
     const locality = () => props.location?.locality || 'local';
@@ -446,7 +504,14 @@ export function contributions(
             })),
         ),
     );
-    return <For each={targets()}>{(t) => <Command target={t} done={props.done} />}</For>;
+    return (
+      <Show
+        when={props.nested}
+        fallback={<For each={targets()}>{(t) => <Command target={t} done={props.done} />}</For>}
+      >
+        <NestedActions targets={targets()} done={props.done} />
+      </Show>
+    );
   }
   function Page(props: { app: App }) {
     const [data, setData] = createSignal<PluginResult>();

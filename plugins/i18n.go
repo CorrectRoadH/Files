@@ -146,11 +146,14 @@ func LocalizeManifest(m sdk.Manifest, locale string) sdk.Manifest {
 		}
 		out.Fields = fields
 	}
-	if len(pack.Actions) > 0 && len(m.Actions) > 0 {
+	if (len(pack.Actions) > 0 || len(pack.Submenus) > 0) && len(m.Actions) > 0 {
 		actions := slices.Clone(m.Actions)
 		for i := range actions {
 			if label, ok := pack.Actions[actions[i].ID]; ok && label != "" {
 				actions[i].Label = label
+			}
+			if sub, ok := pack.Submenus[actions[i].ID]; ok && len(sub) == len(actions[i].Submenu) {
+				actions[i].Submenu = slices.Clone(sub)
 			}
 		}
 		out.Actions = actions

@@ -65,6 +65,7 @@ declare namespace Files {
     page?: string;
     fields?: Record<string, FieldLocale>;
     actions?: Record<string, string>;
+    submenus?: Record<string, string[]>;
   };
   type Choice = { label: string; value: string };
   type ManifestField = {
