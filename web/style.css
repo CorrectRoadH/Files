@@ -223,6 +223,7 @@ button:enabled:hover {
   color: var(--text-strong);
 }
 button.primary,
+button.update,
 button.secondary,
 button.danger {
   justify-content: center;
@@ -242,6 +243,26 @@ button.primary:enabled:hover {
   background: var(--blue-hover);
   border-color: var(--blue-hover);
   color: #ffffff;
+}
+button.update {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+  border: 1px solid rgba(52, 211, 153, 0.36);
+}
+button.update:enabled:hover {
+  background: rgba(16, 185, 129, 0.26);
+  border-color: rgba(52, 211, 153, 0.56);
+  color: #6ee7b7;
+}
+:root[data-theme='light'] button.update {
+  background: rgba(5, 150, 105, 0.12);
+  color: #047857;
+  border-color: rgba(5, 150, 105, 0.32);
+}
+:root[data-theme='light'] button.update:enabled:hover {
+  background: rgba(5, 150, 105, 0.2);
+  border-color: rgba(5, 150, 105, 0.5);
+  color: #065f46;
 }
 button.secondary {
   background: var(--surface-elevated);

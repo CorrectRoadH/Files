@@ -116,7 +116,7 @@ func (d Data) Resolve(ctx context.Context, p sdk.Manifest, in Input, connect boo
 		if in.Profile == nil {
 			in.Profile = stored.Profile
 		}
-		if (connect || in.Remember) && stored.SavedSecret && maps.Equal(stored.Profile, in.Profile) && len(in.Secrets) == 0 {
+		if stored.SavedSecret && maps.Equal(stored.Profile, in.Profile) && len(in.Secrets) == 0 {
 			data, e := d.read(ctx, d.db, "credentials", in.ID)
 			if e != nil || json.Unmarshal(data, &in.Secrets) != nil {
 				return in, ErrSecret
@@ -124,7 +124,7 @@ func (d Data) Resolve(ctx context.Context, p sdk.Manifest, in Input, connect boo
 		}
 	}
 	var e error
-	in.Profile, e = cleanProfile(p, in.Profile, in.Secrets, connect || in.Remember)
+	in.Profile, e = cleanProfile(p, in.Profile, in.Secrets, connect || CanRemember())
 	return in, e
 }
 
@@ -145,7 +145,7 @@ func (d Data) Save(ctx context.Context, p sdk.Manifest, in Input) (Location, err
 	if !validText(label, 128) || !Segment(in.ID) {
 		return Location{}, ErrInvalid
 	}
-	loc := Location{ID: in.ID, Label: label, Profile: in.Profile, SavedSecret: in.Remember && len(in.Secrets) > 0}
+	loc := Location{ID: in.ID, Label: label, Profile: in.Profile, SavedSecret: CanRemember() && len(in.Secrets) > 0}
 	raw, _ := json.Marshal(loc)
 	var secret json.RawMessage
 	if loc.SavedSecret {

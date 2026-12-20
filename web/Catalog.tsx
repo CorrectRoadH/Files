@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import {
+  ArrowUpCircle,
   Check,
   CircleAlert,
   Download,
@@ -33,6 +34,7 @@ const grants: Record<string, string> = {
   secrets: '使用独立加密存储',
   cache: '临时缓存数据',
   vault: '验证卷并读取卷信息',
+  'storage.vault': '创建与挂载加密卷',
   services: '将所选项目交给管理员授权的本机服务',
   exec: '执行本机命令（PATH 中的 CLI 工具）',
   network: '访问外部 HTTPS 网络接口',
@@ -90,6 +92,8 @@ export default function Catalog(props: {
       .toLowerCase()
       .includes(filter().trim().toLowerCase());
   const installed = (id: string) => apps().find((a) => a.id === id);
+  const isConfigurable = (id: string) =>
+    !!props.session.providers.find((p) => p.id === id)?.configurable;
   const available = (a: App) => all().find((p) => p.id === a.id && p.source === a.source);
   const updates = () => apps().filter((a) => available(a)?.update).length;
   function close() {
@@ -200,7 +204,11 @@ export default function Catalog(props: {
       一次性访问令牌（私有仓库可填）
       <input
         type="password"
+        name="cfg_repo_token"
         autocomplete="off"
+        data-1p-ignore="true"
+        data-lpignore="true"
+        data-bwignore="true"
         value={token()}
         onInput={(e) => setToken(e.currentTarget.value)}
       />
@@ -266,6 +274,10 @@ export default function Catalog(props: {
               type="search"
               aria-label="搜索插件"
               placeholder="搜索插件"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
               value={filter()}
               onInput={(e) => setFilter(e.currentTarget.value)}
             />
@@ -298,23 +310,27 @@ export default function Catalog(props: {
                   <p>{p.description}</p>
                   <div class="card-actions">
                     <small>
-                      {p.provider
-                        ? '远程存储'
-                        : p.preview?.length
-                          ? '预览'
-                          : p.page
-                            ? '页面'
-                            : '文件工具'}
+                      {p.id === 'veracrypt'
+                        ? '文件加密'
+                        : p.provider
+                          ? '远程存储'
+                          : p.preview?.length
+                            ? '预览'
+                            : p.page
+                              ? '页面'
+                              : '文件工具'}
                     </small>
                     <Show
                       when={own()?.source === p.source && !p.update && !own()?.damaged}
                       fallback={
                         <button
-                          class="primary"
+                          class={p.update || own()?.damaged ? 'update' : 'primary'}
                           disabled={busy() || p.conflict || (!!own() && own()?.source !== p.source)}
                           onClick={() => confirmItem(p)}
                         >
-                          <Download />
+                          <Show when={p.update || own()?.damaged} fallback={<Download />}>
+                            <ArrowUpCircle />
+                          </Show>
                           {p.conflict && !own()
                             ? '需先清除原来源数据'
                             : own()?.source !== p.source && own()
@@ -327,15 +343,25 @@ export default function Catalog(props: {
                         </button>
                       }
                     >
-                      <button
-                        class="secondary"
-                        onClick={() => (own()?.enabled ? props.configure(p.id) : setTab('已安装'))}
+                      <Show
+                        when={own()?.enabled && isConfigurable(p.id)}
+                        fallback={
+                          <button
+                            class="secondary"
+                            onClick={() => setTab('已安装')}
+                          >
+                            <Show when={own()?.enabled} fallback="已停用">
+                              <Check />
+                              已安装
+                            </Show>
+                          </button>
+                        }
                       >
-                        <Show when={own()?.enabled} fallback="已停用">
+                        <button class="secondary" onClick={() => props.configure(p.id)}>
                           <Settings2 />
                           设置
-                        </Show>
-                      </button>
+                        </button>
+                      </Show>
                     </Show>
                   </div>
                 </article>
@@ -376,12 +402,13 @@ export default function Catalog(props: {
                 <div class="actions">
                   <Show when={available(a)?.update && available(a)}>
                     {(p) => (
-                      <button disabled={busy()} class="primary" onClick={() => confirmItem(p())}>
+                      <button disabled={busy()} class="update" onClick={() => confirmItem(p())}>
+                        <ArrowUpCircle />
                         {a.damaged ? '修复' : '更新至 ' + p().version}
                       </button>
                     )}
                   </Show>
-                  <Show when={a.enabled}>
+                  <Show when={a.enabled && isConfigurable(a.id)}>
                     <button onClick={() => props.configure(a.id)}>
                       <Settings2 />
                       设置

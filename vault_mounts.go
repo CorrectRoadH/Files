@@ -303,7 +303,7 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 			Label:    volLabel,
 			Profile:  plugins.Profile{"path": relPath},
 			Secrets:  plugins.Profile{"password": password},
-			Remember: plugins.CanRemember() && in.Remember,
+			Remember: plugins.CanRemember(),
 		}
 		loc, err := data.Save(ctx, p, saveIn)
 		if err != nil {

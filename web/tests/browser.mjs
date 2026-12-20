@@ -238,10 +238,10 @@ test(
       share: 'Books',
       user: 'test',
     })) {
-      await page.locator('[name=' + key + ']').fill(value);
+      await page.locator('[data-field=' + key + ']').fill(value);
     }
     // Editing non-password fields must keep the typed password intact.
-    assert.equal(await page.locator('[name=password]').inputValue(), password);
+    assert.equal(await page.locator('[data-field=password]').inputValue(), password);
     await page.setViewportSize({ width: 1366, height: 470 });
     await page.locator('.side-scroll').evaluate((nav) => (nav.scrollTop = nav.scrollHeight));
     await click('连接并浏览');

@@ -310,6 +310,7 @@ export default function PluginSettings(props: {
               <label>
                 显示名称
                 <input
+                  name="cfg_display_label"
                   value={label()}
                   maxlength="128"
                   placeholder="可选，显示在左侧栏"
@@ -330,7 +331,8 @@ export default function PluginSettings(props: {
                         fallback={
                           <input
                             type={f.type}
-                            name={f.key}
+                            name={'cfg_' + f.key}
+                            data-field={f.key}
                             required={f.required && !(f.type === 'password' && reusable())}
                             value={
                               f.type === 'password'

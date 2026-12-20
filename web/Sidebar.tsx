@@ -129,13 +129,13 @@ export default function Sidebar(props: {
               <For
                 each={provider.locations}
                 fallback={
-                  <button onClick={() => props.onConfigure(provider.id)}>
-                    <Show when={provider.id === 'veracrypt'} fallback={<Cloud />}>
-                      <Shield />
-                    </Show>
-                    <span>{provider.label}</span>
-                    <Plus />
-                  </button>
+                  <Show when={provider.id !== 'veracrypt'}>
+                    <button onClick={() => props.onConfigure(provider.id)}>
+                      <Cloud />
+                      <span>{provider.label}</span>
+                      <Plus />
+                    </button>
+                  </Show>
                 }
               >
                 {(location) => (

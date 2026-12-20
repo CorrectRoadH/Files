@@ -20,6 +20,7 @@ import {
   Puzzle,
   Settings2,
   Shield,
+  Trash2,
   Upload,
   X,
 } from 'lucide-solid';
@@ -82,7 +83,14 @@ type Dialog =
   | 'vault-create'
   | 'vault-delete'
   | 'vault-editor';
-type Focus = { kind: Dialog; items: Entry[]; uploads?: UploadFile[]; destination?: string[] };
+type Focus = {
+  kind: Dialog;
+  items: Entry[];
+  uploads?: UploadFile[];
+  destination?: string[];
+  vaultLocation?: Connection;
+  initialError?: string;
+};
 type Clipboard = { directory: string[]; items: Entry[]; move: boolean };
 type Preview = { text?: string; url?: string };
 
@@ -175,7 +183,6 @@ export default function Workspace(props: {
   let pending: AbortController | undefined;
   const life = new AbortController();
   let noticeTimer: number | undefined;
-  let idleTimer: number | undefined;
   let jobTimer: number | undefined;
   let anchor = '';
   let dragging: Clipboard | undefined;
@@ -291,7 +298,6 @@ export default function Workspace(props: {
   function clearView() {
     if (main) main.scrollTop = 0;
     cancel();
-    clearTimeout(idleTimer);
     ext.clear();
     closeDialog(true);
     clear();
@@ -323,30 +329,28 @@ export default function Workspace(props: {
   function configure(id: string, connection = '') {
     navigate('settings', id, connection);
   }
-  function idle() {
-    clearTimeout(idleTimer);
-    if (remote() && Object.keys(remote()!.secrets).length) {
-      idleTimer = window.setTimeout(() => {
-        const r = remote();
-        if (r) {
-          configure(r.provider.id, r.location.id);
-          notify('连接闲置超过 5 分钟，临时密码已清除');
-        }
-      }, 300000);
-    }
-  }
   function connected(next: Remote, rows: Entry[]) {
     clearView();
     setRemote(next);
     setPlugin(next.provider.id);
     setView('remote');
     setEntries(rows);
-    history.replaceState(null, '', '#/settings/' + encodeURIComponent(next.provider.id));
-    idle();
+    if (next.provider.configurable) {
+      history.replaceState(null, '', '#/settings/' + encodeURIComponent(next.provider.id));
+    }
+  }
+  function promptVaultMount(loc: Connection, err?: unknown) {
+    setMenu();
+    setFocus({
+      kind: 'vault-mount',
+      items: [],
+      vaultLocation: loc,
+      initialError: err ? message(err) : undefined,
+    });
   }
   async function connect(provider: Provider, loc: Connection) {
-    if (!loc.savedSecret && !loc.mounted) {
-      configure(provider.id, loc.id);
+    if (provider.id === 'veracrypt' && !loc.mounted && !loc.savedSecret) {
+      promptVaultMount(loc);
       return;
     }
     clearView();
@@ -355,7 +359,9 @@ export default function Workspace(props: {
     setView('remote');
     setPath([]);
     setEntries([]);
-    history.replaceState(null, '', '#/settings/' + encodeURIComponent(provider.id));
+    if (provider.configurable) {
+      history.replaceState(null, '', '#/settings/' + encodeURIComponent(provider.id));
+    }
     await run(async (signal) => {
       try {
         const rows = await json<Entry[]>(
@@ -371,8 +377,13 @@ export default function Workspace(props: {
         }
       } catch (e) {
         if (!signal.aborted) {
-          configure(provider.id, loc.id);
-          alert(e);
+          if (provider.id === 'veracrypt') {
+            selectLocal([]);
+            promptVaultMount(loc, e);
+          } else {
+            configure(provider.id, loc.id);
+            alert(e);
+          }
         }
       }
     });
@@ -389,6 +400,21 @@ export default function Workspace(props: {
       props.update(nextSession);
       selectLocal([]);
       notify('加密卷已锁定并卸载');
+    });
+  }
+  async function forgetVault(provider: Provider, loc: Connection) {
+    await run(async (signal) => {
+      await json(
+        'providers/veracrypt/forget',
+        { id: loc.id, revision: provider.revision },
+        signal,
+      );
+      const nextSession = await json<Session>('session', {}, signal);
+      if (signal.aborted) return;
+      props.update(nextSession);
+      closeDialog(true);
+      selectLocal([]);
+      notify('已锁定并从侧栏移除（原 .hc 文件未删除）');
     });
   }
   function remoteBody(next: string[], entry?: Entry) {
@@ -580,7 +606,8 @@ export default function Workspace(props: {
       if ((await ext.open(entry, path(), signal)) || signal.aborted) return;
       history.replaceState(null, '', url);
       const name = entry.name;
-      if (supportsMedia(name)) dialog('media', [entry]);
+      if (/\.hc$/i.test(name) && vaultProvider()) dialog('vault-mount', [entry]);
+      else if (supportsMedia(name)) dialog('media', [entry]);
       else if (/\.(zip|tar|tar\.gz|tgz|7z|rar)$/i.test(name)) dialog('archive', [entry]);
       else if (isText(name) && entry.size <= 4 * 1024 * 1024) dialog('editor', [entry]);
       else dialog('info', [entry]);
@@ -714,7 +741,6 @@ export default function Workspace(props: {
   }
 
   function shortcut(e: KeyboardEvent) {
-    idle();
     const key = e.key.toLowerCase();
     const hot = e.ctrlKey || e.metaKey;
     if (e.key === 'Escape') {
@@ -819,7 +845,6 @@ export default function Workspace(props: {
     const target = e.target as Element;
     if (!target.closest('.context-menu')) setMenu();
     if (!target.closest('.create-menu')) setAdd(false);
-    idle();
   }
 
   async function checkSession() {
@@ -918,7 +943,6 @@ export default function Workspace(props: {
     cancel();
     clearInterval(interval);
     clearTimeout(noticeTimer);
-    clearTimeout(idleTimer);
     clearTimeout(jobTimer);
     window.removeEventListener('keydown', shortcut);
     window.removeEventListener('pagehide', hide);
@@ -1132,11 +1156,12 @@ export default function Workspace(props: {
         return (() => {
           const [pw, setPw] = createSignal('');
           const [submitting, setSubmitting] = createSignal(false);
-          const target = openPath();
-          const relPath = target.join('/');
+          const existing = () => current()?.vaultLocation;
+          const relPath = () => existing()?.profile?.path || openPath().join('/');
+          const titleLabel = () => existing()?.label || entry()?.name || '加密卷';
           const vc = vaultProvider();
           return (
-            <Modal title={'挂载加密卷 · ' + (entry()?.name || '')} onClose={() => closeDialog()}>
+            <Modal title={'挂载加密卷 · ' + titleLabel()} onClose={() => closeDialog()}>
               <form
                 class="stack"
                 autocomplete="off"
@@ -1149,11 +1174,13 @@ export default function Workspace(props: {
                   setSubmitting(true);
                   setProblem('');
                   try {
+                    const loc = existing();
                     const res = await json<{ location: Connection; entries: Entry[] }>(
                       'providers/veracrypt/connect',
                       {
-                        label: (entry()?.name || '加密卷').replace(/\.hc$/i, ''),
-                        profile: { path: relPath },
+                        id: loc?.id,
+                        label: loc?.label || (entry()?.name || '加密卷').replace(/\.hc$/i, ''),
+                        profile: { path: relPath() },
                         revision: vc.revision,
                         secrets: { password: pw() },
                         remember: props.session.canRemember,
@@ -1179,11 +1206,12 @@ export default function Workspace(props: {
                   }
                 }}
               >
-                <p>路径：/{relPath}</p>
+                <p>路径：/{relPath()}</p>
                 <label>
                   卷密码
                   <input
                     type="password"
+                    name="vc_pass"
                     required
                     autofocus
                     autocomplete="off"
@@ -1195,10 +1223,21 @@ export default function Workspace(props: {
                     onInput={(e) => setPw(e.currentTarget.value)}
                   />
                 </label>
-                <Show when={problem()}>
-                  <p role="alert">{problem()}</p>
+                <Show when={problem() || current()?.initialError}>
+                  <p role="alert">{problem() || current()?.initialError}</p>
                 </Show>
                 <div class="actions">
+                  <Show when={existing() && vc}>
+                    <button
+                      type="button"
+                      class="subtle-danger"
+                      disabled={submitting()}
+                      onClick={() => void forgetVault(vc!, existing()!)}
+                    >
+                      <Trash2 />
+                      从侧栏移除
+                    </button>
+                  </Show>
                   <button type="button" onClick={() => closeDialog()}>
                     取消
                   </button>
@@ -1278,6 +1317,7 @@ export default function Workspace(props: {
                 <label>
                   文件名
                   <input
+                    name="vc_file"
                     required
                     autocomplete="off"
                     data-1p-ignore="true"
@@ -1300,6 +1340,7 @@ export default function Workspace(props: {
                 <label>
                   左侧栏显示名称（可选）
                   <input
+                    name="vc_label"
                     autocomplete="off"
                     data-1p-ignore="true"
                     data-lpignore="true"
@@ -1313,6 +1354,7 @@ export default function Workspace(props: {
                   卷密码
                   <input
                     type="password"
+                    name="vc_pass"
                     required
                     autocomplete="off"
                     data-1p-ignore="true"
@@ -1326,6 +1368,7 @@ export default function Workspace(props: {
                   确认密码
                   <input
                     type="password"
+                    name="vc_pass_confirm"
                     required
                     autocomplete="off"
                     data-1p-ignore="true"
@@ -1336,8 +1379,8 @@ export default function Workspace(props: {
                   />
                 </label>
                 <small>标准 AES-256-XTS + PBKDF2-SHA512，兼容桌面版 VeraCrypt。</small>
-                <Show when={problem()}>
-                  <p role="alert">{problem()}</p>
+                <Show when={problem() || current()?.initialError}>
+                  <p role="alert">{problem() || current()?.initialError}</p>
                 </Show>
                 <div class="actions">
                   <button type="button" onClick={() => closeDialog()}>
@@ -1450,8 +1493,8 @@ export default function Workspace(props: {
                     }}
                   />
                 </Show>
-                <Show when={problem()}>
-                  <p role="alert">{problem()}</p>
+                <Show when={problem() || current()?.initialError}>
+                  <p role="alert">{problem() || current()?.initialError}</p>
                 </Show>
                 <div class="actions">
                   <button type="button" onClick={() => closeDialog()}>
@@ -1747,14 +1790,24 @@ export default function Workspace(props: {
                             <Lock />
                             锁定并卸载
                           </button>
+                          <button
+                            class="subtle-danger"
+                            title="锁定并从侧栏移除（不删除原 .hc 文件）"
+                            onClick={() => void forgetVault(r().provider, r().location)}
+                          >
+                            <Trash2 />
+                            移除
+                          </button>
                         </Show>
-                        <button
-                          class="secondary"
-                          onClick={() => configure(r().provider.id, r().location.id)}
-                        >
-                          <Settings2 />
-                          设置
-                        </button>
+                        <Show when={r().provider.configurable}>
+                          <button
+                            class="secondary"
+                            onClick={() => configure(r().provider.id, r().location.id)}
+                          >
+                            <Settings2 />
+                            设置
+                          </button>
+                        </Show>
                       </>
                     )}
                   </Show>
