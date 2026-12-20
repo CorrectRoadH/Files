@@ -17,6 +17,7 @@ import {
   ArrowUpFromLine,
   Check,
   ChevronsUpDown,
+  CircleAlert,
   CircleCheck,
   ClipboardPaste,
   Cloud,
@@ -166,9 +167,11 @@ export default function Workspace(props: {
       ? (activeApp()?.name || '插件') + ' 设置'
       : view() === 'page'
         ? activeApp()?.page
-        : view() === 'remote'
-          ? rootLabel()
-          : translated[view()];
+        : files() && path().length
+          ? path().at(-1)
+          : view() === 'remote'
+            ? rootLabel()
+            : translated[view()];
   const isFavorite = (dir: string[]) => prefs().favorites.some((f) => same(f, dir));
   const writable = () => local() && props.session.rights.includes('write');
   const removable = () =>
@@ -1483,6 +1486,7 @@ export default function Workspace(props: {
         </header>
         <Show when={error()}>
           <div class="error-line">
+            <CircleAlert />
             <p role="alert">{error()}</p>
             <button aria-label="关闭提示" onClick={() => setError('')}>
               <X />

@@ -59,6 +59,12 @@ func (l Local) entries(ctx context.Context, path []string, copying bool) ([]plug
 		}
 		info, err := dir.Lstat(item.Name())
 		if err == nil && plugins.Segment(item.Name()) && (info.IsDir() || info.Mode().IsRegular()) {
+			if info.Mode().Perm() == 0 {
+				if copying {
+					return nil, errIncompleteCopy
+				}
+				continue
+			}
 			entries = append(entries, fileInfo(info))
 		} else if copying {
 			return nil, errIncompleteCopy

@@ -29,7 +29,41 @@ import {
 import { json, mediaURL, size, type Entry } from './api';
 import type { Preferences } from './Panels';
 
-export function EntryIcon(props: { entry: Entry; path: string[]; thumbnails: boolean }) {
+function FolderGlyph(props: { large?: boolean }) {
+  return (
+    <svg
+      class="folder-glyph"
+      viewBox="0 0 40 34"
+      fill="none"
+      aria-hidden="true"
+      width={props.large ? 54 : 26}
+      height={props.large ? 46 : 22}
+    >
+      <path
+        d="M3 7.5A4.5 4.5 0 0 1 7.5 3h7.36a3.5 3.5 0 0 1 2.58 1.13l1.72 1.87H32.5A4.5 4.5 0 0 1 37 10.5v16A4.5 4.5 0 0 1 32.5 31h-25A4.5 4.5 0 0 1 3 26.5v-19Z"
+        fill="currentColor"
+        fill-opacity="0.34"
+      />
+      <path
+        d="M3 12.2A3.2 3.2 0 0 1 6.2 9h27.6a3.2 3.2 0 0 1 3.2 3.2v14.3a4.5 4.5 0 0 1-4.5 4.5h-25A4.5 4.5 0 0 1 3 26.5V12.2Z"
+        fill="currentColor"
+        fill-opacity="0.72"
+      />
+      <path
+        d="M6.2 9.5h27.6c1.49 0 2.7 1.21 2.7 2.7v.5H3.5v-.5c0-1.49 1.21-2.7 2.7-2.7Z"
+        fill="#ffffff"
+        fill-opacity="0.22"
+      />
+    </svg>
+  );
+}
+
+export function EntryIcon(props: {
+  entry: Entry;
+  path: string[];
+  thumbnails: boolean;
+  large?: boolean;
+}) {
   const [failed, setFailed] = createSignal(false);
   const name = props.entry.name;
   const icon = props.entry.directory
@@ -60,9 +94,13 @@ export function EntryIcon(props: { entry: Entry; path: string[]; thumbnails: boo
         violet: icon === Film || icon === Music,
         code: icon === FileCode2,
         zipped: icon === FileArchive,
+        plain: icon === File,
       }}
     >
-      <Show when={props.thumbnails && cover() && !failed()} fallback={<Icon />}>
+      <Show
+        when={props.thumbnails && cover() && !failed()}
+        fallback={icon === Folder ? <FolderGlyph large={props.large} /> : <Icon />}
+      >
         <img
           loading="lazy"
           alt=""
@@ -149,7 +187,11 @@ export function Browser(props: {
   }
   function Sort(props2: { label: string; type: Preferences['sort'] }) {
     return (
-      <button class="sort" onClick={() => sort(props2.type)}>
+      <button
+        class="sort"
+        classList={{ active: props.prefs.sort === props2.type }}
+        onClick={() => sort(props2.type)}
+      >
         {props2.label}
         <Show when={props.prefs.sort === props2.type}>
           {props.prefs.descending ? <ArrowDown /> : <ArrowUp />}
@@ -157,8 +199,17 @@ export function Browser(props: {
       </button>
     );
   }
+  const formatDate = (ms?: number) =>
+    ms
+      ? new Date(ms).toLocaleDateString('zh-CN', {
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+        })
+      : '';
   function row(e: Entry) {
     const visible = () => selected(e);
+    const isGrid = () => props.prefs.view === 'grid';
     return (
       <div
         class="file-row"
@@ -218,6 +269,7 @@ export function Browser(props: {
             entry={e}
             path={props.path}
             thumbnails={props.local && !!e.rights?.includes('download')}
+            large={isGrid()}
           />
           <span>{e.name}</span>
         </button>
@@ -234,17 +286,9 @@ export function Browser(props: {
               {e.versions}
             </button>
           </Show>
-          <small>{e.directory ? '—' : size(e.size)}</small>
+          <small>{e.directory ? (isGrid() ? formatDate(e.modified) : '—') : size(e.size)}</small>
         </div>
-        <small class="file-date">
-          {e.modified
-            ? new Date(e.modified).toLocaleDateString('zh-CN', {
-                year: 'numeric',
-                month: 'short',
-                day: 'numeric',
-              })
-            : '—'}
-        </small>
+        <small class="file-date">{formatDate(e.modified) || '—'}</small>
         <div class="row-actions">
           <Show when={download(e)}>
             <button
@@ -344,6 +388,7 @@ export function Browser(props: {
       </Show>
       <div
         class={'file-area mode-' + props.prefs.view}
+        classList={{ 'has-selection': props.selected.length > 0 }}
         onDragOver={(e) => {
           if (props.local) e.preventDefault();
         }}
@@ -373,26 +418,54 @@ export function Browser(props: {
           )}
         </For>
         <div class="file-table">
-          <div class="file-head">
-            <button
-              class="check"
-              title="全选"
-              aria-label="全选"
-              role="checkbox"
-              aria-checked={props.rows.length > 0 && props.rows.length === props.selected.length}
-              onClick={props.selectAll}
-            >
-              <i>
-                <Show when={props.rows.length && props.selected.length === props.rows.length}>
-                  <Check />
-                </Show>
-              </i>
-            </button>
-            <Sort type="name" label="名称" />
-            <Sort type="size" label="大小" />
-            <Sort type="modified" label="修改日期" />
-            <span>{props.rows.length} 项</span>
-          </div>
+          <Show
+            when={props.prefs.view !== 'grid'}
+            fallback={
+              <div class="grid-bar">
+                <button
+                  class="check"
+                  title="全选"
+                  aria-label="全选"
+                  role="checkbox"
+                  aria-checked={props.rows.length > 0 && props.rows.length === props.selected.length}
+                  onClick={props.selectAll}
+                >
+                  <i>
+                    <Show when={props.rows.length && props.selected.length === props.rows.length}>
+                      <Check />
+                    </Show>
+                  </i>
+                </button>
+                <div class="grid-sorts">
+                  <Sort type="name" label="名称" />
+                  <Sort type="size" label="大小" />
+                  <Sort type="modified" label="修改日期" />
+                </div>
+                <span class="grid-count">{props.rows.length} 项</span>
+              </div>
+            }
+          >
+            <div class="file-head">
+              <button
+                class="check"
+                title="全选"
+                aria-label="全选"
+                role="checkbox"
+                aria-checked={props.rows.length > 0 && props.rows.length === props.selected.length}
+                onClick={props.selectAll}
+              >
+                <i>
+                  <Show when={props.rows.length && props.selected.length === props.rows.length}>
+                    <Check />
+                  </Show>
+                </i>
+              </button>
+              <Sort type="name" label="名称" />
+              <Sort type="size" label="大小" />
+              <Sort type="modified" label="修改日期" />
+              <span>{props.rows.length} 项</span>
+            </div>
+          </Show>
           <div class="file-body">
             <For
               each={props.rows}

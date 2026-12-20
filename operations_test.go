@@ -64,6 +64,35 @@ func TestCopyPublishesOnlyCompleteTrees(t *testing.T) {
 	}
 }
 
+func TestListSkipsZeroModeInaccessibleEntries(t *testing.T) {
+	l := testLocal(t)
+	ctx := t.Context()
+	if err := l.root.Mkdir("visible", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.root.Mkdir("masked", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.root.Chmod("masked", 0000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.root.Chmod("masked", 0700) })
+
+	items, err := l.List(ctx, plugins.Input{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Name != "visible" {
+		t.Fatalf("expected only visible entry, got %+v", items)
+	}
+	if err := l.root.Mkdir("dest", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.entries(ctx, nil, true); !errors.Is(err, errIncompleteCopy) {
+		t.Fatalf("expected errIncompleteCopy for masked entry when copying, got %v", err)
+	}
+}
+
 func TestTrashConflictAndRecovery(t *testing.T) {
 	l := testLocal(t)
 	ctx := t.Context()
