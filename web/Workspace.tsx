@@ -49,6 +49,7 @@ import {
   NameInput,
   PreferencesPanel,
   Tasks,
+  type CopyTarget,
   type Preferences,
 } from './Panels';
 import Sidebar, { type Page } from './Sidebar';
@@ -155,10 +156,32 @@ export default function Workspace(props: {
   const vaultProvider = () =>
     props.session.providers.find((p) => p.id === 'veracrypt' && p.enabled && p.manifest?.provider);
   const vaultEnabled = () => !!vaultProvider();
-  const isVaultRemote = () =>
-    view() === 'remote' && remote()?.provider.id === 'veracrypt' && !!remote()?.provider.writable;
+  const isWritableRemote = () => {
+    const r = remote();
+    if (view() !== 'remote' || !r || !r.provider.writable) return false;
+    if (r.provider.id === 'smb' && !r.location.profile?.share && path().length === 0) return false;
+    return true;
+  };
+  const remoteTargets = createMemo<CopyTarget[]>(() => {
+    const out: CopyTarget[] = [];
+    for (const p of props.session.providers) {
+      if (!p.enabled || !p.writable || !p.manifest?.provider || !p.locations?.length) continue;
+      for (const loc of p.locations) {
+        if (p.id === 'veracrypt' && !loc.mounted && !loc.savedSecret) continue;
+        out.push({
+          id: p.id + ':' + loc.id,
+          label: loc.label,
+          providerId: p.id,
+          locationId: loc.id,
+          revision: p.revision,
+          needSubdir: p.id === 'smb' && !loc.profile?.share,
+        });
+      }
+    }
+    return out;
+  });
   const writable = () =>
-    (local() && props.session.rights.includes('write')) || isVaultRemote();
+    (local() && props.session.rights.includes('write')) || isWritableRemote();
   const removable = () =>
     local() && props.session.rights.includes('delete') && !props.session.restricted;
   const pathOf = (e: Entry) => [...path(), e.name];
@@ -499,77 +522,18 @@ export default function Workspace(props: {
       a.click();
       return;
     }
-    if (isVaultRemote()) {
-      const r = remote()!;
-      const a = document.createElement('a');
-      a.href = mediaURL('download', pathOf(entry), {
-        provider: r.provider.id,
-        location: r.location.id,
-      });
-      a.download = entry.name;
-      a.click();
-      return;
-    }
-    void readRemote(entry, true);
+    const r = remote();
+    if (!r) return;
+    const a = document.createElement('a');
+    a.href = mediaURL('download', pathOf(entry), {
+      provider: r.provider.id,
+      location: r.location.id,
+    });
+    a.download = entry.name;
+    a.click();
   }
   function downloadMany(items: Entry[]) {
-    if (local()) {
-      items.forEach(download);
-      return;
-    }
-    const r = remote();
-    if (!r) return;
-    if (items.some((entry) => entry.size > 32 * 1024 * 1024)) {
-      setError('远程文件读取上限为 32 MiB');
-      return;
-    }
-    void run(async (signal) => {
-      for (const entry of items) {
-        if (signal.aborted) return;
-        const response = await request(
-          'providers/' + r.provider.id + '/read',
-          remoteBody(pathOf(entry), entry),
-          signal,
-        );
-        const blob = await response.blob();
-        if (signal.aborted) return;
-        saveAs(blob, entry.name);
-      }
-    });
-  }
-  async function readRemote(entry: Entry, downloadIt = false) {
-    const r = remote();
-    if (!r) return;
-    if (entry.size > 32 * 1024 * 1024) {
-      setError('远程文件读取上限为 32 MiB');
-      return;
-    }
-    await run(async (signal) => {
-      const response = await request(
-        'providers/' + r.provider.id + '/read',
-        remoteBody(pathOf(entry), entry),
-        signal,
-      );
-      const blob = await response.blob();
-      if (signal.aborted) return;
-      if (downloadIt) {
-        saveAs(blob, entry.name);
-        return;
-      }
-      const type = entry.name.split('.').at(-1)?.toLowerCase() || '';
-      if (['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp'].includes(type)) {
-        setPreview({
-          url: URL.createObjectURL(
-            blob.slice(0, blob.size, 'image/' + (type === 'jpg' ? 'jpeg' : type)),
-          ),
-        });
-      } else if (isText(entry.name) && entry.size <= 4 * 1024 * 1024) {
-        const text = await blob.text();
-        if (signal.aborted) return;
-        setPreview({ text });
-      } else setPreview({ text: '此格式暂不支持远程预览，可下载或复制到本地打开。' });
-      dialog('preview', [entry]);
-    });
+    items.forEach(download);
   }
   async function openEntry(entry: Entry, forceHere = false) {
     setMenu();
@@ -578,19 +542,15 @@ export default function Workspace(props: {
       return;
     }
     if (!local()) {
-      if (isVaultRemote()) {
-        if (supportsMedia(entry.name)) {
-          dialog('media', [entry]);
-          return;
-        }
-        if (isText(entry.name) && entry.size <= 4 * 1024 * 1024) {
-          dialog('vault-editor', [entry]);
-          return;
-        }
-        download(entry);
+      if (supportsMedia(entry.name)) {
+        dialog('media', [entry]);
         return;
       }
-      await readRemote(entry);
+      if (isText(entry.name) && entry.size <= 4 * 1024 * 1024) {
+        dialog('vault-editor', [entry]);
+        return;
+      }
+      download(entry);
       return;
     }
     if (!can(entry, 'download')) {
@@ -622,18 +582,41 @@ export default function Workspace(props: {
       if (!signal.aborted) saveAs(blob, 'Files.zip');
     });
   }
-  async function transfer(clip: Clipboard, dest: string[]) {
+  async function transfer(clip: Clipboard, dest: string[], target?: CopyTarget) {
     const { directory, items, move } = clip;
     if (!local()) {
       const r = remote()!;
-      for (const item of items) {
-        await json(
-          'providers/' + r.provider.id + '/import',
-          { ...remoteBody([...directory, item.name], item), destination: dest },
-          life.signal,
-        );
-      }
-      notify('已复制到本地文件 / ' + dest.join(' / '));
+      await json(
+        'jobs/submit',
+        {
+          operation: 'remote-to-local',
+          provider: r.provider.id,
+          locationId: r.location.id,
+          revision: r.provider.revision,
+          paths: items.map((i) => [...directory, i.name]),
+          destination: dest,
+        },
+        life.signal,
+      );
+      notify('已加入后台任务（复制到本地）');
+      void loadJobs();
+      return;
+    }
+    if (target?.providerId && target.locationId) {
+      await json(
+        'jobs/submit',
+        {
+          operation: 'local-to-remote',
+          provider: target.providerId,
+          locationId: target.locationId,
+          revision: target.revision,
+          paths: items.map((i) => [...directory, i.name]),
+          destination: dest,
+        },
+        life.signal,
+      );
+      notify('已加入后台任务（复制到 ' + target.label + '）');
+      void loadJobs();
       return;
     }
     const operation = move ? 'move' : 'import';
@@ -956,7 +939,8 @@ export default function Workspace(props: {
     local,
     writable,
     vaultEnabled,
-    isVaultRemote,
+    writableRemote: isWritableRemote,
+    hasRemoteTargets: () => remoteTargets().length > 0,
     removable,
     restricted: () => !!props.session.restricted,
     separate: () => prefs().separate,
@@ -1035,20 +1019,21 @@ export default function Workspace(props: {
             close={() => closeDialog()}
             submit={async (name) => {
               const next = [...path(), name];
-              if (isVaultRemote()) {
+              if (isWritableRemote()) {
                 const r = remote()!;
                 const base = { id: r.location.id, revision: r.provider.revision };
+                const prefix = 'providers/' + r.provider.id + '/';
                 if (mode === 'new') {
-                  await json('providers/veracrypt/text-save', {
+                  await json(prefix + 'text-save', {
                     ...base,
                     path: next,
                     text: '',
                     overwrite: false,
                   });
                 } else if (mode === 'mkdir') {
-                  await json('providers/veracrypt/mkdir', { ...base, path: next });
+                  await json(prefix + 'mkdir', { ...base, path: next });
                 } else {
-                  await json('providers/veracrypt/move', {
+                  await json(prefix + 'move', {
                     ...base,
                     path: openPath(),
                     destination: next,
@@ -1083,11 +1068,12 @@ export default function Workspace(props: {
       case 'upload':
         return (
           <Show
-            when={!isVaultRemote()}
+            when={!isWritableRemote()}
             fallback={(() => {
               const [uploading, setUploading] = createSignal(false);
               const [doneMsg, setDoneMsg] = createSignal('');
               const r = remote()!;
+              const isVault = r.provider.id === 'veracrypt';
               async function uploadFiles(fileList: FileList | null) {
                 if (!fileList?.length) return;
                 setUploading(true);
@@ -1096,12 +1082,24 @@ export default function Workspace(props: {
                 try {
                   let count = 0;
                   for (const file of Array.from(fileList)) {
-                    const params = new URLSearchParams({ location: r.location.id, name: file.name });
-                    for (const seg of path()) params.append('dir', seg);
-                    await request('providers/veracrypt/upload?' + params, file);
+                    if (isVault) {
+                      const params = new URLSearchParams({
+                        location: r.location.id,
+                        name: file.name,
+                      });
+                      for (const seg of path()) params.append('dir', seg);
+                      await request('providers/veracrypt/upload?' + params, file);
+                    } else {
+                      const params = new URLSearchParams({
+                        location: r.location.id,
+                        revision: r.provider.revision || '',
+                        path: JSON.stringify([...path(), file.name]),
+                      });
+                      await request('providers/' + r.provider.id + '/upload?' + params, file);
+                    }
                     count++;
                   }
-                  setDoneMsg(`已加密写入 ${count} 个文件`);
+                  setDoneMsg(isVault ? `已加密写入 ${count} 个文件` : `已上传 ${count} 个文件`);
                   reload();
                   closeDialog();
                 } catch (err) {
@@ -1111,7 +1109,10 @@ export default function Workspace(props: {
                 }
               }
               return (
-                <Modal title="上传到加密卷" onClose={() => closeDialog()}>
+                <Modal
+                  title={isVault ? '上传到加密卷' : '上传到 ' + r.location.label}
+                  onClose={() => closeDialog()}
+                >
                   <div class="stack">
                     <p>
                       {r.location.label} / {path().join(' / ')}
@@ -1395,56 +1396,63 @@ export default function Workspace(props: {
           );
         })();
       case 'vault-delete':
-        return (
-          <Modal title="删除加密卷内项目" onClose={() => closeDialog()}>
-            <div class="stack">
-              <p>
-                确定从加密卷中永久删除{' '}
-                {items().length > 1 ? `选中的 ${items().length} 项` : entry()?.name}？此操作不可撤销。
-              </p>
-              <Show when={problem()}>
-                <p role="alert">{problem()}</p>
-              </Show>
-              <div class="actions">
-                <button type="button" onClick={() => closeDialog()}>
-                  取消
-                </button>
-                <button
-                  type="button"
-                  class="danger"
-                  onClick={async () => {
-                    const r = remote();
-                    if (!r) return;
-                    try {
-                      for (const item of items()) {
-                        await json('providers/veracrypt/delete', {
-                          id: r.location.id,
-                          revision: r.provider.revision,
-                          path: pathOf(item),
-                        });
+        return (() => {
+          const r = remote();
+          const isVault = r?.provider.id === 'veracrypt';
+          return (
+            <Modal
+              title={isVault ? '删除加密卷内项目' : '删除远程项目'}
+              onClose={() => closeDialog()}
+            >
+              <div class="stack">
+                <p>
+                  确定从 {r?.location.label || '远程存储'} 中永久删除{' '}
+                  {items().length > 1 ? `选中的 ${items().length} 项` : entry()?.name}？此操作不可撤销。
+                </p>
+                <Show when={problem()}>
+                  <p role="alert">{problem()}</p>
+                </Show>
+                <div class="actions">
+                  <button type="button" onClick={() => closeDialog()}>
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    class="danger"
+                    onClick={async () => {
+                      if (!r) return;
+                      try {
+                        for (const item of items()) {
+                          await json('providers/' + r.provider.id + '/delete', {
+                            id: r.location.id,
+                            revision: r.provider.revision,
+                            path: pathOf(item),
+                          });
+                        }
+                        closeDialog();
+                        reload();
+                      } catch (err) {
+                        setProblem(message(err));
                       }
-                      closeDialog();
-                      reload();
-                    } catch (err) {
-                      setProblem(message(err));
-                    }
-                  }}
-                >
-                  确认删除
-                </button>
+                    }}
+                  >
+                    确认删除
+                  </button>
+                </div>
               </div>
-            </div>
-          </Modal>
-        );
+            </Modal>
+          );
+        })();
       case 'vault-editor':
         return (() => {
           const r = remote()!;
+          const isVault = r.provider.id === 'veracrypt';
           const targetPath = openPath();
           const [text, setText] = createSignal('');
           const [loading, setLoading] = createSignal(true);
           const [saving, setSaving] = createSignal(false);
           const [dirty, setDirty] = createSignal(false);
-          void json<{ text: string }>('providers/veracrypt/text-read', {
+          void json<{ text: string }>('providers/' + r.provider.id + '/text-read', {
             id: r.location.id,
             revision: r.provider.revision,
             path: targetPath,
@@ -1456,7 +1464,7 @@ export default function Workspace(props: {
             setSaving(true);
             setProblem('');
             try {
-              await json('providers/veracrypt/text-save', {
+              await json('providers/' + r.provider.id + '/text-save', {
                 id: r.location.id,
                 revision: r.provider.revision,
                 path: targetPath,
@@ -1464,7 +1472,7 @@ export default function Workspace(props: {
                 overwrite: true,
               });
               setDirty(false);
-              notify('已加密保存');
+              notify(isVault ? '已加密保存' : '已保存到 ' + r.location.label);
               reload();
             } catch (err) {
               setProblem(message(err));
@@ -1517,11 +1525,16 @@ export default function Workspace(props: {
       case 'import':
         return (
           <Destination
-            title={(mode === 'move' ? '移动' : '复制') + ' ' + items().length + ' 项到本地文件'}
+            title={
+              (mode === 'move' ? '移动 ' : '复制 ') +
+              items().length +
+              (local() ? ' 项到…' : ' 项到本地文件')
+            }
             initial={local() ? path() : []}
+            targets={mode === 'import' && local() ? remoteTargets() : undefined}
             close={() => closeDialog()}
-            onChoose={(dest) =>
-              transfer({ items: items(), directory: path(), move: mode === 'move' }, dest)
+            onChoose={(dest, target) =>
+              transfer({ items: items(), directory: path(), move: mode === 'move' }, dest, target)
             }
           />
         );
@@ -1585,10 +1598,12 @@ export default function Workspace(props: {
             {(e) => (
               <Viewer
                 entry={e()}
-                entries={visible().filter((item) => can(item, 'download'))}
+                entries={visible().filter((item) =>
+                  local() ? can(item, 'download') : !item.directory,
+                )}
                 directory={path()}
                 mediaQuery={
-                  isVaultRemote()
+                  !local() && remote()
                     ? { provider: remote()!.provider.id, location: remote()!.location.id }
                     : undefined
                 }

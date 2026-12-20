@@ -43,7 +43,8 @@ export type MenuContext = {
   local: () => boolean;
   writable: () => boolean;
   vaultEnabled?: () => boolean;
-  isVaultRemote?: () => boolean;
+  writableRemote?: () => boolean;
+  hasRemoteTargets?: () => boolean;
   removable: () => boolean;
   restricted: () => boolean;
   separate: () => boolean;
@@ -73,11 +74,15 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
   const one = () => props.items[0];
   const any = () => props.items.length > 0;
   const all = (right: Right) =>
-    (props.ctx.local() || !!props.ctx.isVaultRemote?.()) && props.items.every((e) => can(e, right));
+    props.ctx.local()
+      ? props.items.every((e) => can(e, right))
+      : !!props.ctx.writableRemote?.();
   const downloadOK = () =>
-    props.ctx.local() || props.ctx.isVaultRemote?.()
-      ? all('download')
-      : props.items.every((e) => !e.directory && e.size <= 32 * 1024 * 1024);
+    props.ctx.local() ? all('download') : props.items.every((e) => !e.directory);
+  const copyOK = () =>
+    props.ctx.local()
+      ? all('download') && (props.ctx.writable() || !!props.ctx.hasRemoteTargets?.())
+      : !props.ctx.restricted();
   const zipped = () =>
     props.ctx.local() &&
     (props.items.some((x) => x.directory) || (many() && !props.ctx.separate()));
@@ -176,13 +181,13 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             {zipped() ? '分别下载' : '下载 ZIP'}
           </button>
         </Show>
-        <Show when={downloadOK() && (!props.ctx.local() || props.ctx.writable())}>
+        <Show when={copyOK()}>
           <button onClick={() => props.ctx.openDialog('import', props.items)}>
             <Copy />
             {props.ctx.local() ? '复制到…' : '复制到本地'}
           </button>
         </Show>
-        <Show when={all('delete') && props.ctx.writable() && downloadOK()}>
+        <Show when={props.ctx.local() ? all('delete') && props.ctx.writable() && downloadOK() : !!props.ctx.writableRemote?.()}>
           <Show when={props.ctx.local()}>
             <button onClick={() => props.ctx.openDialog('move', props.items)}>
               <Move />
@@ -257,7 +262,7 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             props.items,
           )}
         </Show>
-        <Show when={all('delete') && props.ctx.isVaultRemote?.()}>
+        <Show when={!!props.ctx.writableRemote?.()}>
           <button
             class="subtle-danger"
             onClick={() => props.ctx.openDialog('vault-delete', props.items)}

@@ -427,7 +427,11 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 	}
 	defer a.local.root.Close()
 	if prov := r.URL.Query().Get("provider"); prov != "" {
-		s.vaultMedia(w, r, a)
+		if prov == "veracrypt" {
+			s.vaultMedia(w, r, a)
+		} else {
+			s.remoteMedia(w, r, a, prov)
+		}
 		return
 	}
 	var path []string

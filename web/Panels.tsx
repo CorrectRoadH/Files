@@ -237,24 +237,48 @@ export function Tasks(props: {
   );
 }
 
+export type CopyTarget = {
+  id: string;
+  label: string;
+  providerId?: string;
+  locationId?: string;
+  revision?: string;
+  needSubdir?: boolean;
+};
+
 export function Destination(props: {
   title: string;
   initial: string[];
-  onChoose: (path: string[]) => Promise<void>;
+  targets?: CopyTarget[];
+  onChoose: (path: string[], target?: CopyTarget) => Promise<void>;
   close: () => void;
 }) {
+  const localTarget: CopyTarget = { id: 'local', label: '本地文件' };
+  const allTargets = () => [localTarget, ...(props.targets || [])];
+  const [target, setTarget] = createSignal<CopyTarget>(localTarget);
   const [path, setPath] = createSignal<string[]>(props.initial);
   const [folders, setFolders] = createSignal<Entry[]>([]);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   const ctrl = new AbortController();
   onCleanup(() => ctrl.abort());
-  async function load(next: string[]) {
+  async function load(next: string[], nextTarget = target()) {
     setBusy(true);
     setError('');
     try {
-      const rows = await json<Entry[]>('providers/local/list', { path: next }, ctrl.signal);
-      setFolders(rows.filter((r) => r.directory && r.rights?.includes('write')));
+      let rows: Entry[];
+      if (nextTarget.providerId && nextTarget.locationId) {
+        rows = await json<Entry[]>(
+          'providers/' + nextTarget.providerId + '/list',
+          { id: nextTarget.locationId, revision: nextTarget.revision, path: next },
+          ctrl.signal,
+        );
+        setFolders(rows.filter((r) => r.directory));
+      } else {
+        rows = await json<Entry[]>('providers/local/list', { path: next }, ctrl.signal);
+        setFolders(rows.filter((r) => r.directory && r.rights?.includes('write')));
+      }
+      setTarget(nextTarget);
       setPath(next);
     } catch (e) {
       setError(message(e));
@@ -262,12 +286,15 @@ export function Destination(props: {
       setBusy(false);
     }
   }
-  void load(props.initial);
+  void load(props.initial, localTarget);
+  const blockedAtShareRoot = () => !!target().needSubdir && path().length === 0;
   async function choose() {
+    if (blockedAtShareRoot()) return;
     setBusy(true);
     setError('');
     try {
-      await props.onChoose(path());
+      const t = target();
+      await props.onChoose(path(), t.providerId ? t : undefined);
       props.close();
     } catch (e) {
       setError(message(e));
@@ -278,6 +305,24 @@ export function Destination(props: {
   return (
     <Modal title={props.title} onClose={props.close}>
       <div class="stack">
+        <Show when={(props.targets?.length || 0) > 0}>
+          <div class="target-tabs" role="tablist">
+            <For each={allTargets()}>
+              {(t) => (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={target().id === t.id}
+                  classList={{ active: target().id === t.id }}
+                  disabled={busy()}
+                  onClick={() => void load([], t)}
+                >
+                  {t.label}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
         <nav>
           <button
             disabled={busy() || !path().length}
@@ -286,7 +331,7 @@ export function Destination(props: {
             <ArrowUp />
           </button>
           <button disabled={busy()} onClick={() => void load([])}>
-            本地文件
+            {target().label}
           </button>
           <For each={path()}>
             {(part, i) => (
@@ -297,7 +342,7 @@ export function Destination(props: {
           </For>
         </nav>
         <div class="folder-picker">
-          <For each={folders()} fallback={<small>没有可选子文件夹</small>}>
+          <For each={folders()} fallback={<small>{busy() ? '正在加载目录…' : '没有可选子文件夹'}</small>}>
             {(f) => (
               <button disabled={busy()} onClick={() => void load([...path(), f.name])}>
                 <Folder class="folder" />
@@ -306,12 +351,19 @@ export function Destination(props: {
             )}
           </For>
         </div>
+        <Show when={blockedAtShareRoot()}>
+          <small>请先点击进入一个共享目录，再选择目标位置。</small>
+        </Show>
         <Show when={error()}>
           <p role="alert">{error()}</p>
         </Show>
         <div class="actions">
           <button onClick={props.close}>取消</button>
-          <button class="primary" disabled={busy()} onClick={() => void choose()}>
+          <button
+            class="primary"
+            disabled={busy() || blockedAtShareRoot()}
+            onClick={() => void choose()}
+          >
             <Copy />
             选择此位置
           </button>

@@ -35,13 +35,14 @@ type job struct {
 	Plugin   string      `json:"plugin,omitempty"`
 }
 type jobRequest struct {
-	Invocation  *invocation `json:"invocation,omitempty"`
-	Operation   string      `json:"operation,omitempty"`
-	Paths       [][]string  `json:"paths,omitempty"`
-	Destination []string    `json:"destination,omitempty"`
-	Versions    []string    `json:"versions,omitempty"`
-	Root        []string    `json:"root"`
-	Completed   int         `json:"completed"`
+	Invocation  *invocation     `json:"invocation,omitempty"`
+	Remote      *remoteTransfer `json:"remote,omitempty"`
+	Operation   string          `json:"operation,omitempty"`
+	Paths       [][]string      `json:"paths,omitempty"`
+	Destination []string        `json:"destination,omitempty"`
+	Versions    []string        `json:"versions,omitempty"`
+	Root        []string        `json:"root"`
+	Completed   int             `json:"completed"`
 }
 type jobRecord struct {
 	Job     job        `json:"job"`
@@ -101,10 +102,17 @@ func (q *jobQueue) records(ctx context.Context, a account) ([]jobRecord, error) 
 		if json.Unmarshal([]byte(raw), &r) != nil || !slices.Equal(a.Root, r.Request.Root) {
 			continue
 		}
-		if r.Job.Plugin != "" && !a.adminBrowser() {
+		if (r.Job.Plugin != "" || r.Request.Remote != nil) && !a.adminBrowser() {
 			continue
 		}
-		if !a.allow(r.Request.Destination, "read") || !a.allow(r.Job.Output, "read") || slices.ContainsFunc(r.Request.Paths, func(path []string) bool { return !a.allow(path, "read") }) {
+		if r.Request.Remote != nil {
+			if r.Request.Remote.Direction == "to-local" && (!a.allow(r.Request.Destination, "read") || !a.allow(r.Job.Output, "read")) {
+				continue
+			}
+			if r.Request.Remote.Direction == "from-local" && slices.ContainsFunc(r.Request.Paths, func(path []string) bool { return !a.allow(path, "read") }) {
+				continue
+			}
+		} else if !a.allow(r.Request.Destination, "read") || !a.allow(r.Job.Output, "read") || slices.ContainsFunc(r.Request.Paths, func(path []string) bool { return !a.allow(path, "read") }) {
 			continue
 		}
 		if _, live := q.running[r.Job.ID]; !live && (r.Job.Status == "queued" || r.Job.Status == "running") {
@@ -140,6 +148,12 @@ func (s *server) enqueue(a account, label string, input jobRequest) (string, err
 			return "", plugins.ErrDenied
 		}
 		j.Plugin = input.Invocation.Plugin
+	}
+	if input.Remote != nil {
+		if !a.adminBrowser() {
+			return "", plugins.ErrDenied
+		}
+		j.Plugin = input.Remote.Provider
 	}
 	rec := jobRecord{Job: j, Request: input}
 	if e := q.save(s.ctx, a.Username, rec, true); e != nil {
@@ -209,6 +223,9 @@ func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
 		j.Status = "running"
 		if e := q.save(ctx, user, *rec, false); e != nil {
 			return e
+		}
+		if input.Remote != nil {
+			return s.runRemoteTransfer(ctx, user, rec, progress)
 		}
 		if input.Invocation != nil {
 			p, e := s.auth.Lookup(ctx, user)
@@ -326,6 +343,9 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 		Operation   string
 		Paths       [][]string
 		Destination []string
+		Provider    string
+		LocationID  string
+		Revision    string
 	}
 	if !decode(r, &in) {
 		badInput(w)
@@ -334,6 +354,93 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 	op := r.PathValue("action")
 	q := s.jobs
 	if op == "submit" {
+		if in.Operation == "remote-to-local" || in.Operation == "local-to-remote" {
+			if !a.adminBrowser() || a.Conservative() {
+				deny(w)
+				return
+			}
+			if in.Provider == "" || in.LocationID == "" || in.Revision == "" || len(in.Paths) == 0 || len(in.Paths) > 500 {
+				badInput(w)
+				return
+			}
+			direction := "to-local"
+			if in.Operation == "local-to-remote" {
+				direction = "from-local"
+			}
+			rt := remoteTransfer{
+				Direction:  direction,
+				Provider:   in.Provider,
+				LocationID: in.LocationID,
+				Revision:   in.Revision,
+			}
+			p, baseIn, kind, _, release, err := s.resolveRemoteJob(r.Context(), a, rt)
+			if err != nil {
+				pluginFailure(w, err)
+				return
+			}
+			release()
+			locLabel := p.Name
+			if locs, err := s.apps.Data(a.Username, p.ID, in.Revision).Locations(r.Context()); err == nil {
+				for _, l := range locs {
+					if l.ID == in.LocationID && l.Label != "" {
+						locLabel = l.Label
+						break
+					}
+				}
+			}
+			if direction == "to-local" {
+				if !a.allow(in.Destination, "write") {
+					deny(w)
+					return
+				}
+				for _, path := range in.Paths {
+					if len(path) == 0 || !plugins.ValidPath(path) {
+						badInput(w)
+						return
+					}
+				}
+			} else {
+				if !plugins.ValidPath(in.Destination) {
+					badInput(w)
+					return
+				}
+				for _, path := range in.Paths {
+					if len(path) == 0 || !a.allow(path, "download") {
+						deny(w)
+						return
+					}
+					if _, err := a.local.stat(path); err != nil {
+						badInput(w)
+						return
+					}
+					if kind != "vault" && !plugins.CanMutateRemotePath(kind, baseIn.Profile, appendCopy(in.Destination, path[len(path)-1])) {
+						fail(w, 400, "请先进入具体的共享目录再复制文件")
+						return
+					}
+				}
+			}
+			label := "从 " + locLabel + " 复制 · " + in.Paths[0][len(in.Paths[0])-1]
+			if direction == "from-local" {
+				label = "复制到 " + locLabel + " · " + in.Paths[0][len(in.Paths[0])-1]
+			}
+			if len(in.Paths) > 1 {
+				label += " 等"
+			}
+			req := jobRequest{
+				Remote:      &rt,
+				Operation:   in.Operation,
+				Paths:       in.Paths,
+				Destination: in.Destination,
+				Root:        a.Root,
+			}
+			id, e := s.enqueue(a, label, req)
+			if e != nil {
+				pluginFailure(w, e)
+				return
+			}
+			send(w, 202, map[string]string{"id": id})
+			return
+		}
 		labels := map[string]string{"move": "移动", "import": "复制", "trash": "移入回收站"}
 		if labels[in.Operation] == "" || len(in.Paths) == 0 || len(in.Paths) > 500 || !a.allow(in.Destination, "read") {
 			badInput(w)
@@ -414,18 +521,44 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 				return
 			}
 			req := rec.Request
-			for i, path := range req.Paths {
-				if i < req.Completed {
-					continue
-				}
-				st, err := a.local.stat(path)
-				if err != nil || i >= len(req.Versions) || st.Version != req.Versions[i] {
-					pluginFailure(w, plugins.ErrStale)
-					return
-				}
-				if !a.canQueue(req, path, st) {
+			if req.Remote != nil {
+				if !a.adminBrowser() || a.Conservative() {
 					deny(w)
 					return
+				}
+				if req.Remote.Direction == "to-local" && !a.allow(req.Destination, "write") {
+					deny(w)
+					return
+				}
+				if req.Remote.Direction == "from-local" {
+					for i, path := range req.Paths {
+						if i < req.Completed {
+							continue
+						}
+						if !a.allow(path, "download") {
+							deny(w)
+							return
+						}
+						if _, err := a.local.stat(path); err != nil {
+							pluginFailure(w, plugins.ErrStale)
+							return
+						}
+					}
+				}
+			} else {
+				for i, path := range req.Paths {
+					if i < req.Completed {
+						continue
+					}
+					st, err := a.local.stat(path)
+					if err != nil || i >= len(req.Versions) || st.Version != req.Versions[i] {
+						pluginFailure(w, plugins.ErrStale)
+						return
+					}
+					if !a.canQueue(req, path, st) {
+						deny(w)
+						return
+					}
 				}
 			}
 			id, e := s.enqueue(a, j.Label, req)

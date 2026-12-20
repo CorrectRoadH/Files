@@ -2231,6 +2231,27 @@ dialog.surface.reading {
   color: var(--muted);
   font-weight: 560;
 }
+.target-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line-subtle);
+}
+.target-tabs button {
+  padding: 5px 10px;
+  font-size: 13px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-elevated);
+  color: var(--text);
+}
+.target-tabs button.active {
+  background: var(--blue-soft);
+  border-color: var(--blue);
+  color: var(--blue);
+  font-weight: 500;
+}
 .folder-picker {
   display: flex;
   flex-direction: column;

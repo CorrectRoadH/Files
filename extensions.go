@@ -85,6 +85,10 @@ func (s *server) remoteAPI(w http.ResponseWriter, r *http.Request, a account, id
 		s.vaultAPI(w, r, a, prog, data, in)
 		return
 	}
+	if p.Provider && slices.Contains([]string{"mkdir", "move", "delete", "text-read", "text-save"}, action) {
+		s.remoteWriteAPI(w, r, a, p, data, in, action)
+		return
+	}
 	if action == "forget" {
 		if e = data.Forget(ctx, in.ID); e != nil {
 			pluginFailure(w, e)

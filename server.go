@@ -288,7 +288,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 			if id == "local" {
 				s.upload(w, r, a)
 			} else {
-				s.vaultUpload(w, r, a, id)
+				s.providerUpload(w, r, a, id)
 			}
 			return
 		}
@@ -339,7 +339,7 @@ func (s *server) session(ctx context.Context, w http.ResponseWriter, p identity.
 					locations[i].Mounted = s.vaults.IsMounted(p.Username, locations[i].ID)
 				}
 			}
-			caps = append(caps, plugins.Capability{ID: app.ID, Label: app.Name, Manifest: &app.Manifest, Enabled: true, Configurable: !isVault && (len(app.Fields) > 0 || app.Provider), Locations: locations, Importable: app.Provider, Writable: isVault && a.allow(nil, "write") && !a.Conservative(), Revision: app.Revision})
+			caps = append(caps, plugins.Capability{ID: app.ID, Label: app.Name, Manifest: &app.Manifest, Enabled: true, Configurable: !isVault && (len(app.Fields) > 0 || app.Provider), Locations: locations, Importable: app.Provider, Writable: app.Provider && a.allow(nil, "write") && !a.Conservative(), Revision: app.Revision})
 		}
 	}
 	httpx.Send(w, 200, map[string]any{"user": p.Username, "admin": a.adminBrowser(), "providers": caps, "apps": apps, "canRemember": a.adminBrowser() && plugins.CanRemember(), "rights": a.rights(nil), "restricted": a.Conservative()})
