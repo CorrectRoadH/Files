@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/CorrectRoadH/Files/internal/httpx"
 	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -25,10 +26,8 @@ type input struct {
 }
 
 func send(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v)
+	httpx.Send(w, status, v)
 }
 
 func fail(w http.ResponseWriter, status int, err error) {
@@ -42,7 +41,8 @@ func fail(w http.ResponseWriter, status int, err error) {
 	if status == 401 && err == nil {
 		msg = "请登录"
 	}
-	send(w, status, object{"error": msg})
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.Fail(w, status, msg)
 }
 
 func (s *Service) Register(m *http.ServeMux) {

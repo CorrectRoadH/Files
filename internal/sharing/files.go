@@ -9,9 +9,9 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/CorrectRoadH/Files/internal/fsroot"
+	"github.com/CorrectRoadH/Files/internal/httpx"
 	"github.com/CorrectRoadH/Files/internal/identity"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/sys/unix"
@@ -19,20 +19,7 @@ import (
 
 var unavailable = errors.New("分享不可用")
 
-func segment(v string) bool {
-	return v != "" && v != "." && v != ".." && len(v) <= 255 && utf8.ValidString(v) && !strings.ContainsAny(v, "/\\") && !strings.HasPrefix(v, ".files-") && strings.IndexFunc(v, unicode.IsControl) < 0
-}
-func valid(path []string) bool {
-	if len(path) > 64 {
-		return false
-	}
-	for _, v := range path {
-		if !segment(v) {
-			return false
-		}
-	}
-	return true
-}
+func validSegment(v string) bool { return fsroot.LocalPath([]string{v}) }
 
 // Pin each component without opening devices or following links. Include birth
 // times so deleting a file and reusing its inode cannot revive a link.
@@ -57,7 +44,7 @@ func next(parent *os.File, name string) (*os.File, error) {
 func proc(f *os.File) string { return fmt.Sprintf("/proc/self/fd/%d", f.Fd()) }
 
 func (s *Service) resolve(p identity.Principal, d details, path []string) (*os.File, string, bool, error) {
-	if !valid(p.Root) || !valid(path) || len(d.Path)+len(path) > 64 {
+	if !fsroot.LocalPath(p.Root) || !fsroot.LocalPath(path) || len(d.Path)+len(path) > 64 {
 		return nil, "", false, unavailable
 	}
 	rel := slices.Concat(d.Path, path)
@@ -119,7 +106,7 @@ func listing(r *http.Request, f *os.File) ([]entry, error) {
 		if r.Context().Err() != nil {
 			return nil, unavailable
 		}
-		if !segment(name) {
+		if !validSegment(name) {
 			continue
 		}
 		child, err := next(f, name)
@@ -158,23 +145,23 @@ func (s *Service) access(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.Protected {
 		if in.Password == "" {
-			fail(w, 403, "请输入分享密码")
+			httpx.Fail(w, 403, "请输入分享密码")
 			return
 		}
 		if !s.allowPasswordTry(h.ID) {
-			fail(w, 429, "密码尝试过于频繁，请稍后再试")
+			httpx.Fail(w, 429, "密码尝试过于频繁，请稍后再试")
 			return
 		}
 		select {
 		case s.slots <- struct{}{}:
 		default:
-			fail(w, 429, "请稍后再试")
+			httpx.Fail(w, 429, "请稍后再试")
 			return
 		}
 		err := bcrypt.CompareHashAndPassword([]byte(h.hash), []byte(in.Password))
 		<-s.slots
 		if err != nil {
-			fail(w, 403, "分享密码错误")
+			httpx.Fail(w, 403, "分享密码错误")
 			return
 		}
 		s.clearPasswordTry(h.ID)
@@ -205,11 +192,11 @@ func (s *Service) access(w http.ResponseWriter, r *http.Request) {
 		if dir {
 			entries, err = listing(r, f)
 			if err != nil {
-				fail(w, 400, "目录不可用或超过一万项")
+				httpx.Fail(w, 400, "目录不可用或超过一万项")
 				return
 			}
 		}
-		respond(w, 200, object{"item": entry{name, dir, info.Size()}, "entries": entries, "download": h.Download, "upload": h.Upload && dir, "owner": h.Owner, "expires": h.Expires})
+		httpx.Send(w, 200, object{"item": entry{name, dir, info.Size()}, "entries": entries, "download": h.Download, "upload": h.Upload && dir, "owner": h.Owner, "expires": h.Expires})
 	case "download":
 		if dir || !h.Download {
 			denied(w)
@@ -230,12 +217,12 @@ func (s *Service) access(w http.ResponseWriter, r *http.Request) {
 		case s.slots <- struct{}{}:
 			defer func() { <-s.slots }()
 		default:
-			fail(w, 429, "请稍后再试")
+			httpx.Fail(w, 429, "请稍后再试")
 			return
 		}
 		preview(w, f)
 	case "upload":
-		if !dir || !h.Upload || !segment(in.Name) || len(h.data.Path)+len(in.Path) >= 64 {
+		if !dir || !h.Upload || !validSegment(in.Name) || len(h.data.Path)+len(in.Path) >= 64 {
 			denied(w)
 			return
 		}
@@ -251,13 +238,13 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request, in input, dir *
 	const limit = 1 << 30
 	fd, err := unix.Openat(int(dir.Fd()), ".", unix.O_TMPFILE|unix.O_WRONLY|unix.O_CLOEXEC, 0600)
 	if err != nil {
-		fail(w, 400, "目标目录不支持安全上传")
+		httpx.Fail(w, 400, "目标目录不支持安全上传")
 		return
 	}
 	tmp := os.NewFile(uintptr(fd), "upload")
 	defer tmp.Close()
 	if _, err = io.Copy(tmp, http.MaxBytesReader(w, r.Body, limit)); err != nil || tmp.Sync() != nil {
-		fail(w, 400, "上传失败，文件最大为 1 GiB")
+		httpx.Fail(w, 400, "上传失败，文件最大为 1 GiB")
 		return
 	}
 	h, p, ok := s.authorize(r, in)
@@ -278,8 +265,8 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request, in input, dir *
 		return
 	}
 	if err = unix.Linkat(unix.AT_FDCWD, proc(tmp), int(current.Fd()), in.Name, unix.AT_SYMLINK_FOLLOW); err != nil {
-		fail(w, 409, "文件已存在或无法保存")
+		httpx.Fail(w, 409, "文件已存在或无法保存")
 		return
 	}
-	respond(w, 200, object{})
+	httpx.Send(w, 200, object{})
 }

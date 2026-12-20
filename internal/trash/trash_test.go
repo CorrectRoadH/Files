@@ -165,3 +165,73 @@ func TestEmptyMoreThan256Items(t *testing.T) {
 		t.Fatalf("remaining after Empty: %d err=%v", len(remaining), err)
 	}
 }
+
+func TestTrashAndRestoreRoundTrip(t *testing.T) {
+	ctx := t.Context()
+	r := fixture(t)
+
+	if err := r.MkdirAll("work/sub", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.WriteFile("work/sub/doc.txt", []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Symlink("work", "link"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Refuse symlinks, internal paths, and empty paths.
+	for _, bad := range [][]string{nil, {"link"}, {DirName}, {".files-tmp"}} {
+		if err := Trash(r, bad); err == nil {
+			t.Fatalf("Trash accepted invalid path: %v", bad)
+		}
+	}
+	if err := Trash(r, []string{"missing"}); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected os.ErrNotExist for missing item, got %v", err)
+	}
+
+	// Trash a directory and verify Inspect & List.
+	if err := Trash(r, []string{"work"}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := List(ctx, r)
+	if err != nil || len(list) != 1 || !list[0].Directory || len(list[0].Path) != 1 || list[0].Path[0] != "work" {
+		t.Fatalf("List after Trash: %+v %v", list, err)
+	}
+	id := list[0].ID
+	if !ValidID(id) || ValidID("not-a-hash") {
+		t.Fatalf("ValidID mismatch for %q", id)
+	}
+	rec, err := Inspect(r, id)
+	if err != nil || rec.ID != id || !rec.Directory || rec.Path[0] != "work" {
+		t.Fatalf("Inspect: %+v %v", rec, err)
+	}
+
+	// Restore refuses to overwrite an existing file at original path.
+	if err := r.WriteFile("work", []byte("conflict"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Restore(r, id); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("expected fs.ErrExist on restore conflict, got %v", err)
+	}
+	if err := r.Remove("work"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Restore succeeds and returns the restored path.
+	restored, err := Restore(r, id)
+	if err != nil || len(restored) != 1 || restored[0] != "work" {
+		t.Fatalf("Restore: %v %v", restored, err)
+	}
+	data, err := r.ReadFile("work/sub/doc.txt")
+	if err != nil || string(data) != "original" {
+		t.Fatalf("restored content mismatch: %q %v", data, err)
+	}
+	after, err := List(ctx, r)
+	if err != nil || len(after) != 0 {
+		t.Fatalf("trash not empty after Restore: %+v %v", after, err)
+	}
+	if _, err := Restore(r, "../bad"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Restore accepted invalid id: %v", err)
+	}
+}

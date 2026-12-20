@@ -12,13 +12,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/CorrectRoadH/Files/internal/httpx"
 	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -156,9 +156,7 @@ func (s *Service) issue(w http.ResponseWriter, r *http.Request, user, method str
 }
 
 func decode(w http.ResponseWriter, r *http.Request, data any) bool {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536))
-	d.DisallowUnknownFields()
-	return d.Decode(data) == nil && d.Decode(new(any)) == io.EOF
+	return httpx.DecodeReader(http.MaxBytesReader(w, r.Body, 65536), data)
 }
 
 type attempt struct {

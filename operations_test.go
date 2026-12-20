@@ -7,8 +7,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/CorrectRoadH/Files/internal/trash"
 	"github.com/CorrectRoadH/Files/plugins"
 )
 
@@ -111,7 +113,7 @@ func TestTrashConflictAndRecovery(t *testing.T) {
 	if len(visible) != 0 {
 		t.Fatal("hidden entries exposed", visible)
 	}
-	backup, err := l.TrashList(ctx)
+	backup, err := trash.List(ctx, l.root)
 	must(err)
 	if len(backup) != 1 || backup[0].Path[0] != "renamed" {
 		t.Fatal(backup)
@@ -129,7 +131,7 @@ func TestTrashConflictAndRecovery(t *testing.T) {
 			t.Fatal("changed data")
 		}
 	}
-	empty, err := l.TrashList(ctx)
+	empty, err := trash.List(ctx, l.root)
 	must(err)
 	if len(empty) != 0 {
 		t.Fatal("stale entry")
@@ -138,13 +140,13 @@ func TestTrashConflictAndRecovery(t *testing.T) {
 func TestPathRestrictions(t *testing.T) {
 	l := testLocal(t)
 	ctx := t.Context()
-	if err := l.root.Mkdir(trashName, 0700); err != nil {
+	if err := l.root.Mkdir(trash.DirName, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.root.Symlink(trashName, "alias"); err != nil {
+	if err := l.root.Symlink(trash.DirName, "alias"); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{trashName, "alias", "../outside", ".", "..", "bad/name", ""} {
+	for _, name := range []string{trash.DirName, "alias", "../outside", ".", "..", "bad/name", ""} {
 		if _, err := l.List(ctx, plugins.Input{Path: []string{name}}); err == nil {
 			t.Fatal(name)
 		}
@@ -155,7 +157,7 @@ func TestPathRestrictions(t *testing.T) {
 			t.Fatal(name)
 		}
 	}
-	if l.Import(ctx, nil, trashName, nil) == nil || l.Trash([]string{trashName}) == nil || l.Restore("../invalid") == nil {
+	if l.Import(ctx, nil, trash.DirName, nil) == nil || l.Trash([]string{trash.DirName}) == nil || l.Restore("../invalid") == nil {
 		t.Fatal("reserved name accepted")
 	}
 }
@@ -185,5 +187,106 @@ func TestUploadRequiresSessionAndRefusesOverwrite(t *testing.T) {
 	}
 	if b, err := l.root.ReadFile("file"); err != nil || string(b) != "saved" {
 		t.Fatal(err)
+	}
+}
+
+func TestHeavySlotsIsolatedFromFastSlots(t *testing.T) {
+	db, _ := newTestDB(t)
+	if _, err := db.Exec("INSERT INTO files_sessions VALUES ($1,'a',9999999999)", tokenHash("slot-test")); err != nil {
+		t.Fatal(err)
+	}
+	l := testLocal(t)
+	s := testServer(t, db, l)
+	if cap(s.slots) != 16 || cap(s.heavySlots) != 4 {
+		t.Fatalf("unexpected slot capacities: slots=%d heavySlots=%d", cap(s.slots), cap(s.heavySlots))
+	}
+	// Saturate all heavySlots.
+	for range cap(s.heavySlots) {
+		s.heavySlots <- struct{}{}
+	}
+	defer func() {
+		for range cap(s.heavySlots) {
+			<-s.heavySlots
+		}
+	}()
+
+	h := s.handler()
+	post := func(path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.Header.Set("X-Requested-With", "XMLHttpRequest")
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(&http.Cookie{Name: "files_session", Value: "slot-test"})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+
+	// Heavy search must return 429 while heavySlots are saturated.
+	if rec := post("/api/library/search", `{"path":[],"query":"a"}`); rec.Code != 429 {
+		t.Fatalf("expected 429 for saturated heavy search, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// Fast list must still succeed with 200.
+	if rec := post("/api/providers/local/list", `{"path":[]}`); rec.Code != 200 {
+		t.Fatalf("expected 200 for fast list while heavySlots full, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCopyStagesUnlockedAndLocksOnlyCommit(t *testing.T) {
+	l := testLocal(t)
+	ctx := t.Context()
+	if err := l.root.MkdirAll("src/sub", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.root.WriteFile("src/sub/data.txt", []byte("payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.root.Mkdir("dest", 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	mu.Lock()
+	done := make(chan error, 1)
+	go func() {
+		done <- l.copyWithLock(ctx, []string{"src"}, []string{"dest"}, &mu)
+	}()
+
+	// Wait until staging directory appears while mu is still locked.
+	stagedFound := false
+	for !stagedFound {
+		select {
+		case err := <-done:
+			t.Fatalf("copy finished before commit mutex released: %v", err)
+		default:
+		}
+		f, err := l.root.Open("dest")
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries, err := f.ReadDir(-1)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".files-copy-") {
+				if b, err := l.root.ReadFile("dest/" + e.Name() + "/sub/data.txt"); err == nil && string(b) == "payload" {
+					stagedFound = true
+				}
+			}
+		}
+	}
+
+	// Destination must not be published until mu is unlocked.
+	if _, err := l.root.Stat("dest/src"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("destination published before commit lock acquired: %v", err)
+	}
+	mu.Unlock()
+
+	if err := <-done; err != nil {
+		t.Fatalf("copyWithLock failed: %v", err)
+	}
+	if b, err := l.root.ReadFile("dest/src/sub/data.txt"); err != nil || string(b) != "payload" {
+		t.Fatalf("unexpected copied file: %q %v", b, err)
 	}
 }

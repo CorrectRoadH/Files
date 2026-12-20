@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/CorrectRoadH/Files/internal/fsroot"
+	"github.com/CorrectRoadH/Files/internal/httpx"
 	"github.com/CorrectRoadH/Files/internal/identity"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -150,7 +152,7 @@ func scan(row scanner) (share, error) {
 		return h, err
 	}
 	d := &h.data
-	if json.Unmarshal([]byte(raw), d) != nil || len(d.Path) == 0 || !valid(d.Path) || d.Identity == "" {
+	if json.Unmarshal([]byte(raw), d) != nil || len(d.Path) == 0 || !fsroot.LocalPath(d.Path) || d.Identity == "" {
 		return h, errors.New("分享记录无效")
 	}
 	h.Name = d.Path[len(d.Path)-1]
@@ -167,13 +169,9 @@ func digest(token string) string { v := sha256.Sum256([]byte(token)); return hex
 
 type object map[string]any
 
-func respond(w http.ResponseWriter, status int, data any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(data)
-}
-func fail(w http.ResponseWriter, status int, msg string) { respond(w, status, object{"error": msg}) }
-func denied(w http.ResponseWriter)                       { fail(w, 403, "分享不可用或没有访问权限") }
+func respond(w http.ResponseWriter, status int, data any) { httpx.Send(w, status, data) }
+func fail(w http.ResponseWriter, status int, msg string)  { httpx.Fail(w, status, msg) }
+func denied(w http.ResponseWriter)                        { httpx.Fail(w, 403, "分享不可用或没有访问权限") }
 
 func (s *Service) parse(w http.ResponseWriter, r *http.Request, binary bool) (input, string, bool) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -210,10 +208,8 @@ func (s *Service) parse(w http.ResponseWriter, r *http.Request, binary bool) (in
 		denied(w)
 		return in, "", false
 	}
-	dec := json.NewDecoder(body)
-	dec.DisallowUnknownFields()
-	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || !valid(in.Path) || len(in.Password) > 72 {
-		fail(w, 400, "请检查请求内容，密码最多 72 字节")
+	if !httpx.DecodeReader(body, &in) || !fsroot.LocalPath(in.Path) || len(in.Password) > 72 {
+		httpx.Fail(w, 400, "请检查请求内容，密码最多 72 字节")
 		return in, "", false
 	}
 	return in, base, true
@@ -226,7 +222,7 @@ func (s *Service) manage(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := s.auth.Authenticate(r)
 	if err != nil || p.Token {
-		fail(w, 401, "请先登录")
+		httpx.Fail(w, 401, "请先登录")
 		return
 	}
 	ctx := r.Context()
@@ -270,7 +266,7 @@ func (s *Service) manage(w http.ResponseWriter, r *http.Request) {
 			f.Close()
 			visible = append(visible, h)
 		}
-		respond(w, 200, object{"sent": sent, "received": visible})
+		httpx.Send(w, 200, object{"sent": sent, "received": visible})
 	case "revoke":
 		res, err := s.db.ExecContext(ctx, "DELETE FROM files_shares WHERE id=$1 AND owner_name=$2", in.ID, p.Username)
 		if err != nil {
@@ -281,15 +277,15 @@ func (s *Service) manage(w http.ResponseWriter, r *http.Request) {
 			denied(w)
 			return
 		}
-		respond(w, 200, object{})
+		httpx.Send(w, 200, object{})
 	case "create":
 		if len(in.Path) == 0 || !active(in.Expires) || in.Recipient == p.Username {
-			fail(w, 400, "请检查分享对象和有效期")
+			httpx.Fail(w, 400, "请检查分享对象和有效期")
 			return
 		}
 		if in.Recipient != "" {
 			if _, err := s.auth.Lookup(ctx, in.Recipient); err != nil {
-				fail(w, 400, "接收账号不可用")
+				httpx.Fail(w, 400, "接收账号不可用")
 				return
 			}
 		}
@@ -307,7 +303,7 @@ func (s *Service) manage(w http.ResponseWriter, r *http.Request) {
 			case s.slots <- struct{}{}:
 				defer func() { <-s.slots }()
 			default:
-				fail(w, 429, "请稍后再试")
+				httpx.Fail(w, 429, "请稍后再试")
 				return
 			}
 			hash, err = bcrypt.GenerateFromPassword([]byte(in.Password), 12)
@@ -323,7 +319,7 @@ func (s *Service) manage(w http.ResponseWriter, r *http.Request) {
 			denied(w)
 			return
 		}
-		respond(w, 200, object{"id": key, "url": base + "/#/share/" + token})
+		httpx.Send(w, 200, object{"id": key, "url": base + "/#/share/" + token})
 	default:
 		denied(w)
 	}

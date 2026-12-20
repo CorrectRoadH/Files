@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/CorrectRoadH/Files/internal/httpx"
 	"github.com/CorrectRoadH/Files/internal/trash"
 	"github.com/CorrectRoadH/Files/internal/uploads"
 	"github.com/CorrectRoadH/Files/plugins"
@@ -19,8 +20,8 @@ func (s *server) chunks(w http.ResponseWriter, r *http.Request, a account) {
 		Size         int64
 	}
 	op := r.PathValue("action")
-	if op != "chunk" && !decode(r, &in) {
-		badInput(w)
+	if op != "chunk" && !httpx.Decode(r, &in) {
+		httpx.BadInput(w)
 		return
 	}
 	var out any
@@ -29,14 +30,14 @@ func (s *server) chunks(w http.ResponseWriter, r *http.Request, a account) {
 	case "create":
 		path := slices.Concat(in.Dir, in.RelPath)
 		if !a.allow(path, "write") {
-			deny(w)
+			httpx.Deny(w)
 			return
 		}
 		out, err = s.uploads.Create(a.Username, a.Root, in.Dir, in.RelPath, in.Size)
 	case "chunk":
 		offset, e := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
 		if e != nil || offset < 0 {
-			badInput(w)
+			httpx.BadInput(w)
 			return
 		}
 		out, err = s.uploads.Append(ctx, a.Username, a.Root, r.URL.Query().Get("id"), offset, http.MaxBytesReader(w, r.Body, 8<<20))
@@ -53,15 +54,15 @@ func (s *server) chunks(w http.ResponseWriter, r *http.Request, a account) {
 		}
 		out = path
 	default:
-		badInput(w)
+		httpx.BadInput(w)
 		return
 	}
 	if errors.Is(err, uploads.ErrOffsetMismatch) || errors.Is(err, uploads.ErrIncomplete) {
-		fail(w, 409, "进度已变化，请继续上传")
+		httpx.Fail(w, 409, "进度已变化，请继续上传")
 		return
 	}
 	if errors.Is(err, uploads.ErrNotFound) {
-		fail(w, 404, "上传会话不存在或已过期")
+		httpx.Fail(w, 404, "上传会话不存在或已过期")
 		return
 	}
 	result(w, out, err)
@@ -69,7 +70,7 @@ func (s *server) chunks(w http.ResponseWriter, r *http.Request, a account) {
 
 func (s *server) trashAPI(w http.ResponseWriter, r *http.Request, a account, in plugins.Input) {
 	if a.Conservative() || !a.allow(nil, "delete") || a.Token {
-		deny(w)
+		httpx.Deny(w)
 		return
 	}
 	root, ctx := a.local.root, r.Context()
@@ -79,14 +80,14 @@ func (s *server) trashAPI(w http.ResponseWriter, r *http.Request, a account, in 
 		result(w, list, e)
 	case "trash-entries":
 		if !a.allow(nil, "download") {
-			deny(w)
+			httpx.Deny(w)
 			return
 		}
 		list, e := trash.ListEntries(ctx, root, in.ID, in.Path)
 		result(w, list, e)
 	case "trash-text":
 		if !a.allow(nil, "download") {
-			deny(w)
+			httpx.Deny(w)
 			return
 		}
 		text, e := trash.ReadText(ctx, root, in.ID, in.Path)
@@ -103,7 +104,7 @@ func (s *server) trashAPI(w http.ResponseWriter, r *http.Request, a account, in 
 		result(w, outcome, e)
 	case "trash-restore-to":
 		if !a.allow(in.Destination, "write") || !a.allow(nil, "download") {
-			deny(w)
+			httpx.Deny(w)
 			return
 		}
 		s.mutations.Lock()
@@ -114,6 +115,6 @@ func (s *server) trashAPI(w http.ResponseWriter, r *http.Request, a account, in 
 		}
 		result(w, path, e)
 	default:
-		badInput(w)
+		httpx.BadInput(w)
 	}
 }

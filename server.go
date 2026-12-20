@@ -7,9 +7,7 @@ import (
 	"database/sql"
 	"embed"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -18,6 +16,8 @@ import (
 	"sync"
 
 	"github.com/CorrectRoadH/Files/internal/documents"
+	"github.com/CorrectRoadH/Files/internal/fsroot"
+	"github.com/CorrectRoadH/Files/internal/httpx"
 	"github.com/CorrectRoadH/Files/internal/identity"
 	"github.com/CorrectRoadH/Files/internal/sharing"
 	"github.com/CorrectRoadH/Files/internal/uploads"
@@ -28,22 +28,23 @@ import (
 var assets embed.FS
 
 type server struct {
-	uploads   *uploads.Manager
-	stage     string
-	db        *sql.DB
-	local     Local
-	auth      *identity.Service
-	shares    *sharing.Service
-	docs      documents.Service
-	apps      *plugins.Manager
-	adapters  map[string]adapter
-	transport plugins.Transport
-	jobs      *jobQueue
-	slots     chan struct{}
-	mutations sync.Mutex
-	ctx       context.Context
-	cancel    context.CancelFunc
-	workers   sync.WaitGroup
+	uploads    *uploads.Manager
+	stage      string
+	db         *sql.DB
+	local      Local
+	auth       *identity.Service
+	shares     *sharing.Service
+	docs       documents.Service
+	apps       *plugins.Manager
+	adapters   map[string]adapter
+	transport  plugins.Transport
+	jobs       *jobQueue
+	slots      chan struct{}
+	heavySlots chan struct{}
+	mutations  sync.Mutex
+	ctx        context.Context
+	cancel     context.CancelFunc
+	workers    sync.WaitGroup
 }
 
 func newServer(db *sql.DB, l Local) (*server, error) {
@@ -69,7 +70,22 @@ func newServer(db *sql.DB, l Local) (*server, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &server{adapters: adapters, uploads: uploader, stage: stage, db: db, local: l, auth: auth, shares: shares, apps: plugins.NewManager(db, os.Getenv("FILES_PLUGIN_ORIGINS")), transport: plugins.Transport{Binary: os.Getenv("RCLONE_BIN")}, jobs: newJobQueue(db), slots: make(chan struct{}, 8), ctx: ctx, cancel: cancel}, nil
+	return &server{
+		adapters:   adapters,
+		uploads:    uploader,
+		stage:      stage,
+		db:         db,
+		local:      l,
+		auth:       auth,
+		shares:     shares,
+		apps:       plugins.NewManager(db, os.Getenv("FILES_PLUGIN_ORIGINS")),
+		transport:  plugins.Transport{Binary: os.Getenv("RCLONE_BIN")},
+		jobs:       newJobQueue(db),
+		slots:      make(chan struct{}, 16),
+		heavySlots: make(chan struct{}, 4),
+		ctx:        ctx,
+		cancel:     cancel,
+	}, nil
 }
 func (s *server) close() {
 	s.cancel()
@@ -81,31 +97,23 @@ func (s *server) close() {
 
 func randomID() string            { var b [32]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
 func tokenHash(raw string) string { h := sha256.Sum256([]byte(raw)); return hex.EncodeToString(h[:]) }
-func send(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v)
-}
-func fail(w http.ResponseWriter, status int, msg string) {
-	send(w, status, map[string]string{"error": msg})
-}
-func deny(w http.ResponseWriter)     { fail(w, 403, "没有此操作的权限") }
-func badInput(w http.ResponseWriter) { fail(w, 400, "路径或参数无效") }
-func decode(r *http.Request, out any) bool {
-	d := json.NewDecoder(r.Body)
-	d.DisallowUnknownFields()
-	return d.Decode(out) == nil && d.Decode(new(any)) == io.EOF
-}
+
+// Thin delegates for sibling package-main files outside this refactor.
+func send(w http.ResponseWriter, status int, v any)      { httpx.Send(w, status, v) }
+func fail(w http.ResponseWriter, status int, msg string) { httpx.Fail(w, status, msg) }
+func deny(w http.ResponseWriter)                         { httpx.Deny(w) }
+func badInput(w http.ResponseWriter)                     { httpx.BadInput(w) }
+func decode(r *http.Request, out any) bool               { return httpx.Decode(r, out) }
 
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { send(w, 200, map[string]string{"status": "ok"}) })
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { httpx.Send(w, 200, map[string]string{"status": "ok"}) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if s.db.PingContext(r.Context()) != nil {
-			fail(w, 503, "database unavailable")
+			httpx.Fail(w, 503, "database unavailable")
 			return
 		}
-		send(w, 200, map[string]string{"status": "ready"})
+		httpx.Send(w, 200, map[string]string{"status": "ready"})
 	})
 	s.auth.Register(mux)
 	s.shares.Register(mux)
@@ -132,7 +140,7 @@ type account struct {
 }
 
 func (s *server) scope(p identity.Principal) (account, error) {
-	if !p.Admin && len(p.Root) == 0 || !localPath(p.Root) {
+	if !p.Admin && len(p.Root) == 0 || !fsroot.LocalPath(p.Root) {
 		return account{}, plugins.ErrDenied
 	}
 	root, e := s.local.directory(p.Root)
@@ -142,7 +150,7 @@ func (s *server) scope(p identity.Principal) (account, error) {
 	return account{p, Local{root}}, nil
 }
 func (a account) allow(path []string, action string) bool {
-	if !localPath(path) || !a.Allow(path, action) {
+	if !fsroot.LocalPath(path) || !a.Allow(path, action) {
 		return false
 	}
 	for i := 0; i <= len(path); i++ {
@@ -165,12 +173,12 @@ func (a account) adminBrowser() bool { return a.Admin && !a.Token }
 func (s *server) authenticate(w http.ResponseWriter, r *http.Request) (account, bool) {
 	p, e := s.auth.Authenticate(r)
 	if e != nil {
-		fail(w, 401, "请登录")
+		httpx.Fail(w, 401, "请登录")
 		return account{}, false
 	}
 	a, e := s.scope(p)
 	if e != nil {
-		deny(w)
+		httpx.Deny(w)
 		return account{}, false
 	}
 	return a, true
@@ -181,7 +189,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	action, id := r.PathValue("action"), r.PathValue("id")
 	upload := id == "local" && action == "upload" || r.URL.Path == "/api/uploads/chunk"
 	if upload && media != "application/octet-stream" || !upload && media != "application/json" || r.Header.Get("X-Requested-With") != "XMLHttpRequest" {
-		deny(w)
+		httpx.Deny(w)
 		return
 	}
 	if !upload && !strings.HasPrefix(r.URL.Path, "/api/documents/") {
@@ -192,7 +200,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		if user, ok := s.auth.Login(w, r); ok {
 			p, e := s.auth.Lookup(ctx, user)
 			if e != nil {
-				deny(w)
+				httpx.Deny(w)
 				return
 			}
 			s.session(ctx, w, p)
@@ -211,22 +219,29 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	case "/api/logout":
 		c, e := r.Cookie("files_session")
 		if a.Token || e != nil {
-			deny(w)
+			httpx.Deny(w)
 			return
 		}
 		if _, e = s.db.ExecContext(ctx, "DELETE FROM files_sessions WHERE token=$1", tokenHash(c.Value)); e != nil {
-			fail(w, 500, "退出失败")
+			httpx.Fail(w, 500, "退出失败")
 			return
 		}
 		http.SetCookie(w, &http.Cookie{Name: "files_session", Path: "/", HttpOnly: true, MaxAge: -1})
-		send(w, 200, true)
+		httpx.Send(w, 200, true)
 		return
 	}
+	pool := s.slots
+	if r.Pattern == "POST /api/library/{action}" {
+		switch action {
+		case "search", "zip", "extract", "archive":
+			pool = s.heavySlots
+		}
+	}
 	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
+	case pool <- struct{}{}:
+		defer func() { <-pool }()
 	default:
-		fail(w, 429, "请求较多，请稍后重试")
+		httpx.Fail(w, 429, "请求较多，请稍后重试")
 		return
 	}
 	switch r.Pattern {
@@ -256,7 +271,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		s.jobAPI(w, r, a)
 	case "POST /api/plugins/{action}":
 		if !a.adminBrowser() {
-			deny(w)
+			httpx.Deny(w)
 			return
 		}
 		s.pluginAPI(w, r, a)
@@ -266,8 +281,8 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var in plugins.Input
-		if !decode(r, &in) || !plugins.ValidPath(in.Path) || !localPath(in.Destination) {
-			badInput(w)
+		if !httpx.Decode(r, &in) || !fsroot.ValidPath(in.Path) || !fsroot.LocalPath(in.Destination) {
+			httpx.BadInput(w)
 			return
 		}
 		if id == "local" {
@@ -275,12 +290,12 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !a.adminBrowser() {
-			deny(w)
+			httpx.Deny(w)
 			return
 		}
 		s.remoteAPI(w, r, a, id, in)
 	default:
-		fail(w, 404, "接口不存在")
+		httpx.Fail(w, 404, "接口不存在")
 	}
 }
 
@@ -294,7 +309,7 @@ func (s *server) session(ctx context.Context, w http.ResponseWriter, p identity.
 		var e error
 		apps, e = s.apps.Installed(ctx, p.Username)
 		if e != nil {
-			fail(w, 500, "无法加载插件")
+			httpx.Fail(w, 500, "无法加载插件")
 			return
 		}
 		for _, app := range apps {
@@ -303,26 +318,26 @@ func (s *server) session(ctx context.Context, w http.ResponseWriter, p identity.
 			}
 			locations, e := s.apps.Data(p.Username, app.ID, app.Revision).Locations(ctx)
 			if e != nil {
-				fail(w, 500, "无法读取插件配置")
+				httpx.Fail(w, 500, "无法读取插件配置")
 				return
 			}
 			caps = append(caps, plugins.Capability{ID: app.ID, Label: app.Name, Manifest: &app.Manifest, Enabled: true, Configurable: len(app.Fields) > 0 || app.Provider, Locations: locations, Importable: app.Provider, Revision: app.Revision})
 		}
 	}
-	send(w, 200, map[string]any{"user": p.Username, "admin": a.adminBrowser(), "providers": caps, "apps": apps, "canRemember": a.adminBrowser() && plugins.CanRemember(), "rights": a.rights(nil), "restricted": a.Conservative()})
+	httpx.Send(w, 200, map[string]any{"user": p.Username, "admin": a.adminBrowser(), "providers": caps, "apps": apps, "canRemember": a.adminBrowser() && plugins.CanRemember(), "rights": a.rights(nil), "restricted": a.Conservative()})
 }
 
 func pluginFailure(w http.ResponseWriter, e error) {
 	switch {
 	case errors.Is(e, plugins.ErrStale):
-		fail(w, 409, e.Error())
+		httpx.Fail(w, 409, e.Error())
 	case errors.Is(e, plugins.ErrDenied):
-		deny(w)
+		httpx.Deny(w)
 	case errors.Is(e, plugins.ErrUnavailable), errors.Is(e, plugins.ErrQuota), errors.Is(e, plugins.ErrSecret):
-		fail(w, 422, e.Error())
+		httpx.Fail(w, 422, e.Error())
 	case errors.Is(e, context.Canceled), errors.Is(e, context.DeadlineExceeded):
-		fail(w, 408, "插件请求已取消或超时")
+		httpx.Fail(w, 408, "插件请求已取消或超时")
 	default:
-		fail(w, 422, "插件操作失败，请检查来源、版本、输入和权限")
+		httpx.Fail(w, 422, "插件操作失败，请检查来源、版本、输入和权限")
 	}
 }

@@ -8,8 +8,10 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 
+	"github.com/CorrectRoadH/Files/internal/fsroot"
 	"github.com/CorrectRoadH/Files/plugins"
 	"golang.org/x/sys/unix"
 )
@@ -29,7 +31,7 @@ var errIncompleteCopy = errors.New("目录包含不可访问的条目、链接�
 // The browser omits unsupported entries. A copy must not appear successful
 // when it silently drops a user file. Never copy Files' own working data.
 func (l Local) entries(ctx context.Context, path []string, copying bool) ([]plugins.Entry, error) {
-	if !localPath(path) {
+	if !fsroot.LocalPath(path) {
 		return nil, plugins.ErrInvalid
 	}
 	dir, err := l.directory(path)
@@ -58,7 +60,7 @@ func (l Local) entries(ctx context.Context, path []string, copying bool) ([]plug
 			continue
 		}
 		info, err := dir.Lstat(item.Name())
-		if err == nil && plugins.Segment(item.Name()) && (info.IsDir() || info.Mode().IsRegular()) {
+		if err == nil && fsroot.Segment(item.Name()) && (info.IsDir() || info.Mode().IsRegular()) {
 			if info.Mode().Perm() == 0 {
 				if copying {
 					return nil, errIncompleteCopy
@@ -87,7 +89,13 @@ func (l Local) stat(path []string) (plugins.Entry, error) {
 	}
 	defer dir.Close()
 	st, e := dir.Lstat(name)
-	if e != nil || !st.IsDir() && !st.Mode().IsRegular() {
+	if e != nil {
+		if errors.Is(e, os.ErrNotExist) || errors.Is(e, os.ErrPermission) {
+			return plugins.Entry{}, e
+		}
+		return plugins.Entry{}, plugins.ErrInvalid
+	}
+	if !st.IsDir() && !st.Mode().IsRegular() {
 		return plugins.Entry{}, plugins.ErrInvalid
 	}
 	return fileInfo(st), nil
@@ -99,7 +107,13 @@ func (l Local) open(path []string) (*os.File, plugins.Entry, error) {
 	}
 	defer dir.Close()
 	st, e := dir.Lstat(name)
-	if e != nil || !st.Mode().IsRegular() {
+	if e != nil {
+		if errors.Is(e, os.ErrNotExist) || errors.Is(e, os.ErrPermission) {
+			return nil, plugins.Entry{}, e
+		}
+		return nil, plugins.Entry{}, plugins.ErrInvalid
+	}
+	if !st.Mode().IsRegular() {
 		return nil, plugins.Entry{}, plugins.ErrInvalid
 	}
 	f, e := dir.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
@@ -149,7 +163,11 @@ func (g guardedReader) Read(p []byte) (int, error) {
 	return g.r.Read(p)
 }
 func (l Local) publish(ctx context.Context, destination []string, name string, input io.Reader, size int64) error {
-	if !localPath(appendCopy(destination, name)) {
+	return l.publishWithLock(ctx, destination, name, input, size, nil)
+}
+
+func (l Local) publishWithLock(ctx context.Context, destination []string, name string, input io.Reader, size int64, commitMu *sync.Mutex) error {
+	if !fsroot.LocalPath(appendCopy(destination, name)) {
 		return plugins.ErrInvalid
 	}
 	dir, e := l.directory(destination)
@@ -177,10 +195,17 @@ func (l Local) publish(ctx context.Context, destination []string, name string, i
 	if size >= 0 && n != size {
 		return plugins.ErrInvalid
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if commitMu != nil {
+		commitMu.Lock()
 	}
-	return dir.Link(tmp, name)
+	e = ctx.Err()
+	if e == nil {
+		e = dir.Link(tmp, name)
+	}
+	if commitMu != nil {
+		commitMu.Unlock()
+	}
+	return e
 }
 func appendCopy(path []string, name string) []string {
 	return append(append([]string{}, path...), name)

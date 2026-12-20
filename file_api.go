@@ -12,10 +12,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/CorrectRoadH/Files/internal/documents"
+	"github.com/CorrectRoadH/Files/internal/fsroot"
+	"github.com/CorrectRoadH/Files/internal/httpx"
 	"github.com/CorrectRoadH/Files/internal/library"
 	"github.com/CorrectRoadH/Files/internal/media"
+	"github.com/CorrectRoadH/Files/internal/trash"
 	"github.com/CorrectRoadH/Files/plugins"
 )
 
@@ -23,19 +27,19 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request, a account) {
 	dir := r.URL.Query()["dir"]
 	name := r.URL.Query().Get("name")
 	path := appendCopy(dir, name)
-	if !localPath(path) {
-		badInput(w)
+	if !fsroot.LocalPath(path) {
+		httpx.BadInput(w)
 		return
 	}
 	if !a.allow(path, "write") {
-		deny(w)
+		httpx.Deny(w)
 		return
 	}
 	const maxUpload = 16 << 30
 	err := a.local.publish(r.Context(), dir, name, http.MaxBytesReader(w, r.Body, maxUpload), r.ContentLength)
 	var large *http.MaxBytesError
 	if errors.As(err, &large) {
-		fail(w, 413, "文件超过 16 GiB")
+		httpx.Fail(w, 413, "文件超过 16 GiB")
 		return
 	}
 	if err == nil {
@@ -46,12 +50,12 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request, a account) {
 
 func (s *server) localAPI(w http.ResponseWriter, r *http.Request, a account, in plugins.Input) {
 	ctx, action := r.Context(), r.PathValue("action")
-	if !localPath(in.Path) {
-		badInput(w)
+	if !fsroot.LocalPath(in.Path) {
+		httpx.BadInput(w)
 		return
 	}
 	if !a.allow(in.Path, "read") {
-		deny(w)
+		httpx.Deny(w)
 		return
 	}
 	l := a.local
@@ -74,10 +78,10 @@ func (s *server) localAPI(w http.ResponseWriter, r *http.Request, a account, in 
 			}
 			filtered = append(filtered, entry)
 		}
-		send(w, 200, filtered)
+		httpx.Send(w, 200, filtered)
 	case "read":
 		if !a.allow(in.Path, "download") {
-			deny(w)
+			httpx.Deny(w)
 			return
 		}
 		f, item, e := l.open(in.Path)
@@ -87,7 +91,7 @@ func (s *server) localAPI(w http.ResponseWriter, r *http.Request, a account, in 
 		}
 		defer f.Close()
 		if item.Size != in.Size {
-			fail(w, 409, "文件已改变，请刷新目录")
+			httpx.Fail(w, 409, "文件已改变，请刷新目录")
 			return
 		}
 		attachment(w, item.Name)
@@ -96,36 +100,44 @@ func (s *server) localAPI(w http.ResponseWriter, r *http.Request, a account, in 
 	case "trash-list", "trash-entries", "trash-text", "trash-restore-to", "trash-purge", "trash-empty":
 		s.trashAPI(w, r, a, in)
 	case "restore":
-		if a.Conservative() || a.Token || !a.allow(nil, "write") || !a.allow(nil, "delete") || !trashID.MatchString(in.ID) {
-			deny(w)
+		if a.Conservative() || a.Token || !a.allow(nil, "write") || !a.allow(nil, "delete") || !trash.ValidID(in.ID) {
+			httpx.Deny(w)
 			return
 		}
 		s.mutations.Lock()
-		slot, e := descend(l.root, []string{trashName, in.ID})
+		meta, e := trash.Inspect(l.root, in.ID)
 		if e != nil {
 			s.mutations.Unlock()
 			result(w, nil, e)
 			return
 		}
-		meta, e := trashRecord(slot, in.ID)
-		slot.Close()
-		if e != nil || !a.allow(meta.Path, "write") {
+		if !a.allow(meta.Path, "write") {
 			s.mutations.Unlock()
-			deny(w)
+			httpx.Deny(w)
 			return
 		}
-		e = l.Restore(in.ID)
+		restored, e := trash.Restore(l.root, in.ID)
 		s.mutations.Unlock()
 		if e == nil {
-			s.fileEvent(a, "restored", meta.Path, nil)
+			s.fileEvent(a, "restored", restored, nil)
 		}
 		result(w, true, e)
-	case "mkdir", "move", "trash", "import":
+	case "mkdir", "move", "trash":
 		s.mutations.Lock()
 		ev, e := s.mutate(ctx, a, action, in.Path, in.Destination)
 		s.mutations.Unlock()
 		if errors.Is(e, plugins.ErrDenied) {
-			deny(w)
+			httpx.Deny(w)
+			return
+		}
+		if e == nil && ev.kind != "" {
+			s.fileEvent(a, ev.kind, ev.path, ev.to)
+		}
+		result(w, true, e)
+	case "import":
+		ev, e := s.importLocal(ctx, a, in.Path, in.Destination)
+		if errors.Is(e, plugins.ErrDenied) {
+			httpx.Deny(w)
 			return
 		}
 		if e == nil && ev.kind != "" {
@@ -133,14 +145,14 @@ func (s *server) localAPI(w http.ResponseWriter, r *http.Request, a account, in 
 		}
 		result(w, true, e)
 	default:
-		fail(w, 404, "未知操作")
+		httpx.Fail(w, 404, "未知操作")
 	}
 }
 
 // Check the effective target, including the basename added when copying
 // into a directory. Apply the same policy at submission, retry and execution.
 func (a account) canMutate(op string, item plugins.Entry, path, to []string) bool {
-	if len(path) == 0 || !a.allow(path, "read") || !localPath(to) || (a.Conservative() && (item.Directory || op == "trash")) {
+	if len(path) == 0 || !a.allow(path, "read") || !fsroot.LocalPath(to) || (a.Conservative() && (item.Directory || op == "trash")) {
 		return false
 	}
 	switch op {
@@ -161,7 +173,7 @@ type pendingEvent struct {
 }
 
 func (s *server) mutate(ctx context.Context, a account, op string, path, to []string) (pendingEvent, error) {
-	if len(path) == 0 || !a.allow(path, "read") || !localPath(to) {
+	if len(path) == 0 || !a.allow(path, "read") || !fsroot.LocalPath(to) {
 		return pendingEvent{}, plugins.ErrDenied
 	}
 	if op == "mkdir" {
@@ -200,18 +212,46 @@ func (s *server) mutate(ctx context.Context, a account, op string, path, to []st
 	return pendingEvent{}, e
 }
 
+// importLocal stages the copy unlocked and acquires s.mutations only for the
+// final atomic publication into the destination directory.
+func (s *server) importLocal(ctx context.Context, a account, path, to []string) (pendingEvent, error) {
+	if len(path) == 0 || !a.allow(path, "read") || !fsroot.LocalPath(to) {
+		return pendingEvent{}, plugins.ErrDenied
+	}
+	item, e := a.local.stat(path)
+	if e != nil {
+		return pendingEvent{}, e
+	}
+	if !a.canMutate("import", item, path, to) {
+		return pendingEvent{}, plugins.ErrDenied
+	}
+	dest := appendCopy(to, item.Name)
+	if e = a.local.copyItemWithLock(ctx, item, path, to, &s.mutations); e != nil {
+		return pendingEvent{}, e
+	}
+	return pendingEvent{kind: "created", path: dest}, nil
+}
+
 func (l Local) copy(ctx context.Context, path, dest []string) error {
+	return l.copyWithLock(ctx, path, dest, nil)
+}
+
+func (l Local) copyWithLock(ctx context.Context, path, dest []string, commitMu *sync.Mutex) error {
 	item, e := l.stat(path)
 	if e != nil {
 		return e
 	}
+	return l.copyItemWithLock(ctx, item, path, dest, commitMu)
+}
+
+func (l Local) copyItemWithLock(ctx context.Context, item plugins.Entry, path, dest []string, commitMu *sync.Mutex) error {
 	if !item.Directory {
 		f, st, e := l.open(path)
 		if e != nil {
 			return e
 		}
 		defer f.Close()
-		return l.publish(ctx, dest, item.Name, f, st.Size)
+		return l.publishWithLock(ctx, dest, item.Name, f, st.Size, commitMu)
 	}
 	if len(dest) >= len(path) && slices.Equal(dest[:len(path)], path) {
 		return plugins.ErrInvalid
@@ -226,7 +266,7 @@ func (l Local) copy(ctx context.Context, path, dest []string) error {
 		return e
 	}
 	defer parent.RemoveAll(tmp)
-	staged, e := descend(parent, []string{tmp})
+	staged, e := fsroot.Descend(parent, []string{tmp})
 	if e != nil {
 		return e
 	}
@@ -235,10 +275,17 @@ func (l Local) copy(ctx context.Context, path, dest []string) error {
 	if e = l.copyContents(ctx, path, Local{staged}, nil, len(dest)+1, &remaining); e != nil {
 		return e
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if commitMu != nil {
+		commitMu.Lock()
 	}
-	return move(parent, tmp, parent, item.Name)
+	e = ctx.Err()
+	if e == nil {
+		e = move(parent, tmp, parent, item.Name)
+	}
+	if commitMu != nil {
+		commitMu.Unlock()
+	}
+	return e
 }
 func (l Local) copyContents(ctx context.Context, path []string, staged Local, rel []string, depth int, remaining *int) error {
 	entries, e := l.entries(ctx, path, true)
@@ -284,13 +331,13 @@ func (s *server) library(w http.ResponseWriter, r *http.Request, a account) {
 		Query, Password    string
 		Content, Recursive bool
 	}
-	if !decode(r, &in) || !localPath(in.Path) || !localPath(in.Destination) {
-		badInput(w)
+	if !httpx.Decode(r, &in) || !fsroot.LocalPath(in.Path) || !fsroot.LocalPath(in.Destination) {
+		httpx.BadInput(w)
 		return
 	}
 	ctx, root, action := r.Context(), a.local.root, r.PathValue("action")
 	if !a.allow(in.Path, "read") {
-		deny(w)
+		httpx.Deny(w)
 		return
 	}
 	switch action {
@@ -299,7 +346,7 @@ func (s *server) library(w http.ResponseWriter, r *http.Request, a account) {
 		result(w, hits, e)
 	case "stat":
 		if in.Recursive && a.Conservative() {
-			deny(w)
+			httpx.Deny(w)
 			return
 		}
 		d, e := library.Stat(ctx, root, in.Path, in.Recursive)
@@ -311,25 +358,25 @@ func (s *server) library(w http.ResponseWriter, r *http.Request, a account) {
 		result(w, d, e)
 	case "archive", "extract":
 		if !a.allow(in.Path, "download") {
-			deny(w)
+			httpx.Deny(w)
 			return
 		}
 		if action == "archive" {
 			items, e := library.ArchiveWithPassword(ctx, root, in.Path, in.Password)
 			if errors.Is(e, library.ErrPasswordRequired) {
-				fail(w, 422, e.Error())
+				httpx.Fail(w, 422, e.Error())
 				return
 			}
 			result(w, items, e)
 			return
 		}
 		if a.Conservative() || len(in.Destination) == 0 || !a.allow(in.Destination, "write") {
-			deny(w)
+			httpx.Deny(w)
 			return
 		}
 		e := library.ExtractWithPassword(ctx, root, in.Path, in.Destination, in.Password)
 		if errors.Is(e, library.ErrPasswordRequired) {
-			fail(w, 422, e.Error())
+			httpx.Fail(w, 422, e.Error())
 			return
 		}
 		if e == nil {
@@ -338,16 +385,16 @@ func (s *server) library(w http.ResponseWriter, r *http.Request, a account) {
 		result(w, true, e)
 	case "zip":
 		if a.Conservative() || len(in.Paths) == 0 || len(in.Paths) > 500 {
-			deny(w)
+			httpx.Deny(w)
 			return
 		}
 		for _, path := range in.Paths {
 			if len(path) == 0 || !a.allow(path, "download") {
-				deny(w)
+				httpx.Deny(w)
 				return
 			}
 			if _, e := a.local.stat(path); e != nil {
-				badInput(w)
+				httpx.BadInput(w)
 				return
 			}
 		}
@@ -362,7 +409,7 @@ func (s *server) library(w http.ResponseWriter, r *http.Request, a account) {
 			result(w, nil, e)
 		}
 	default:
-		fail(w, 404, "未知操作")
+		httpx.Fail(w, 404, "未知操作")
 	}
 }
 
@@ -380,17 +427,17 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 	}
 	defer a.local.root.Close()
 	var path []string
-	if json.Unmarshal([]byte(r.URL.Query().Get("path")), &path) != nil || len(path) == 0 || !localPath(path) {
-		badInput(w)
+	if json.Unmarshal([]byte(r.URL.Query().Get("path")), &path) != nil || len(path) == 0 || !fsroot.LocalPath(path) {
+		httpx.BadInput(w)
 		return
 	}
 	if !a.allow(path, "download") {
-		deny(w)
+		httpx.Deny(w)
 		return
 	}
 	f, item, e := a.local.open(path)
 	if e != nil {
-		fail(w, 404, "文件不存在")
+		httpx.Fail(w, 404, "文件不存在")
 		return
 	}
 	defer f.Close()
@@ -403,7 +450,7 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 		} else {
 			kind := safeMedia(f, name)
 			if kind == "" {
-				fail(w, 415, "不支持的媒体格式")
+				httpx.Fail(w, 415, "不支持的媒体格式")
 				return
 			}
 			w.Header().Set("Content-Type", kind)
@@ -411,20 +458,20 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 		}
 		st, e := f.Stat()
 		if e != nil {
-			fail(w, 404, "文件无法读取")
+			httpx.Fail(w, 404, "文件无法读取")
 			return
 		}
 		http.ServeContent(w, r, name, st.ModTime(), f)
 	case "transcode":
 		if safeMedia(f, name) == "" {
-			fail(w, 415, "不支持的媒体格式")
+			httpx.Fail(w, 415, "不支持的媒体格式")
 			return
 		}
 		var startSec float64
 		if raw := r.URL.Query().Get("t"); raw != "" {
 			v, err := strconv.ParseFloat(raw, 64)
 			if err != nil || v < 0 || v > 86400 {
-				badInput(w)
+				httpx.BadInput(w)
 				return
 			}
 			startSec = v
@@ -433,7 +480,7 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'; base-uri 'none'")
 		out := &zipResponse{ResponseWriter: w}
 		if e := media.Transcode(ctx, f, name, startSec, out); e != nil && !out.sent {
-			fail(w, 422, "无法转码播放此媒体文件")
+			httpx.Fail(w, 422, "无法转码播放此媒体文件")
 		}
 	case "info":
 		data, e := media.Inspect(ctx, f, name)
@@ -457,20 +504,20 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 		} else {
 			track, err := strconv.Atoi(r.URL.Query().Get("track"))
 			if err != nil {
-				badInput(w)
+				httpx.BadInput(w)
 				return
 			}
 			data, e = media.Subtitle(ctx, f, name, track)
 			mimeType = "text/vtt; charset=utf-8"
 		}
 		if e != nil {
-			fail(w, 422, "无法读取媒体轨道或缩略图")
+			httpx.Fail(w, 422, "无法读取媒体轨道或缩略图")
 			return
 		}
 		w.Header().Set("Content-Type", mimeType)
 		w.Write(data)
 	default:
-		fail(w, 404, "接口不存在")
+		httpx.Fail(w, 404, "接口不存在")
 	}
 }
 func safeMedia(f *os.File, name string) string {
