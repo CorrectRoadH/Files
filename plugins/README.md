@@ -355,8 +355,8 @@ extensions/
 
 ### 方式二：集中式 `catalog.json` 目录（官方目录）
 
-1. 保持 `id` 稳定，递增三段版本号（如 `1.1.0`），新增脚本文件并保留旧版本文件。
-2. 更新 `plugins/catalog.json` 中的 `version`、`file`、`sha256`（`sha256sum` 计算）、`tags`（从官方白名单选择）与 `i18n`。
+1. 保持 `id` 稳定，直接更新该插件唯一的 `apps/<id>/index.ts`（线上只保留当前状态，不保留历史版本文件，历史变更由 Git 追踪）。
+2. 更新 `plugins/catalog.json` 中的 `version`、`file`（固定为 `apps/<id>/index.ts`）、`sha256`（`sha256sum` 计算）、`tags`（从官方白名单选择）与 `i18n`。
 3. 运行校验命令：
    ```bash
    make check-plugins && go vet ./... && go test -race -count=1 ./plugins/...

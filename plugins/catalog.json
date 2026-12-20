@@ -7,7 +7,7 @@
       "name": "SMB 共享",
       "description": "连接 NAS、Windows 或 Samba 服务器。共享名称留空即可浏览整台服务器的全部共享，需安装 rclone。",
       "version": "1.0.0",
-      "file": "apps/smb/1.0.0.ts",
+      "file": "apps/smb/index.ts",
       "sha256": "5f6a9daa50d7dd1578d585a6f2bf1a703543aa7fa447d5a0b0d8ec6c72a21618",
       "permissions": [
         "storage.smb"
@@ -95,7 +95,7 @@
       "name": "WebDAV",
       "description": "将 WebDAV 目录加入侧栏，浏览、预览和导入远程文件。需安装 rclone。",
       "version": "1.0.0",
-      "file": "apps/webdav/1.0.0.ts",
+      "file": "apps/webdav/index.ts",
       "sha256": "5f6a9daa50d7dd1578d585a6f2bf1a703543aa7fa447d5a0b0d8ec6c72a21618",
       "permissions": [
         "storage.webdav"
@@ -151,7 +151,7 @@
       "name": "S3 对象存储",
       "description": "浏览 S3 兼容存储桶并导入对象。需安装 rclone。",
       "version": "1.0.0",
-      "file": "apps/s3/1.0.0.ts",
+      "file": "apps/s3/index.ts",
       "sha256": "5f6a9daa50d7dd1578d585a6f2bf1a703543aa7fa447d5a0b0d8ec6c72a21618",
       "permissions": [
         "storage.s3"
@@ -226,7 +226,7 @@
       "name": "SHA-256 校验",
       "description": "对一个或多个文件进行流式校验。大文件自动进入任务列表。",
       "version": "1.0.0",
-      "file": "apps/checksum/1.0.0.ts",
+      "file": "apps/checksum/index.ts",
       "sha256": "85dc6ecb4057fb3bc0ebe4a138de5adb3c88c083736ed00420043c59ef8ccda7",
       "permissions": [
         "files.read"
@@ -266,7 +266,7 @@
       "name": "所选项目大小",
       "description": "递归统计所选文件和文件夹的字节总数。",
       "version": "1.0.0",
-      "file": "apps/selection-size/1.0.0.ts",
+      "file": "apps/selection-size/index.ts",
       "sha256": "739e416c6d8359fce1c7adc7e9b66e1017a1820ba5c1fc3cc06034184c01071b",
       "permissions": [
         "files.metadata"
@@ -304,7 +304,7 @@
       "name": "复制名称与路径",
       "description": "将名称或逻辑路径复制到剪贴板，并支持搜索、管理和重用最近复制记录。",
       "version": "1.0.0",
-      "file": "apps/clipboard/1.0.0.ts",
+      "file": "apps/clipboard/index.ts",
       "sha256": "5da9656c65362fa362cfd500cdbe9f15af8923d6591c9d3aaa66e7e4ca7c850f",
       "permissions": [
         "store"
@@ -417,7 +417,7 @@
       "name": "文件活动",
       "description": "查看最近的文件变化与任务，可单独设置显示条数。",
       "version": "1.0.0",
-      "file": "apps/inspector/1.0.0.ts",
+      "file": "apps/inspector/index.ts",
       "sha256": "bfe60721e437e18a2ca6f1736a5d7a7424569571db8c1fbb5817029b81fdc62d",
       "permissions": [
         "collections",
@@ -502,7 +502,7 @@
       "name": "EPUB 阅读器",
       "description": "按顺序阅读 EPUB 章节，记住每本书的阅读进度。",
       "version": "1.0.0",
-      "file": "apps/ebook/1.0.0.ts",
+      "file": "apps/ebook/index.ts",
       "sha256": "a1cff30c669e5ef2a446377b953561e54c5208bfafef704a4d2291179748d94e",
       "permissions": [
         "files.read",
@@ -536,7 +536,7 @@
       "name": "漫画阅读器",
       "description": "浏览并阅读 CBZ、CBR、CBT 漫画归档，提供封面缩略图、单页/条漫模式、键盘翻页、页码目录与阅读进度记忆。",
       "version": "1.0.0",
-      "file": "apps/comic/1.0.0.ts",
+      "file": "apps/comic/index.ts",
       "sha256": "63f99db7bad708678a2848ace2110229adc20bcb861576f7e9b2acf306fdf9d1",
       "permissions": [
         "files.read",
@@ -591,7 +591,7 @@
       "name": "Adobe 设计稿预览",
       "description": "无需外部设计软件，直接生成 PSD、PSB、AI 与 INDD 缩略图、高清画布缩放预览、Photoshop 图层检查，并支持一键导出为 PNG。",
       "version": "1.0.0",
-      "file": "apps/adobe/1.0.0.ts",
+      "file": "apps/adobe/index.ts",
       "sha256": "ea2fed3b5e8835336e6b7ea21ed2f863df426b1eee7bf3567b402b5bc9503054",
       "permissions": [
         "files.read",
@@ -650,7 +650,7 @@
       "name": "VeraCrypt 加密卷",
       "description": "创建、挂载并直接读写标准 VeraCrypt 加密卷（支持 .hc/.tc/.vc 及任意无后缀容器文件）。挂载后出现在左侧栏位置中，支持浏览、上传、编辑与一键锁定，无需 root 权限。",
       "version": "1.0.0",
-      "file": "apps/veracrypt/1.0.0.ts",
+      "file": "apps/veracrypt/index.ts",
       "sha256": "5efdc3a98edd57535f7c664c573de0559f0a916ae190191594f699118b45b45e",
       "permissions": [
         "storage.vault",
@@ -749,7 +749,7 @@
       "name": "重复文件查找",
       "description": "对选中的多个文件先按大小快筛，再以 SHA-256 精确分组，列出重复项、可释放空间并一键跳转所在目录。",
       "version": "1.0.0",
-      "file": "apps/duplicates/1.0.0.ts",
+      "file": "apps/duplicates/index.ts",
       "sha256": "db53cb73690046d40fa11c9689fff5bf8c7921c387d2b22c89efeb921dccd395",
       "permissions": [
         "files.read"
@@ -785,7 +785,7 @@
       "name": "空间占用分析",
       "description": "可视化分析所选目录/文件的空间占比排行、目录文件类型分布以及压缩包内部构成，支持一键进入目标目录。",
       "version": "1.0.0",
-      "file": "apps/disk-usage/1.0.0.ts",
+      "file": "apps/disk-usage/index.ts",
       "sha256": "f1ee37d27e3aa8896fcfeb70bd7059e7a0efde21b38c69410956958e02f0803d",
       "permissions": [
         "files.read",
@@ -869,7 +869,7 @@
       "name": "文本分析与对比",
       "description": "统计字数/行数与阅读耗时；支持 JSON 校验美化、CSV/TSV 表格预览、Markdown 大纲与双文件逐行对比。",
       "version": "1.0.0",
-      "file": "apps/text-tools/1.0.0.ts",
+      "file": "apps/text-tools/index.ts",
       "sha256": "51eacbc8456acbdcb86a88a344775aea754aeb710c64717d3ab12d884000384d",
       "permissions": [
         "files.read"
@@ -957,7 +957,7 @@
       "name": "文件备注与标签",
       "description": "不改动原文件即可为任意文件或目录添加备注与 #标签，已接入 ⌘K 全局搜索并支持一键跳转目录，移动/删除时自动同步。",
       "version": "1.0.0",
-      "file": "apps/file-notes/1.0.0.ts",
+      "file": "apps/file-notes/index.ts",
       "sha256": "67a68c100ebb390324bd8ee177b27fc578857311b1178bb98a9d5d2fca9fb545",
       "permissions": [
         "collections",
@@ -1055,7 +1055,7 @@
       "name": "批量重命名",
       "description": "支持模板编号（{name}、{n:3}、{ext}）、查找替换（含正则）与大小写风格转换，执行前完整预览并自动检测重名冲突。",
       "version": "1.0.0",
-      "file": "apps/batch-rename/1.0.0.ts",
+      "file": "apps/batch-rename/index.ts",
       "sha256": "5eea1c1ab2bac3e1ce26db6f4105f6ae108b7a6be1b0706ff8e201ed168212d6",
       "permissions": [
         "files.write"
