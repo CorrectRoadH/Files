@@ -1074,6 +1074,13 @@ export default function Workspace(props: {
     { enabled: () => filesActive() && selected().length > 0 },
   );
   createAppHotkey(
+    'files.copyPath',
+    () => {
+      copyPaths(selected());
+    },
+    { enabled: filesActive },
+  );
+  createAppHotkey(
     'files.cut',
     () => {
       const items = selected();
@@ -1332,6 +1339,44 @@ export default function Workspace(props: {
     if (preview()?.url) URL.revokeObjectURL(preview()!.url!);
   });
 
+  function copyPaths(items: Entry[]) {
+    const formatOne = (segs: string[]) =>
+      local()
+        ? '/' + segs.join('/')
+        : [remote()?.location.label || rootLabel(), ...segs].filter(Boolean).join('/');
+    const paths = items.length ? items.map((e) => formatOne(pathOf(e))) : [formatOne(path())];
+    const text = paths.join('\n');
+    const fallbackCopy = () => {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    };
+    const done = () =>
+      notify(paths.length === 1 ? '已复制路径：' + paths[0] : `已复制 ${paths.length} 条路径`);
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).then(done, () => {
+        try {
+          fallbackCopy();
+          done();
+        } catch {
+          notify('复制失败，请检查浏览器剪贴板权限');
+        }
+      });
+    } else {
+      try {
+        fallbackCopy();
+        done();
+      } catch {
+        notify('复制失败，请检查浏览器剪贴板权限');
+      }
+    }
+  }
+
   const menuCtx: MenuContext = {
     local,
     writable,
@@ -1369,43 +1414,7 @@ export default function Workspace(props: {
     zip,
     downloadMany,
     copyItems,
-    copyPaths: (items) => {
-      const formatOne = (segs: string[]) =>
-        local()
-          ? '/' + segs.join('/')
-          : [remote()?.location.label || rootLabel(), ...segs].filter(Boolean).join('/');
-      const paths = items.length ? items.map((e) => formatOne(pathOf(e))) : [formatOne(path())];
-      const text = paths.join('\n');
-      const fallbackCopy = () => {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-      };
-      const done = () =>
-        notify(paths.length === 1 ? '已复制路径：' + paths[0] : `已复制 ${paths.length} 条路径`);
-      if (navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(text).then(done, () => {
-          try {
-            fallbackCopy();
-            done();
-          } catch {
-            notify('复制失败，请检查浏览器剪贴板权限');
-          }
-        });
-      } else {
-        try {
-          fallbackCopy();
-          done();
-        } catch {
-          notify('复制失败，请检查浏览器剪贴板权限');
-        }
-      }
-    },
+    copyPaths,
     star,
     renderExtensions: (slot, items, nested) => (
       <ext.Actions

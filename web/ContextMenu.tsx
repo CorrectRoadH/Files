@@ -192,6 +192,9 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             >
               <ClipboardCopy />
               <span class="menu-item-label">复制当前路径</span>
+              <Show when={!props.compact}>
+                <Kbd hotkey={getEffectiveAppBinding('files.copyPath')} class="menu-kbd" />
+              </Show>
             </button>
             <button onClick={() => props.ctx.openDialog('info')}>
               <Info />
@@ -327,17 +330,18 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             </button>
           </Show>
         </Show>
-        <Show when={!props.compact}>
-          <button
-            onClick={() => {
-              props.ctx.closeMenu();
-              props.ctx.copyPaths(props.items);
-            }}
-          >
-            <ClipboardCopy />
-            <span class="menu-item-label">复制路径</span>
-          </button>
-        </Show>
+        <button
+          onClick={() => {
+            props.ctx.closeMenu();
+            props.ctx.copyPaths(props.items);
+          }}
+        >
+          <ClipboardCopy />
+          <span class="menu-item-label">复制路径</span>
+          <Show when={!props.compact}>
+            <Kbd hotkey={getEffectiveAppBinding('files.copyPath')} class="menu-kbd" />
+          </Show>
+        </button>
         <Show when={!props.compact && copyOK()}>
           <button onClick={() => props.ctx.copyItems(props.items, false)}>
             <Copy />

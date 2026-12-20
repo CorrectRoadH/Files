@@ -64,6 +64,10 @@ func openDB(ctx context.Context, driver, dsn string) (*sql.DB, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err == nil {
 		if _, err = tx.ExecContext(ctx, schema+identity.Schema()+plugins.Schema+jobsSchema); err == nil {
+			// Retire the built-in official clipboard plugin now that Copy Path is native.
+			_, err = tx.ExecContext(ctx, `DELETE FROM files_extensions WHERE id='clipboard' AND source=$1`, plugins.Official)
+		}
+		if err == nil {
 			err = tx.Commit()
 		} else {
 			tx.Rollback()

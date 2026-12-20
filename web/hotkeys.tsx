@@ -123,6 +123,12 @@ const APP_HOTKEY_DEFS = {
     meta: { name: '复制选中项', description: '复制所选文件或文件夹', group: 'files' },
     options: { ignoreInputs: true },
   },
+  'files.copyPath': {
+    hotkey: 'Mod+Shift+C' as Hotkey,
+    scope: 'files',
+    meta: { name: '复制路径', description: '将选中项目或当前目录的完整路径复制到剪贴板', group: 'files' },
+    options: { ignoreInputs: true },
+  },
   'files.cut': {
     hotkey: 'Mod+X' as Hotkey,
     scope: 'files',
