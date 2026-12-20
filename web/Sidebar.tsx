@@ -11,6 +11,8 @@ import {
   Puzzle,
   Search,
   Settings2,
+  Shield,
+  ShieldCheck,
   Star,
   Sun,
   SunMoon,
@@ -128,7 +130,9 @@ export default function Sidebar(props: {
                 each={provider.locations}
                 fallback={
                   <button onClick={() => props.onConfigure(provider.id)}>
-                    <Cloud />
+                    <Show when={provider.id === 'veracrypt'} fallback={<Cloud />}>
+                      <Shield />
+                    </Show>
                     <span>{provider.label}</span>
                     <Plus />
                   </button>
@@ -141,9 +145,16 @@ export default function Sidebar(props: {
                     title={provider.label + ' · ' + location.label}
                     onClick={() => props.onConnect(provider, location)}
                   >
-                    <Cloud />
+                    <Show
+                      when={provider.id === 'veracrypt'}
+                      fallback={<Cloud />}
+                    >
+                      <Show when={location.mounted} fallback={<Shield />}>
+                        <ShieldCheck />
+                      </Show>
+                    </Show>
                     <span>{location.label}</span>
-                    <Show when={props.remote?.location.id === location.id}>
+                    <Show when={props.remote?.location.id === location.id || location.mounted}>
                       <i />
                     </Show>
                   </button>

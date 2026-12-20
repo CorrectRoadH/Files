@@ -39,10 +39,19 @@ type Props = {
   onOpen: (entry: Entry) => void;
   onClose: () => void;
   actions?: JSX.Element;
+  mediaQuery?: { provider: string; location: string };
 };
-function source(route: string, directory: string[], name: string, track?: number) {
+function source(
+  route: string,
+  directory: string[],
+  name: string,
+  track?: number,
+  mediaQuery?: { provider: string; location: string },
+) {
   const query = new URLSearchParams({ path: JSON.stringify([...directory, name]) });
   if (track !== undefined) query.set('track', String(track));
+  if (mediaQuery?.provider) query.set('provider', mediaQuery.provider);
+  if (mediaQuery?.location) query.set('location', mediaQuery.location);
   return '/api/media/' + route + '?' + query;
 }
 function size(bytes: number) {
@@ -77,10 +86,10 @@ function Preview(props: Props & { src: string; move: (delta: number) => void }) 
   const [info, setInfo] = createSignal<Info>();
   const [notice, setNotice] = createSignal('');
   onMount(() => {
-    if (!type || type === 'pdf') return;
+    if (!type || type === 'pdf' || props.mediaQuery?.provider) return;
     const controller = new AbortController();
     onCleanup(() => controller.abort());
-    fetch(source('info', props.directory, props.entry.name), {
+    fetch(source('info', props.directory, props.entry.name, undefined, props.mediaQuery), {
       credentials: 'same-origin',
       redirect: 'error',
       signal: controller.signal,
@@ -118,10 +127,18 @@ function Preview(props: Props & { src: string; move: (delta: number) => void }) 
               info={info()}
               src={props.src}
               transcodeSrc={
-                type === 'video' ? source('transcode', props.directory, props.entry.name) : undefined
+                type === 'video' && !props.mediaQuery?.provider
+                  ? source('transcode', props.directory, props.entry.name)
+                  : undefined
               }
               subtitle={(track, file) =>
-                source('subtitle', props.directory, file ?? props.entry.name, track)
+                source(
+                  'subtitle',
+                  props.directory,
+                  file ?? props.entry.name,
+                  track,
+                  props.mediaQuery,
+                )
               }
             />
           </Match>
@@ -136,12 +153,20 @@ function Preview(props: Props & { src: string; move: (delta: number) => void }) 
     </>
   );
 }
-function Thumbnail(props: { item: Entry; directory: string[] }) {
+function Thumbnail(props: {
+  item: Entry;
+  directory: string[];
+  mediaQuery?: { provider: string; location: string };
+}) {
   const type = kind(props.item.name);
   const [failed, setFailed] = createSignal(false);
   return (
     <Show
-      when={(type === 'image' || type === 'video' || type === 'pdf') && !failed()}
+      when={
+        !props.mediaQuery?.provider &&
+        (type === 'image' || type === 'video' || type === 'pdf') &&
+        !failed()
+      }
       fallback={
         type === 'audio' ? (
           <Music2 />
@@ -157,7 +182,7 @@ function Thumbnail(props: { item: Entry; directory: string[] }) {
       <img
         loading="lazy"
         alt=""
-        src={source('thumbnail', props.directory, props.item.name)}
+        src={source('thumbnail', props.directory, props.item.name, undefined, props.mediaQuery)}
         onError={() => setFailed(true)}
       />
     </Show>
@@ -224,7 +249,7 @@ export default function Viewer(props: Props) {
           <X />
         </button>
       </div>
-      <Show when={source('stream', props.directory, props.entry.name)} keyed>
+      <Show when={source('stream', props.directory, props.entry.name, undefined, props.mediaQuery)} keyed>
         {(src) => <Preview {...props} src={src} move={move} />}
       </Show>
       <Show when={items().length > 1}>
@@ -237,7 +262,7 @@ export default function Viewer(props: Props) {
                 aria-current={item.name === props.entry.name}
                 onClick={() => props.onOpen(item)}
               >
-                <Thumbnail item={item} directory={props.directory} />
+                <Thumbnail item={item} directory={props.directory} mediaQuery={props.mediaQuery} />
               </button>
             )}
           </For>

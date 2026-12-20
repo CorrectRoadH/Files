@@ -61,7 +61,13 @@ export type Package = Manifest & {
   revision: string;
 };
 export type App = Package & { enabled: boolean; damaged?: boolean; probe?: boolean };
-export type Connection = { id: string; label: string; profile: Profile; savedSecret: boolean };
+export type Connection = {
+  id: string;
+  label: string;
+  profile: Profile;
+  savedSecret: boolean;
+  mounted?: boolean;
+};
 export type Provider = {
   id: string;
   label: string;
@@ -224,8 +230,15 @@ export function size(bytes: number) {
     ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'][i]
   );
 }
-export function mediaURL(action: string, path: string[]) {
-  return '/api/media/' + action + '?' + new URLSearchParams({ path: JSON.stringify(path) });
+export function mediaURL(
+  action: string,
+  path: string[],
+  extra?: { provider?: string; location?: string },
+) {
+  const params = new URLSearchParams({ path: JSON.stringify(path) });
+  if (extra?.provider) params.set('provider', extra.provider);
+  if (extra?.location) params.set('location', extra.location);
+  return '/api/media/' + action + '?' + params;
 }
 export async function request(path: string, body: unknown = {}, signal?: AbortSignal) {
   const response = await fetch('/api/' + path, {

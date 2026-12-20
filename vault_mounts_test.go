@@ -1,0 +1,105 @@
+package main
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/CorrectRoadH/Files/plugins"
+)
+
+func TestVeraCryptEndToEndLifecycle(t *testing.T) {
+	db, _ := newTestDB(t)
+	t.Setenv("FILES_MASTER_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	l := testLocal(t)
+	app := testServer(t, db, l)
+	h := sessionHandler(t, app)
+	rev := seedPlugin(t, db, "veracrypt")
+
+	// 1. Create a 4 MiB VeraCrypt volume via provider API (auto-mounts!).
+	raw := api(t, h, "providers/veracrypt/create", object{
+		"revision": rev,
+		"path":     []string{"secret.hc"},
+		"size":     4 << 20,
+		"label":    "私密卷",
+		"secrets":  map[string]string{"password": "vault-pw-123"},
+		"remember": true,
+	}, 200)
+	var created struct {
+		Location plugins.Location `json:"location"`
+		Entries  []plugins.Entry  `json:"entries"`
+	}
+	if err := json.Unmarshal(raw, &created); err != nil || created.Location.ID == "" || !created.Location.Mounted {
+		t.Fatalf("unexpected create response: %s", raw)
+	}
+	locID := created.Location.ID
+
+	// 2. Verify session exposes veracrypt as writable provider with mounted location.
+	sess := string(api(t, h, "session", object{}, 200))
+	if !strings.Contains(sess, `"mounted":true`) || !strings.Contains(sess, `"writable":true`) {
+		t.Fatalf("session missing mounted writable vault: %s", sess)
+	}
+
+	// 3. Mkdir, text-save, text-read, binary upload, move, import out, media stream.
+	api(t, h, "providers/veracrypt/mkdir", object{"id": locID, "revision": rev, "path": []string{"笔记"}}, 200)
+	api(t, h, "providers/veracrypt/text-save", object{
+		"id": locID, "revision": rev,
+		"path": []string{"笔记", "diary.md"}, "text": "hello encrypted world", "overwrite": false,
+	}, 200)
+	readResp := string(api(t, h, "providers/veracrypt/text-read", object{
+		"id": locID, "revision": rev, "path": []string{"笔记", "diary.md"},
+	}, 200))
+	if !strings.Contains(readResp, "hello encrypted world") {
+		t.Fatalf("unexpected text-read: %s", readResp)
+	}
+
+	// Binary upload directly into vault (no plaintext on host disk).
+	upReq := httptest.NewRequest("POST", "/api/providers/veracrypt/upload?location="+locID+"&dir="+url.QueryEscape("笔记")+"&name=clip.txt", strings.NewReader("streamed-upload-bytes"))
+	upReq.Header.Set("Content-Type", "application/octet-stream")
+	upReq.Header.Set("X-Requested-With", "XMLHttpRequest")
+	upReq.AddCookie(&http.Cookie{Name: "files_session", Value: "test"})
+	upRec := httptest.NewRecorder()
+	h.ServeHTTP(upRec, upReq)
+	if upRec.Code != 200 {
+		t.Fatalf("upload failed: %d %s", upRec.Code, upRec.Body.String())
+	}
+
+	// Rename inside vault
+	api(t, h, "providers/veracrypt/move", object{
+		"id": locID, "revision": rev,
+		"path": []string{"笔记", "clip.txt"}, "destination": []string{"笔记", "renamed.txt"},
+	}, 200)
+
+	// Media download/range stream directly from mounted vault
+	dlReq := httptest.NewRequest("GET", "/api/media/download?provider=veracrypt&location="+locID+"&path="+url.QueryEscape(`["笔记","renamed.txt"]`), nil)
+	dlReq.Header.Set("Range", "bytes=0-7")
+	dlReq.AddCookie(&http.Cookie{Name: "files_session", Value: "test"})
+	dlRec := httptest.NewRecorder()
+	h.ServeHTTP(dlRec, dlReq)
+	if dlRec.Code != 206 || dlRec.Body.String() != "streamed" {
+		t.Fatalf("vault media range failed: %d %q", dlRec.Code, dlRec.Body.String())
+	}
+
+	// Copy out (import) to local files
+	api(t, h, "providers/veracrypt/import", object{
+		"id": locID, "revision": rev,
+		"path": []string{"笔记", "renamed.txt"}, "destination": []string{},
+	}, 200)
+
+	// Unmount & verify auto-remount works using saved encrypted credentials
+	api(t, h, "providers/veracrypt/unmount", object{"id": locID, "revision": rev}, 200)
+	if app.vaults.IsMounted("a", locID) {
+		t.Fatal("vault still mounted after unmount")
+	}
+	listResp := string(api(t, h, "providers/veracrypt/list", object{"id": locID, "revision": rev, "path": []string{"笔记"}}, 200))
+	if !strings.Contains(listResp, "renamed.txt") || !strings.Contains(listResp, "diary.md") {
+		t.Fatalf("auto-remount list failed: %s", listResp)
+	}
+
+	// Delete file inside vault
+	api(t, h, "providers/veracrypt/delete", object{"id": locID, "revision": rev, "path": []string{"笔记", "renamed.txt"}}, 200)
+}

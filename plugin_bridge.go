@@ -17,6 +17,7 @@ import (
 
 	"github.com/CorrectRoadH/Files/internal/epub"
 	"github.com/CorrectRoadH/Files/internal/library"
+	"github.com/CorrectRoadH/Files/internal/veracrypt"
 	"github.com/CorrectRoadH/Files/plugins"
 	"github.com/CorrectRoadH/Files/plugins/sdk"
 )
@@ -125,26 +126,12 @@ func (s *server) services(a account, pluginID string, req sdk.Request, data plug
 			if !strings.HasSuffix(strings.ToLower(item.Name), ".hc") || !validSecret(req.Input) {
 				return nil, plugins.ErrInvalid
 			}
-			// Standard volume metadata only. One user-entered password is read on stdin.
-			out, e := runFileTool(ctx, f, "cryptsetup", req.Input, 16384, "tcryptDump", "--veracrypt", "--tries=1", "/proc/self/fd/3")
+			// Pure userspace header inspection (no cryptsetup binary or root needed).
+			info, e := veracrypt.Inspect(f, req.Input)
 			if e != nil {
 				return nil, e
 			}
-			var text []string
-			for _, line := range strings.Split(string(out), "\n") {
-				key, _, ok := strings.Cut(line, ":")
-				if !ok {
-					continue
-				}
-				switch strings.TrimSpace(key) {
-				case "Version", "Driver req.", "Sector size", "MK bits", "Cipher chain", "Cipher mode", "PBKDF2 hash":
-					text = append(text, strings.TrimSpace(line))
-				}
-			}
-			if len(text) == 0 {
-				return "已验证卷口令，未挂载。", nil
-			}
-			return strings.Join(text, "\n"), nil
+			return info.FormatText(), nil
 		}
 		return nil, plugins.ErrDenied
 	}

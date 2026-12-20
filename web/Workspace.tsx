@@ -14,10 +14,12 @@ import {
   ClipboardPaste,
   FilePlus2,
   FolderPlus,
+  Lock,
   Menu,
   Plus,
   Puzzle,
   Settings2,
+  Shield,
   Upload,
   X,
 } from 'lucide-solid';
@@ -75,7 +77,11 @@ type Dialog =
   | 'history'
   | 'archive'
   | 'media'
-  | 'preview';
+  | 'preview'
+  | 'vault-mount'
+  | 'vault-create'
+  | 'vault-delete'
+  | 'vault-editor';
 type Focus = { kind: Dialog; items: Entry[]; uploads?: UploadFile[]; destination?: string[] };
 type Clipboard = { directory: string[]; items: Entry[]; move: boolean };
 type Preview = { text?: string; url?: string };
@@ -138,7 +144,13 @@ export default function Workspace(props: {
             ? rootLabel()
             : translated[view()];
   const isFavorite = (dir: string[]) => prefs().favorites.some((f) => same(f, dir));
-  const writable = () => local() && props.session.rights.includes('write');
+  const vaultProvider = () =>
+    props.session.providers.find((p) => p.id === 'veracrypt' && p.enabled && p.manifest?.provider);
+  const vaultEnabled = () => !!vaultProvider();
+  const isVaultRemote = () =>
+    view() === 'remote' && remote()?.provider.id === 'veracrypt' && !!remote()?.provider.writable;
+  const writable = () =>
+    (local() && props.session.rights.includes('write')) || isVaultRemote();
   const removable = () =>
     local() && props.session.rights.includes('delete') && !props.session.restricted;
   const pathOf = (e: Entry) => [...path(), e.name];
@@ -333,10 +345,17 @@ export default function Workspace(props: {
     idle();
   }
   async function connect(provider: Provider, loc: Connection) {
-    if (!loc.savedSecret) {
+    if (!loc.savedSecret && !loc.mounted) {
       configure(provider.id, loc.id);
       return;
     }
+    clearView();
+    setRemote({ provider, location: loc, secrets: {} });
+    setPlugin(provider.id);
+    setView('remote');
+    setPath([]);
+    setEntries([]);
+    history.replaceState(null, '', '#/settings/' + encodeURIComponent(provider.id));
     await run(async (signal) => {
       try {
         const rows = await json<Entry[]>(
@@ -344,13 +363,32 @@ export default function Workspace(props: {
           { id: loc.id, revision: provider.revision },
           signal,
         );
-        if (!signal.aborted) connected({ provider, location: loc, secrets: {} }, rows);
+        if (signal.aborted) return;
+        setEntries(rows);
+        if (provider.id === 'veracrypt' && !loc.mounted) {
+          const nextSession = await json<Session>('session', {}, signal);
+          if (!signal.aborted) props.update(nextSession);
+        }
       } catch (e) {
         if (!signal.aborted) {
           configure(provider.id, loc.id);
           alert(e);
         }
       }
+    });
+  }
+  async function unmountVault(r: Remote) {
+    await run(async (signal) => {
+      await json(
+        'providers/veracrypt/unmount',
+        { id: r.location.id, revision: r.provider.revision },
+        signal,
+      );
+      const nextSession = await json<Session>('session', {}, signal);
+      if (signal.aborted) return;
+      props.update(nextSession);
+      selectLocal([]);
+      notify('加密卷已锁定并卸载');
     });
   }
   function remoteBody(next: string[], entry?: Entry) {
@@ -380,18 +418,37 @@ export default function Workspace(props: {
       clearView();
       setView('local');
     }
+    const prevPath = path();
+    const prevEntries = entries();
+    const changingDir = !same(next, prevPath);
+    if (!local() && changingDir) {
+      setPath(next);
+      setEntries([]);
+      clear();
+      setMenu();
+      setAdd(false);
+      setSidebar(false);
+    }
     await run(async (signal) => {
-      const rows = await json<Entry[]>(
-        local() ? 'providers/local/list' : 'providers/' + remote()!.provider.id + '/list',
-        local() ? { path: next } : remoteBody(next),
-        signal,
-      );
-      if (signal.aborted) return;
-      applyRows(next, rows, push);
-      if (openName) {
-        const entry = rows.find((e) => e.name === openName);
-        if (entry) void openEntry(entry, true);
-        else setError('文件不存在或已移动');
+      try {
+        const rows = await json<Entry[]>(
+          local() ? 'providers/local/list' : 'providers/' + remote()!.provider.id + '/list',
+          local() ? { path: next } : remoteBody(next),
+          signal,
+        );
+        if (signal.aborted) return;
+        applyRows(next, rows, push);
+        if (openName) {
+          const entry = rows.find((e) => e.name === openName);
+          if (entry) void openEntry(entry, true);
+          else setError('文件不存在或已移动');
+        }
+      } catch (e) {
+        if (!local() && changingDir && !signal.aborted) {
+          setPath(prevPath);
+          setEntries(prevEntries);
+        }
+        throw e;
       }
     });
   }
@@ -412,6 +469,17 @@ export default function Workspace(props: {
     if (local()) {
       const a = document.createElement('a');
       a.href = mediaURL('download', pathOf(entry));
+      a.download = entry.name;
+      a.click();
+      return;
+    }
+    if (isVaultRemote()) {
+      const r = remote()!;
+      const a = document.createElement('a');
+      a.href = mediaURL('download', pathOf(entry), {
+        provider: r.provider.id,
+        location: r.location.id,
+      });
       a.download = entry.name;
       a.click();
       return;
@@ -484,6 +552,18 @@ export default function Workspace(props: {
       return;
     }
     if (!local()) {
+      if (isVaultRemote()) {
+        if (supportsMedia(entry.name)) {
+          dialog('media', [entry]);
+          return;
+        }
+        if (isText(entry.name) && entry.size <= 4 * 1024 * 1024) {
+          dialog('vault-editor', [entry]);
+          return;
+        }
+        download(entry);
+        return;
+      }
       await readRemote(entry);
       return;
     }
@@ -851,6 +931,8 @@ export default function Workspace(props: {
   const menuCtx: MenuContext = {
     local,
     writable,
+    vaultEnabled,
+    isVaultRemote,
     removable,
     restricted: () => !!props.session.restricted,
     separate: () => prefs().separate,
@@ -929,6 +1011,28 @@ export default function Workspace(props: {
             close={() => closeDialog()}
             submit={async (name) => {
               const next = [...path(), name];
+              if (isVaultRemote()) {
+                const r = remote()!;
+                const base = { id: r.location.id, revision: r.provider.revision };
+                if (mode === 'new') {
+                  await json('providers/veracrypt/text-save', {
+                    ...base,
+                    path: next,
+                    text: '',
+                    overwrite: false,
+                  });
+                } else if (mode === 'mkdir') {
+                  await json('providers/veracrypt/mkdir', { ...base, path: next });
+                } else {
+                  await json('providers/veracrypt/move', {
+                    ...base,
+                    path: openPath(),
+                    destination: next,
+                  });
+                }
+                reload();
+                return;
+              }
               if (mode === 'new') await json('documents/create', { path: next, text: '' });
               else if (mode === 'mkdir') await json('providers/local/mkdir', { path: next });
               else {
@@ -954,20 +1058,418 @@ export default function Workspace(props: {
         );
       case 'upload':
         return (
-          <Modal title="上传文件" onClose={() => closeDialog()}>
-            <div class="stack">
-              <p>本地文件 / {(current()?.destination || path()).join(' / ')}</p>
-              <Uploader
-                dir={current()?.destination || path()}
-                initial={current()?.uploads}
-                onBusyChange={setUploadBusy}
-                onComplete={() => {
-                  if (!life.signal.aborted && local()) reload();
+          <Show
+            when={!isVaultRemote()}
+            fallback={(() => {
+              const [uploading, setUploading] = createSignal(false);
+              const [doneMsg, setDoneMsg] = createSignal('');
+              const r = remote()!;
+              async function uploadFiles(fileList: FileList | null) {
+                if (!fileList?.length) return;
+                setUploading(true);
+                setProblem('');
+                setDoneMsg('');
+                try {
+                  let count = 0;
+                  for (const file of Array.from(fileList)) {
+                    const params = new URLSearchParams({ location: r.location.id, name: file.name });
+                    for (const seg of path()) params.append('dir', seg);
+                    await request('providers/veracrypt/upload?' + params, file);
+                    count++;
+                  }
+                  setDoneMsg(`已加密写入 ${count} 个文件`);
+                  reload();
+                  closeDialog();
+                } catch (err) {
+                  setProblem(message(err));
+                } finally {
+                  setUploading(false);
+                }
+              }
+              return (
+                <Modal title="上传到加密卷" onClose={() => closeDialog()}>
+                  <div class="stack">
+                    <p>
+                      {r.location.label} / {path().join(' / ')}
+                    </p>
+                    <label class="vault-upload-box">
+                      <Upload />
+                      <span>{uploading() ? '正在加密写入…' : '选择要加密上传的文件'}</span>
+                      <input
+                        type="file"
+                        multiple
+                        disabled={uploading()}
+                        onChange={(e) => void uploadFiles(e.currentTarget.files)}
+                      />
+                    </label>
+                    <Show when={doneMsg()}>
+                      <p class="notice">{doneMsg()}</p>
+                    </Show>
+                    <Show when={problem()}>
+                      <p role="alert">{problem()}</p>
+                    </Show>
+                  </div>
+                </Modal>
+              );
+            })()}
+          >
+            <Modal title="上传文件" onClose={() => closeDialog()}>
+              <div class="stack">
+                <p>本地文件 / {(current()?.destination || path()).join(' / ')}</p>
+                <Uploader
+                  dir={current()?.destination || path()}
+                  initial={current()?.uploads}
+                  onBusyChange={setUploadBusy}
+                  onComplete={() => {
+                    if (!life.signal.aborted && local()) reload();
+                  }}
+                />
+              </div>
+            </Modal>
+          </Show>
+        );
+      case 'vault-mount':
+        return (() => {
+          const [pw, setPw] = createSignal('');
+          const [submitting, setSubmitting] = createSignal(false);
+          const target = openPath();
+          const relPath = target.join('/');
+          const vc = vaultProvider();
+          return (
+            <Modal title={'挂载加密卷 · ' + (entry()?.name || '')} onClose={() => closeDialog()}>
+              <form
+                class="stack"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!vc || !pw()) return;
+                  setSubmitting(true);
+                  setProblem('');
+                  try {
+                    const res = await json<{ location: Connection; entries: Entry[] }>(
+                      'providers/veracrypt/connect',
+                      {
+                        label: (entry()?.name || '加密卷').replace(/\.hc$/i, ''),
+                        profile: { path: relPath },
+                        revision: vc.revision,
+                        secrets: { password: pw() },
+                        remember: props.session.canRemember,
+                      },
+                    );
+                    const nextSession = await json<Session>('session', {});
+                    props.update(nextSession);
+                    const updatedProvider =
+                      nextSession.providers.find((x) => x.id === 'veracrypt') || vc;
+                    closeDialog();
+                    connected(
+                      {
+                        provider: updatedProvider,
+                        location: res.location,
+                        secrets: res.location.savedSecret ? {} : { password: pw() },
+                      },
+                      res.entries,
+                    );
+                  } catch (err) {
+                    setProblem(message(err));
+                  } finally {
+                    setSubmitting(false);
+                  }
                 }}
-              />
+              >
+                <p>路径：/{relPath}</p>
+                <label>
+                  卷密码
+                  <input
+                    type="password"
+                    required
+                    autofocus
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    placeholder="输入 VeraCrypt 卷密码"
+                    value={pw()}
+                    onInput={(e) => setPw(e.currentTarget.value)}
+                  />
+                </label>
+                <Show when={problem()}>
+                  <p role="alert">{problem()}</p>
+                </Show>
+                <div class="actions">
+                  <button type="button" onClick={() => closeDialog()}>
+                    取消
+                  </button>
+                  <button class="primary" disabled={submitting()}>
+                    {submitting() ? '正在解锁挂载…' : '挂载并打开'}
+                  </button>
+                </div>
+              </form>
+            </Modal>
+          );
+        })();
+      case 'vault-create':
+        return (() => {
+          const [vName, setVName] = createSignal('vault.hc');
+          const [vSize, setVSize] = createSignal('64');
+          const [vLabel, setVLabel] = createSignal('');
+          const [vPass, setVPass] = createSignal('');
+          const [vPass2, setVPass2] = createSignal('');
+          const [submitting, setSubmitting] = createSignal(false);
+          const vc = vaultProvider();
+          return (
+            <Modal title="新建 VeraCrypt 加密卷" onClose={() => closeDialog()}>
+              <form
+                class="stack"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!vc) return;
+                  if (!vPass() || vPass() !== vPass2()) {
+                    setProblem('两次输入的密码不一致');
+                    return;
+                  }
+                  const clean = vName().trim();
+                  if (!clean) {
+                    setProblem('请输入文件名');
+                    return;
+                  }
+                  const finalName = clean.toLowerCase().endsWith('.hc') ? clean : clean + '.hc';
+                  setSubmitting(true);
+                  setProblem('');
+                  try {
+                    const res = await json<{ location: Connection; entries: Entry[] }>(
+                      'providers/veracrypt/create',
+                      {
+                        revision: vc.revision,
+                        path: [...path(), finalName],
+                        size: Number(vSize()) * 1024 * 1024,
+                        label: vLabel().trim() || finalName.replace(/\.hc$/i, ''),
+                        secrets: { password: vPass() },
+                        remember: props.session.canRemember,
+                      },
+                    );
+                    const nextSession = await json<Session>('session', {});
+                    props.update(nextSession);
+                    const updatedProvider =
+                      nextSession.providers.find((x) => x.id === 'veracrypt') || vc;
+                    closeDialog();
+                    connected(
+                      {
+                        provider: updatedProvider,
+                        location: res.location,
+                        secrets: res.location.savedSecret ? {} : { password: vPass() },
+                      },
+                      res.entries,
+                    );
+                  } catch (err) {
+                    setProblem(message(err));
+                  } finally {
+                    setSubmitting(false);
+                  }
+                }}
+              >
+                <p>将创建在：/{path().join('/') || '根目录'}</p>
+                <label>
+                  文件名
+                  <input
+                    required
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    value={vName()}
+                    onInput={(e) => setVName(e.currentTarget.value)}
+                  />
+                </label>
+                <label>
+                  容量大小
+                  <select value={vSize()} onChange={(e) => setVSize(e.currentTarget.value)}>
+                    <option value="16">16 MiB</option>
+                    <option value="64">64 MiB</option>
+                    <option value="256">256 MiB</option>
+                    <option value="1024">1 GiB</option>
+                    <option value="4096">4 GiB</option>
+                  </select>
+                </label>
+                <label>
+                  左侧栏显示名称（可选）
+                  <input
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    placeholder="默认使用文件名"
+                    value={vLabel()}
+                    onInput={(e) => setVLabel(e.currentTarget.value)}
+                  />
+                </label>
+                <label>
+                  卷密码
+                  <input
+                    type="password"
+                    required
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    value={vPass()}
+                    onInput={(e) => setVPass(e.currentTarget.value)}
+                  />
+                </label>
+                <label>
+                  确认密码
+                  <input
+                    type="password"
+                    required
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    value={vPass2()}
+                    onInput={(e) => setVPass2(e.currentTarget.value)}
+                  />
+                </label>
+                <small>标准 AES-256-XTS + PBKDF2-SHA512，兼容桌面版 VeraCrypt。</small>
+                <Show when={problem()}>
+                  <p role="alert">{problem()}</p>
+                </Show>
+                <div class="actions">
+                  <button type="button" onClick={() => closeDialog()}>
+                    取消
+                  </button>
+                  <button class="primary" disabled={submitting()}>
+                    {submitting() ? '正在创建并挂载…' : '创建并挂载'}
+                  </button>
+                </div>
+              </form>
+            </Modal>
+          );
+        })();
+      case 'vault-delete':
+        return (
+          <Modal title="删除加密卷内项目" onClose={() => closeDialog()}>
+            <div class="stack">
+              <p>
+                确定从加密卷中永久删除{' '}
+                {items().length > 1 ? `选中的 ${items().length} 项` : entry()?.name}？此操作不可撤销。
+              </p>
+              <Show when={problem()}>
+                <p role="alert">{problem()}</p>
+              </Show>
+              <div class="actions">
+                <button type="button" onClick={() => closeDialog()}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  class="danger"
+                  onClick={async () => {
+                    const r = remote();
+                    if (!r) return;
+                    try {
+                      for (const item of items()) {
+                        await json('providers/veracrypt/delete', {
+                          id: r.location.id,
+                          revision: r.provider.revision,
+                          path: pathOf(item),
+                        });
+                      }
+                      closeDialog();
+                      reload();
+                    } catch (err) {
+                      setProblem(message(err));
+                    }
+                  }}
+                >
+                  确认删除
+                </button>
+              </div>
             </div>
           </Modal>
         );
+      case 'vault-editor':
+        return (() => {
+          const r = remote()!;
+          const targetPath = openPath();
+          const [text, setText] = createSignal('');
+          const [loading, setLoading] = createSignal(true);
+          const [saving, setSaving] = createSignal(false);
+          const [dirty, setDirty] = createSignal(false);
+          void json<{ text: string }>('providers/veracrypt/text-read', {
+            id: r.location.id,
+            revision: r.provider.revision,
+            path: targetPath,
+          })
+            .then((res) => setText(res.text))
+            .catch((err) => setProblem(message(err)))
+            .finally(() => setLoading(false));
+          async function saveText() {
+            setSaving(true);
+            setProblem('');
+            try {
+              await json('providers/veracrypt/text-save', {
+                id: r.location.id,
+                revision: r.provider.revision,
+                path: targetPath,
+                text: text(),
+                overwrite: true,
+              });
+              setDirty(false);
+              notify('已加密保存');
+              reload();
+            } catch (err) {
+              setProblem(message(err));
+            } finally {
+              setSaving(false);
+            }
+          }
+          return (
+            <Modal title={entry()?.name || '编辑文本'} onClose={() => closeDialog()}>
+              <div
+                class="stack vault-editor"
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+                    e.preventDefault();
+                    void saveText();
+                  }
+                }}
+              >
+                <Show when={!loading()} fallback={<p>正在解密读取…</p>}>
+                  <textarea
+                    rows={16}
+                    value={text()}
+                    onInput={(e) => {
+                      setText(e.currentTarget.value);
+                      setDirty(true);
+                    }}
+                  />
+                </Show>
+                <Show when={problem()}>
+                  <p role="alert">{problem()}</p>
+                </Show>
+                <div class="actions">
+                  <button type="button" onClick={() => closeDialog()}>
+                    关闭
+                  </button>
+                  <button
+                    type="button"
+                    class="primary"
+                    disabled={loading() || saving() || !dirty()}
+                    onClick={() => void saveText()}
+                  >
+                    {saving() ? '保存中…' : '保存 (Ctrl+S)'}
+                  </button>
+                </div>
+              </div>
+            </Modal>
+          );
+        })();
       case 'move':
       case 'import':
         return (
@@ -1042,8 +1544,13 @@ export default function Workspace(props: {
                 entry={e()}
                 entries={visible().filter((item) => can(item, 'download'))}
                 directory={path()}
+                mediaQuery={
+                  isVaultRemote()
+                    ? { provider: remote()!.provider.id, location: remote()!.location.id }
+                    : undefined
+                }
                 onOpen={(next) => {
-                  history.replaceState(null, '', '#/open/' + scoped(pathOf(next)));
+                  if (local()) history.replaceState(null, '', '#/open/' + scoped(pathOf(next)));
                   setFocus({ kind: 'media', items: [next] });
                 }}
                 onClose={() => closeDialog()}
@@ -1184,19 +1691,15 @@ export default function Workspace(props: {
               query={filter()}
               favorite={isFavorite(path())}
               leading={
-                <>
-                  <button
-                    class="mobile-only"
-                    aria-label="打开侧栏"
-                    onClick={() => setSidebar(true)}
-                  >
-                    <Menu />
-                  </button>
-                  <Show when={busy()}>
-                    <button onClick={cancel}>取消</button>
-                  </Show>
-                </>
+                <button
+                  class="mobile-only"
+                  aria-label="打开侧栏"
+                  onClick={() => setSidebar(true)}
+                >
+                  <Menu />
+                </button>
               }
+              cancel={cancel}
               trailing={
                 <div class="header-actions">
                   <Show when={writable()}>
@@ -1219,6 +1722,12 @@ export default function Workspace(props: {
                             <FolderPlus />
                             新建文件夹
                           </button>
+                          <Show when={local() && vaultEnabled()}>
+                            <button onClick={() => dialog('vault-create')}>
+                              <Shield />
+                              新建加密卷 (.hc)
+                            </button>
+                          </Show>
                         </div>
                       </Show>
                     </div>
@@ -1229,13 +1738,24 @@ export default function Workspace(props: {
                   </Show>
                   <Show when={remote()}>
                     {(r) => (
-                      <button
-                        class="secondary"
-                        onClick={() => configure(r().provider.id, r().location.id)}
-                      >
-                        <Settings2 />
-                        断开并设置
-                      </button>
+                      <>
+                        <Show when={r().provider.id === 'veracrypt'}>
+                          <button
+                            class="secondary"
+                            onClick={() => void unmountVault(r())}
+                          >
+                            <Lock />
+                            锁定并卸载
+                          </button>
+                        </Show>
+                        <button
+                          class="secondary"
+                          onClick={() => configure(r().provider.id, r().location.id)}
+                        >
+                          <Settings2 />
+                          设置
+                        </button>
+                      </>
                     )}
                   </Show>
                 </div>

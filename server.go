@@ -38,6 +38,7 @@ type server struct {
 	apps       *plugins.Manager
 	adapters   map[string]adapter
 	transport  plugins.Transport
+	vaults     *vaultManager
 	jobs       *jobQueue
 	slots      chan struct{}
 	heavySlots chan struct{}
@@ -80,6 +81,7 @@ func newServer(db *sql.DB, l Local) (*server, error) {
 		shares:     shares,
 		apps:       plugins.NewManager(db, os.Getenv("FILES_PLUGIN_ORIGINS")),
 		transport:  plugins.Transport{Binary: os.Getenv("RCLONE_BIN")},
+		vaults:     newVaultManager(),
 		jobs:       newJobQueue(db),
 		slots:      make(chan struct{}, 16),
 		heavySlots: make(chan struct{}, 4),
@@ -89,6 +91,7 @@ func newServer(db *sql.DB, l Local) (*server, error) {
 }
 func (s *server) close() {
 	s.cancel()
+	s.vaults.Close()
 	s.apps.Close()
 	s.workers.Wait()
 	s.uploads.Close()
@@ -187,13 +190,17 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request) (account, 
 func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	action, id := r.PathValue("action"), r.PathValue("id")
-	upload := id == "local" && action == "upload" || r.URL.Path == "/api/uploads/chunk"
+	upload := (r.Pattern == "POST /api/providers/{id}/{action}" && action == "upload") || r.URL.Path == "/api/uploads/chunk"
 	if upload && media != "application/octet-stream" || !upload && media != "application/json" || r.Header.Get("X-Requested-With") != "XMLHttpRequest" {
 		httpx.Deny(w)
 		return
 	}
 	if !upload && !strings.HasPrefix(r.URL.Path, "/api/documents/") {
-		r.Body = http.MaxBytesReader(w, r.Body, 512<<10)
+		limit := int64(512 << 10)
+		if action == "text-save" {
+			limit = 5 << 20
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 	}
 	ctx := r.Context()
 	if r.URL.Path == "/api/login" {
@@ -226,6 +233,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 			httpx.Fail(w, 500, "退出失败")
 			return
 		}
+		s.vaults.UnmountUser(a.Username)
 		http.SetCookie(w, &http.Cookie{Name: "files_session", Path: "/", HttpOnly: true, MaxAge: -1})
 		httpx.Send(w, 200, true)
 		return
@@ -277,7 +285,11 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		s.pluginAPI(w, r, a)
 	case "POST /api/providers/{id}/{action}":
 		if upload {
-			s.upload(w, r, a)
+			if id == "local" {
+				s.upload(w, r, a)
+			} else {
+				s.vaultUpload(w, r, a, id)
+			}
 			return
 		}
 		var in plugins.Input
@@ -321,7 +333,13 @@ func (s *server) session(ctx context.Context, w http.ResponseWriter, p identity.
 				httpx.Fail(w, 500, "无法读取插件配置")
 				return
 			}
-			caps = append(caps, plugins.Capability{ID: app.ID, Label: app.Name, Manifest: &app.Manifest, Enabled: true, Configurable: len(app.Fields) > 0 || app.Provider, Locations: locations, Importable: app.Provider, Revision: app.Revision})
+			isVault := plugins.TransportKind(app.Manifest) == "vault"
+			if isVault {
+				for i := range locations {
+					locations[i].Mounted = s.vaults.IsMounted(p.Username, locations[i].ID)
+				}
+			}
+			caps = append(caps, plugins.Capability{ID: app.ID, Label: app.Name, Manifest: &app.Manifest, Enabled: true, Configurable: len(app.Fields) > 0 || app.Provider, Locations: locations, Importable: app.Provider, Writable: isVault && a.allow(nil, "write") && !a.Conservative(), Revision: app.Revision})
 		}
 	}
 	httpx.Send(w, 200, map[string]any{"user": p.Username, "admin": a.adminBrowser(), "providers": caps, "apps": apps, "canRemember": a.adminBrowser() && plugins.CanRemember(), "rights": a.rights(nil), "restricted": a.Conservative()})

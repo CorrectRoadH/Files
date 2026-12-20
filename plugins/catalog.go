@@ -55,7 +55,7 @@ var sourcePath = regexp.MustCompile(`^/[a-zA-Z0-9_./-]+/catalog\.json$`)
 var invalid = errors.New("插件目录或校验信息无效")
 var ErrUnavailable = errors.New("无法下载，请检查来源、访问权限和网络")
 var ErrStale = errors.New("插件版本或来源已变化，请重新检查更新")
-var grants = []string{"files.read", "files.metadata", "store", "cache", "collections", "secrets", "storage.smb", "storage.webdav", "storage.s3", "events", "vault", "services", "exec", "network"}
+var grants = []string{"files.read", "files.metadata", "store", "cache", "collections", "secrets", "storage.smb", "storage.webdav", "storage.s3", "storage.vault", "events", "vault", "services", "exec", "network"}
 var Slots = []string{"menu", "selection", "background", "toolbar", "inspector", "preview", "result", "settings", "page"}
 var Events = []string{"created", "updated", "moved", "trashed", "restored", "jobCompleted", "jobFailed"}
 

@@ -128,6 +128,46 @@ func (l Local) open(path []string) (*os.File, plugins.Entry, error) {
 	return f, fileInfo(st), nil
 }
 
+func (l Local) openRW(path []string) (*os.File, plugins.Entry, error) {
+	dir, name, e := l.parent(path)
+	if e != nil {
+		return nil, plugins.Entry{}, e
+	}
+	defer dir.Close()
+	st, e := dir.Lstat(name)
+	if e != nil {
+		if errors.Is(e, os.ErrNotExist) || errors.Is(e, os.ErrPermission) {
+			return nil, plugins.Entry{}, e
+		}
+		return nil, plugins.Entry{}, plugins.ErrInvalid
+	}
+	if !st.Mode().IsRegular() {
+		return nil, plugins.Entry{}, plugins.ErrInvalid
+	}
+	f, e := dir.OpenFile(name, os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if e != nil {
+		return nil, plugins.Entry{}, e
+	}
+	stat, e := f.Stat()
+	if e != nil || !stat.Mode().IsRegular() || !os.SameFile(st, stat) {
+		f.Close()
+		return nil, plugins.Entry{}, plugins.ErrInvalid
+	}
+	return f, fileInfo(st), nil
+}
+
+func (l Local) createExclusive(dirParts []string, name string) (*os.File, error) {
+	if !fsroot.LocalPath(appendCopy(dirParts, name)) {
+		return nil, plugins.ErrInvalid
+	}
+	dir, e := l.directory(dirParts)
+	if e != nil {
+		return nil, e
+	}
+	defer dir.Close()
+	return dir.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+}
+
 func (l Local) Read(ctx context.Context, in plugins.Input) ([]byte, error) {
 	if in.Size < 0 || in.Size > plugins.MaxRead {
 		return nil, plugins.ErrInvalid

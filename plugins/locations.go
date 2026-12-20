@@ -56,6 +56,13 @@ func cleanProfile(p sdk.Manifest, fields, secrets Profile, requireSecret bool) (
 			}
 		} else {
 			s = strings.TrimSpace(s)
+			if p.Provider && TransportKind(p) == "smb" && f.Key == "host" {
+				s = strings.TrimPrefix(strings.TrimPrefix(s, "smb://"), "SMB://")
+				s = strings.TrimRight(s, "/")
+			}
+			if p.Provider && TransportKind(p) == "vault" && f.Key == "path" {
+				s = strings.Trim(s, "/")
+			}
 			profile[f.Key] = s
 		}
 		if s == "" && f.Required || len(s) > 1024 || strings.ContainsAny(s, "\x00\r\n") {

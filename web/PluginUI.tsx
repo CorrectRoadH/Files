@@ -435,7 +435,10 @@ function FormRenderer(props: { spec: UIFormView; handlers: Handlers }) {
                   name={f.id}
                   required={f.required}
                   placeholder={f.placeholder}
-                  autocomplete={f.type === 'password' ? 'new-password' : 'off'}
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
                   value={String(values()[f.id] ?? '')}
                   disabled={props.handlers.busy}
                   onInput={(e) => setValue(f.id, e.currentTarget.value)}

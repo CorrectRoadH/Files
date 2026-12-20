@@ -65,6 +65,9 @@ func (s *server) pluginAPI(w http.ResponseWriter, r *http.Request, a account) {
 	}
 	if action == "install" || action == "remove" || action == "enable" {
 		s.jobs.revoke(user, in.ID)
+		if in.ID == "veracrypt" || action == "remove" {
+			s.vaults.UnmountUser(user)
+		}
 	}
 	s.session(ctx, w, a.Principal)
 }
@@ -78,6 +81,10 @@ func (s *server) remoteAPI(w http.ResponseWriter, r *http.Request, a account, id
 	defer release()
 	p, action := prog.Manifest(), r.PathValue("action")
 	data := s.apps.Data(a.Username, p.ID, in.Revision)
+	if p.Provider && plugins.TransportKind(p) == "vault" {
+		s.vaultAPI(w, r, a, prog, data, in)
+		return
+	}
 	if action == "forget" {
 		if e = data.Forget(ctx, in.ID); e != nil {
 			pluginFailure(w, e)

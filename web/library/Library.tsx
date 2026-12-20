@@ -220,7 +220,14 @@ export function ArchivePanel(props: Props) {
     <Title title="压缩包预览" panel={props}/>
     <Show when={needsPassword() && !entries()}>
       <form onSubmit={unlock}>
-        <input required type="password" autocomplete="off" aria-label="压缩包密码"
+        <input
+          required
+          type="password"
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          aria-label="压缩包密码"
           placeholder="输入压缩包密码" value={password()}
           onInput={e => setPassword(e.currentTarget.value)} disabled={op.busy()}/>
         <button class="primary" disabled={op.busy() || !password()}>解锁预览</button>
@@ -239,7 +246,14 @@ export function ArchivePanel(props: Props) {
       <Show when={props.writable}>
         <form onSubmit={extract}>
           <Show when={needsPassword()}>
-            <input required type="password" autocomplete="off" aria-label="压缩包密码"
+            <input
+          required
+          type="password"
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          aria-label="压缩包密码"
               placeholder="输入压缩包密码以解压" value={password()}
               onInput={e => setPassword(e.currentTarget.value)} disabled={op.busy()}/>
           </Show>

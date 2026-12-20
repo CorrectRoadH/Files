@@ -242,7 +242,6 @@ test(
     }
     // Editing non-password fields must keep the typed password intact.
     assert.equal(await page.locator('[name=password]').inputValue(), password);
-    await page.getByLabel('加密保存登录凭据').check();
     await page.setViewportSize({ width: 1366, height: 470 });
     await page.locator('.side-scroll').evaluate((nav) => (nav.scrollTop = nav.scrollHeight));
     await click('连接并浏览');

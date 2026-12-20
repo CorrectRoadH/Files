@@ -5,22 +5,41 @@
       "api": 1,
       "id": "smb",
       "name": "SMB 共享",
-      "description": "连接 NAS、Windows 或 Samba 共享。可添加多个位置，浏览、预览、下载与导入文件。需安装 rclone。",
-      "version": "1.0.0",
-      "file": "apps/smb/1.0.0.ts",
+      "description": "连接 NAS、Windows 或 Samba 服务器。共享名称留空即可浏览整台服务器的全部共享，需安装 rclone。",
+      "version": "1.1.0",
+      "file": "apps/smb/1.1.0.ts",
       "sha256": "5f6a9daa50d7dd1578d585a6f2bf1a703543aa7fa447d5a0b0d8ec6c72a21618",
       "permissions": [
         "storage.smb"
       ],
       "provider": true,
-      "labelKey": "share",
+      "labelKey": "host",
       "fields": [
         {
           "key": "host",
           "label": "服务器地址",
           "type": "text",
           "required": true,
-          "hint": "NAS 主机名或 IP 地址"
+          "hint": "主机名或 IP，例如 192.168.1.10"
+        },
+        {
+          "key": "user",
+          "label": "用户名",
+          "type": "text",
+          "required": true
+        },
+        {
+          "key": "password",
+          "label": "密码",
+          "type": "password",
+          "required": true
+        },
+        {
+          "key": "share",
+          "label": "共享名称（可选）",
+          "type": "text",
+          "required": false,
+          "hint": "留空则列出全部共享；填写则直达指定共享"
         },
         {
           "key": "port",
@@ -30,29 +49,11 @@
           "default": "445"
         },
         {
-          "key": "share",
-          "label": "共享名称",
-          "type": "text",
-          "required": true
-        },
-        {
-          "key": "user",
-          "label": "用户名",
-          "type": "text",
-          "required": true
-        },
-        {
           "key": "domain",
           "label": "域",
           "type": "text",
           "required": false,
           "default": "WORKGROUP"
-        },
-        {
-          "key": "password",
-          "label": "密码",
-          "type": "password",
-          "required": true
         }
       ]
     },
@@ -326,13 +327,31 @@
     {
       "api": 1,
       "id": "veracrypt",
-      "name": "VeraCrypt 卷信息",
-      "description": "在输入卷密码后只读检查标准卷，不挂载。需要 cryptsetup。",
-      "version": "1.1.0",
-      "file": "apps/veracrypt/1.1.0.ts",
-      "sha256": "4cb1bddff5d1b88281fad08ca86222cfb8d2f94e21c0c28310d36f3857ab611c",
+      "name": "VeraCrypt 加密卷",
+      "description": "创建、挂载并直接读写标准 VeraCrypt (.hc) 加密卷。挂载后出现在左侧栏位置中，支持浏览、上传、编辑与一键锁定，无需 root 权限。",
+      "version": "2.0.0",
+      "file": "apps/veracrypt/2.0.0.ts",
+      "sha256": "2bd4a30937e5b76bd61b6fe621299a8ee21ec5192240515536b3808f1c320fed",
       "permissions": [
+        "storage.vault",
         "vault"
+      ],
+      "provider": true,
+      "labelKey": "path",
+      "fields": [
+        {
+          "key": "path",
+          "label": "卷文件路径",
+          "type": "text",
+          "required": true,
+          "hint": "本地目录中的 .hc 文件路径，例如 HDD-Storage/vault.hc"
+        },
+        {
+          "key": "password",
+          "label": "卷密码",
+          "type": "password",
+          "required": true
+        }
       ],
       "actions": [
         {

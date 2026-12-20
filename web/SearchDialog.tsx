@@ -265,6 +265,9 @@ export default function SearchDialog(props: {
             ref={input}
             type="text"
             autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
             spellcheck={false}
             aria-label="搜索词"
             placeholder="搜索文件名或通配符，如 *.pdf"

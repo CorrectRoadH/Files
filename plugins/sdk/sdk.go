@@ -64,6 +64,8 @@ type Input struct {
 	Remember    bool              `json:"remember,omitempty"`
 	Label       string            `json:"label,omitempty"`
 	Revision    string            `json:"revision,omitempty"`
+	Text        string            `json:"text,omitempty"`
+	Overwrite   bool              `json:"overwrite,omitempty"`
 }
 type Request struct {
 	Hook      string            `json:"hook"`

@@ -23,6 +23,7 @@ type Location struct {
 	Label       string  `json:"label"`
 	Profile     Profile `json:"profile"`
 	SavedSecret bool    `json:"savedSecret"`
+	Mounted     bool    `json:"mounted,omitempty"`
 }
 type Capability struct {
 	Locations    []Location    `json:"locations,omitempty"`

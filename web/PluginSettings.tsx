@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, onCleanup, Show, type JSX } from 'solid-js';
-import { Check, Cloud, Plus, Server, Trash2 } from 'lucide-solid';
+import { Check, Cloud, Lock, Plus, Server, Shield, ShieldCheck, Trash2 } from 'lucide-solid';
 import {
   json,
   message,
@@ -14,6 +14,14 @@ import { AppIcon, Modal } from './ui';
 import { grantLabel } from './Catalog';
 
 export type Remote = { provider: Provider; location: Connection; secrets: Profile };
+
+const NO_AUTOFILL = {
+  autocomplete: 'off' as const,
+  'data-1p-ignore': 'true',
+  'data-lpignore': 'true',
+  'data-bwignore': 'true',
+};
+
 export default function PluginSettings(props: {
   app: App;
   provider: Provider;
@@ -23,6 +31,7 @@ export default function PluginSettings(props: {
   update: (session: Session) => void;
   connected: (remote: Remote, entries: Entry[]) => void;
 }) {
+  const isVault = () => props.app.id === 'veracrypt';
   const fields = () => props.app.fields || [];
   const conn = () => props.provider.locations || [];
   const first = () =>
@@ -37,20 +46,29 @@ export default function PluginSettings(props: {
   const [profile, setProfile] = createSignal<Profile>({ ...defaults(), ...first()?.profile });
   const [passwords, setPasswords] = createSignal<Profile>({});
   const [label, setLabel] = createSignal(first()?.label || '');
-  const [remember, setRemember] = createSignal(!!first()?.savedSecret);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   const [notice, setNotice] = createSignal('');
   const [remove, setRemove] = createSignal(false);
+  const [creating, setCreating] = createSignal(false);
+  const [newDir, setNewDir] = createSignal('');
+  const [newName, setNewName] = createSignal('vault.hc');
+  const [newSizeMB, setNewSizeMB] = createSignal('64');
+  const [newLabel, setNewLabel] = createSignal('');
+  const [newPass, setNewPass] = createSignal('');
+  const [newPassConfirm, setNewPassConfirm] = createSignal('');
+
   const current = createMemo(() => conn().find((x) => x.id === selected()));
   const reusable = createMemo(
     () =>
-      remember() &&
+      props.session.canRemember &&
       current()?.savedSecret &&
-      Object.entries(profile()).every(([k, v]) => current()?.profile[k] === v),
+      Object.entries(profile()).every(([k, v]) => (current()?.profile[k] || '') === (v || '')),
   );
+
   let ctrl: AbortController | undefined;
   let form!: HTMLFormElement;
+
   function load(l?: Connection) {
     ctrl?.abort();
     setBusy(false);
@@ -58,14 +76,23 @@ export default function PluginSettings(props: {
     setSelected(l?.id || '');
     setProfile({ ...defaults(), ...l?.profile });
     setLabel(l?.label || '');
-    setRemember(!!l?.savedSecret);
     setNotice('');
     setError('');
   }
   function field(key: string, value: string) {
     setProfile({ ...profile(), [key]: value });
   }
-  async function submit(mode: 'save' | 'connect' | 'forget') {
+
+  async function refreshSession(signal?: AbortSignal) {
+    const session = await json<Session>('session', {}, signal);
+    if (signal?.aborted) return undefined;
+    props.update(session);
+    return session.providers.find(
+      (p) => p.id === props.app.id && p.revision === props.app.revision,
+    );
+  }
+
+  async function submit(mode: 'save' | 'connect' | 'forget' | 'unmount') {
     ctrl?.abort();
     ctrl = new AbortController();
     const { signal } = ctrl;
@@ -73,30 +100,30 @@ export default function PluginSettings(props: {
     setNotice('');
     setError('');
     const secrets = Object.fromEntries(Object.entries(passwords()).filter(([, value]) => !!value));
+    const remember = props.session.canRemember;
     try {
       const base = 'providers/' + props.app.id + '/';
-      const body = {
-        id: selected(),
-        label: label().trim(),
-        profile: profile(),
-        revision: props.app.revision,
-        secrets,
-        remember: remember(),
-      };
-      const response = await json<Connection | { location: Connection; entries: Entry[] }>(
+      const body =
+        mode === 'forget' || mode === 'unmount'
+          ? { id: selected(), revision: props.app.revision }
+          : {
+              id: selected(),
+              label: label().trim(),
+              profile: profile(),
+              revision: props.app.revision,
+              secrets,
+              remember,
+            };
+      const response = await json<Connection | { location: Connection; entries: Entry[] } | boolean>(
         base + mode,
-        mode === 'forget' ? { id: selected(), revision: props.app.revision } : body,
+        body,
         signal,
       );
-      const session = await json<Session>('session', {}, signal);
+      const provider = await refreshSession(signal);
       if (signal.aborted) return;
-      const provider = session.providers.find(
-        (p) => p.id === props.app.id && p.revision === props.app.revision,
-      );
       if (!provider) throw Error('插件已变更，请刷新页面');
-      props.update(session);
       setPasswords({});
-      if (mode === 'connect' && 'location' in response) {
+      if (mode === 'connect' && typeof response === 'object' && response && 'location' in response) {
         props.connected(
           {
             provider,
@@ -105,6 +132,9 @@ export default function PluginSettings(props: {
           },
           response.entries,
         );
+      } else if (mode === 'unmount') {
+        load(provider.locations?.find((l) => l.id === selected()));
+        setNotice('加密卷已锁定并卸载');
       } else {
         load(mode === 'forget' ? provider.locations?.[0] : (response as Connection));
         setNotice(mode === 'forget' ? '连接已移除' : '设置已保存');
@@ -116,16 +146,72 @@ export default function PluginSettings(props: {
       setRemove(false);
     }
   }
-  let timeout: number | undefined;
-  function idle() {
-    clearTimeout(timeout);
-    timeout = window.setTimeout(() => setPasswords({}), 300000);
+
+  async function createVault(e: SubmitEvent) {
+    e.preventDefault();
+    if (!newPass() || newPass() !== newPassConfirm()) {
+      setError('两次输入的加密卷密码不一致');
+      return;
+    }
+    const cleanName = newName().trim();
+    if (!cleanName) {
+      setError('请输入卷文件名');
+      return;
+    }
+    const dirParts = newDir()
+      .split('/')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const fullPath = [...dirParts, cleanName.toLowerCase().endsWith('.hc') ? cleanName : cleanName + '.hc'];
+    const sizeMB = Number(newSizeMB());
+    if (!Number.isFinite(sizeMB) || sizeMB < 4 || sizeMB > 16384) {
+      setError('卷大小需在 4 MiB 到 16384 MiB 之间');
+      return;
+    }
+    ctrl?.abort();
+    ctrl = new AbortController();
+    const { signal } = ctrl;
+    setBusy(true);
+    setError('');
+    try {
+      const response = await json<{ location: Connection; entries: Entry[] }>(
+        'providers/veracrypt/create',
+        {
+          revision: props.app.revision,
+          path: fullPath,
+          size: Math.round(sizeMB) * 1024 * 1024,
+          label: newLabel().trim() || cleanName.replace(/\.hc$/i, ''),
+          secrets: { password: newPass() },
+          remember: props.session.canRemember,
+        },
+        signal,
+      );
+      const provider = await refreshSession(signal);
+      if (signal.aborted || !provider) return;
+      const pw = newPass();
+      setCreating(false);
+      setNewPass('');
+      setNewPassConfirm('');
+      props.connected(
+        {
+          provider,
+          location: response.location,
+          secrets: response.location.savedSecret ? {} : { password: pw },
+        },
+        response.entries,
+      );
+    } catch (err) {
+      if (!signal.aborted) setError(message(err));
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
   }
+
   onCleanup(() => {
     ctrl?.abort();
-    clearTimeout(timeout);
     setPasswords({});
   });
+
   return (
     <div class="plugin-config">
       <div class="config-about">
@@ -145,19 +231,54 @@ export default function PluginSettings(props: {
         <Show when={props.app.provider}>
           <div class="locations">
             <div class="line">
-              <h3>我的连接</h3>
-              <button onClick={() => load()}>
-                <Plus />
-                添加连接
-              </button>
+              <h3>{isVault() ? '我的加密卷' : '我的连接'}</h3>
+              <div class="loc-actions">
+                <Show when={isVault() && props.provider.writable}>
+                  <button
+                    type="button"
+                    class="primary-soft"
+                    onClick={() => {
+                      setError('');
+                      setCreating(true);
+                    }}
+                  >
+                    <Shield />
+                    新建卷
+                  </button>
+                </Show>
+                <button type="button" onClick={() => load()}>
+                  <Plus />
+                  {isVault() ? '挂载已有' : '添加连接'}
+                </button>
+              </div>
             </div>
-            <For each={conn()} fallback={<small>保存后，连接会显示在侧栏的位置列表中。</small>}>
+            <For
+              each={conn()}
+              fallback={
+                <small>
+                  {isVault()
+                    ? '创建或挂载加密卷后，会直接出现在左侧栏的位置列表中。'
+                    : '连接成功后会自动保存并显示在左侧栏的位置列表中。'}
+                </small>
+              }
+            >
               {(l) => (
-                <button classList={{ active: selected() === l.id }} onClick={() => load(l)}>
-                  <Server />
+                <button
+                  type="button"
+                  classList={{ active: selected() === l.id }}
+                  onClick={() => load(l)}
+                >
+                  <Show when={isVault()} fallback={<Server />}>
+                    <Show when={l.mounted} fallback={<Shield />}>
+                      <ShieldCheck />
+                    </Show>
+                  </Show>
                   <span>{l.label}</span>
-                  <Show when={l.savedSecret}>
-                    <small>已加密</small>
+                  <Show when={l.mounted}>
+                    <small>已挂载</small>
+                  </Show>
+                  <Show when={!l.mounted && l.savedSecret}>
+                    <small>已保存</small>
                   </Show>
                 </button>
               )}
@@ -167,13 +288,24 @@ export default function PluginSettings(props: {
         <form
           ref={form}
           class="settings-form"
+          {...NO_AUTOFILL}
           onSubmit={(e) => {
             e.preventDefault();
             void submit(props.app.provider ? 'connect' : 'save');
           }}
         >
           <fieldset disabled={busy()}>
-            <h3>{props.app.provider ? (current() ? '连接设置' : '新建连接') : '插件设置'}</h3>
+            <h3>
+              {props.app.provider
+                ? isVault()
+                  ? current()
+                    ? '加密卷设置'
+                    : '挂载加密卷'
+                  : current()
+                    ? '连接设置'
+                    : '新建连接'
+                : '插件设置'}
+            </h3>
             <Show when={props.app.provider}>
               <label>
                 显示名称
@@ -181,6 +313,7 @@ export default function PluginSettings(props: {
                   value={label()}
                   maxlength="128"
                   placeholder="可选，显示在左侧栏"
+                  {...NO_AUTOFILL}
                   onInput={(e) => setLabel(e.currentTarget.value)}
                 />
               </label>
@@ -206,14 +339,13 @@ export default function PluginSettings(props: {
                             }
                             placeholder={
                               f.type === 'password' && reusable()
-                                ? '已加密保存，留空即可使用'
+                                ? '已加密保存，留空即可直接连接'
                                 : f.hint
                             }
-                            autocomplete={f.type === 'password' ? 'new-password' : 'off'}
+                            {...NO_AUTOFILL}
                             onInput={(e) => {
                               if (f.type === 'password') {
                                 setPasswords({ ...passwords(), [f.key]: e.currentTarget.value });
-                                idle();
                               } else field(f.key, e.currentTarget.value);
                             }}
                           />
@@ -243,21 +375,8 @@ export default function PluginSettings(props: {
                 </label>
               )}
             </For>
-            <Show when={fields().some((f) => f.type === 'password')}>
-              <Show
-                when={props.session.canRemember}
-                fallback={<small>未配置加密密钥，密码只用于本次连接。</small>}
-              >
-                <label class="inline">
-                  <input
-                    type="checkbox"
-                    checked={remember()}
-                    onChange={(e) => setRemember(e.currentTarget.checked)}
-                  />
-                  加密保存登录凭据
-                </label>
-              </Show>
-              <small>临时密码在离开位置、退出登录或闲置 5 分钟后清除。</small>
+            <Show when={fields().some((f) => f.type === 'password') && !props.session.canRemember}>
+              <small>服务端未配置主密钥（FILES_MASTER_KEY），密码仅用于本次会话。</small>
             </Show>
             <Show when={error()}>
               <p role="alert">{error()}</p>
@@ -270,43 +389,34 @@ export default function PluginSettings(props: {
             </Show>
             <Show when={fields().length} fallback={<p>此插件无需额外配置。</p>}>
               <div class="actions">
-                <Show when={props.app.provider}>
-                  <Show when={current()}>
-                    <button class="subtle-danger" type="button" onClick={() => setRemove(true)}>
-                      <Trash2 />
-                      移除连接
+                <Show when={props.app.provider && current()}>
+                  <Show when={isVault() && current()?.mounted}>
+                    <button
+                      class="secondary"
+                      type="button"
+                      onClick={() => void submit('unmount')}
+                    >
+                      <Lock />
+                      锁定并卸载
                     </button>
                   </Show>
-                  <button
-                    class="secondary"
-                    type="button"
-                    onClick={() => {
-                      const controls = Array.from(
-                        form.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
-                          'input, select',
-                        ),
-                      );
-                      for (const el of controls) {
-                        if (el.type === 'password' && !remember()) continue;
-                        if (!el.reportValidity()) return;
-                      }
-                      void submit('save');
-                    }}
-                    disabled={
-                      remember() &&
-                      !reusable() &&
-                      fields().some(
-                        (f) => f.type === 'password' && f.required && !passwords()[f.key],
-                      )
-                    }
-                  >
-                    仅保存
+                  <button class="subtle-danger" type="button" onClick={() => setRemove(true)}>
+                    <Trash2 />
+                    移除
                   </button>
                 </Show>
                 <button class="primary">
                   <Show when={props.app.provider} fallback="保存设置">
-                    <Cloud />
-                    {busy() ? '正在连接…' : '连接并浏览'}
+                    <Show when={isVault()} fallback={<Cloud />}>
+                      <ShieldCheck />
+                    </Show>
+                    {busy()
+                      ? isVault()
+                        ? '正在挂载…'
+                        : '正在连接…'
+                      : isVault()
+                        ? '挂载并打开'
+                        : '连接并浏览'}
                   </Show>
                 </button>
               </div>
@@ -316,16 +426,105 @@ export default function PluginSettings(props: {
         </form>
       </div>
       <Show when={remove()}>
-        <Modal title="移除连接" onClose={() => setRemove(false)}>
+        <Modal title={isVault() ? '移除加密卷' : '移除连接'} onClose={() => setRemove(false)}>
           <div class="stack">
-            <p>移除 {current()?.label} 及其已保存的凭据，远程文件不受影响。</p>
+            <p>
+              {isVault()
+                ? `移除 ${current()?.label} 的挂载记录并卸载，原始 .hc 文件不会被删除。`
+                : `移除 ${current()?.label} 及其已保存的凭据，远程文件不受影响。`}
+            </p>
             <div class="actions">
-              <button onClick={() => setRemove(false)}>取消</button>
-              <button class="danger" disabled={busy()} onClick={() => void submit('forget')}>
+              <button type="button" onClick={() => setRemove(false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                class="danger"
+                disabled={busy()}
+                onClick={() => void submit('forget')}
+              >
                 确认移除
               </button>
             </div>
           </div>
+        </Modal>
+      </Show>
+      <Show when={creating()}>
+        <Modal title="新建 VeraCrypt 加密卷" onClose={() => setCreating(false)}>
+          <form class="stack" {...NO_AUTOFILL} onSubmit={(e) => void createVault(e)}>
+            <label>
+              保存目录（留空为根目录）
+              <input
+                value={newDir()}
+                placeholder="例如 HDD-Storage 或 Documents"
+                {...NO_AUTOFILL}
+                onInput={(e) => setNewDir(e.currentTarget.value)}
+              />
+            </label>
+            <label>
+              卷文件名
+              <input
+                required
+                value={newName()}
+                placeholder="例如 secret.hc"
+                {...NO_AUTOFILL}
+                onInput={(e) => setNewName(e.currentTarget.value)}
+              />
+            </label>
+            <label>
+              卷大小（MiB）
+              <select value={newSizeMB()} onChange={(e) => setNewSizeMB(e.currentTarget.value)}>
+                <option value="16">16 MiB</option>
+                <option value="64">64 MiB</option>
+                <option value="256">256 MiB</option>
+                <option value="1024">1 GiB</option>
+                <option value="4096">4 GiB</option>
+              </select>
+            </label>
+            <label>
+              左侧栏显示名称（可选）
+              <input
+                value={newLabel()}
+                placeholder="默认使用文件名"
+                {...NO_AUTOFILL}
+                onInput={(e) => setNewLabel(e.currentTarget.value)}
+              />
+            </label>
+            <label>
+              卷密码
+              <input
+                type="password"
+                required
+                value={newPass()}
+                placeholder="建议使用高强度密码"
+                {...NO_AUTOFILL}
+                onInput={(e) => setNewPass(e.currentTarget.value)}
+              />
+            </label>
+            <label>
+              确认密码
+              <input
+                type="password"
+                required
+                value={newPassConfirm()}
+                placeholder="再次输入密码"
+                {...NO_AUTOFILL}
+                onInput={(e) => setNewPassConfirm(e.currentTarget.value)}
+              />
+            </label>
+            <small>使用标准 AES-256-XTS + PBKDF2-SHA512 与 FAT 文件系统，与桌面版 VeraCrypt 完全互通。</small>
+            <Show when={error()}>
+              <p role="alert">{error()}</p>
+            </Show>
+            <div class="actions">
+              <button type="button" onClick={() => setCreating(false)}>
+                取消
+              </button>
+              <button class="primary" disabled={busy()}>
+                {busy() ? '正在创建并挂载…' : '创建并挂载'}
+              </button>
+            </div>
+          </form>
         </Modal>
       </Show>
     </div>

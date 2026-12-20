@@ -22,15 +22,37 @@ func endpoint(s string) bool {
 	return e == nil && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && (u.Scheme == "https" || u.Scheme == "http" && (net.ParseIP(u.Hostname()).IsLoopback() || u.Hostname() == "localhost"))
 }
 
+// ParseVaultPath parses a slash-separated relative .hc path inside the user's
+// local file tree and verifies every path segment.
+func ParseVaultPath(raw string) ([]string, bool) {
+	trimmed := strings.Trim(strings.TrimSpace(raw), "/")
+	if trimmed == "" || !strings.HasSuffix(strings.ToLower(trimmed), ".hc") {
+		return nil, false
+	}
+	parts := strings.Split(trimmed, "/")
+	if !ValidPath(parts) {
+		return nil, false
+	}
+	for _, seg := range parts {
+		if strings.HasPrefix(seg, ".files-") {
+			return nil, false
+		}
+	}
+	return parts, true
+}
+
 func validateTransport(kind string, p Profile) bool {
 	switch kind {
 	case "smb":
 		port, e := strconv.Atoi(p["port"])
-		return e == nil && port > 0 && port <= 65535 && len(p["host"]) <= 253 && (hostname.MatchString(p["host"]) || net.ParseIP(p["host"]) != nil) && Segment(p["share"]) && Segment(p["user"]) && (p["domain"] == "" || Segment(p["domain"]))
+		return e == nil && port > 0 && port <= 65535 && len(p["host"]) <= 253 && (hostname.MatchString(p["host"]) || net.ParseIP(p["host"]) != nil) && (p["share"] == "" || Segment(p["share"])) && Segment(p["user"]) && (p["domain"] == "" || Segment(p["domain"]))
 	case "webdav":
 		return endpoint(p["url"]) && Segment(p["user"])
 	case "s3":
 		return endpoint(p["endpoint"]) && Segment(p["bucket"]) && Segment(p["accessKey"]) && Segment(p["region"])
+	case "vault":
+		_, ok := ParseVaultPath(p["path"])
+		return ok
 	}
 	return false
 }
@@ -88,7 +110,9 @@ func (s Transport) remote(ctx context.Context, kind string, in Input, read bool)
 			env = append(env, "RCLONE_CONFIG_FILES_URL="+p["url"], "RCLONE_CONFIG_FILES_VENDOR=other")
 		} else {
 			env = append(env, "RCLONE_CONFIG_FILES_HOST="+p["host"], "RCLONE_CONFIG_FILES_PORT="+p["port"], "RCLONE_CONFIG_FILES_DOMAIN="+p["domain"])
-			parts = append([]string{p["share"]}, parts...)
+			if p["share"] != "" {
+				parts = append([]string{p["share"]}, parts...)
+			}
 		}
 	}
 	target := "files:" + strings.Join(parts, "/")

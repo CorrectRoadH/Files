@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Scissors,
   Share2,
+  Shield,
   Star,
   Trash2,
   Upload,
@@ -33,11 +34,16 @@ export type MenuDialogKind =
   | 'rename'
   | 'share'
   | 'history'
-  | 'trash';
+  | 'trash'
+  | 'vault-mount'
+  | 'vault-create'
+  | 'vault-delete';
 
 export type MenuContext = {
   local: () => boolean;
   writable: () => boolean;
+  vaultEnabled?: () => boolean;
+  isVaultRemote?: () => boolean;
   removable: () => boolean;
   restricted: () => boolean;
   separate: () => boolean;
@@ -66,9 +72,10 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
   const many = () => props.items.length > 1;
   const one = () => props.items[0];
   const any = () => props.items.length > 0;
-  const all = (right: Right) => props.ctx.local() && props.items.every((e) => can(e, right));
+  const all = (right: Right) =>
+    (props.ctx.local() || !!props.ctx.isVaultRemote?.()) && props.items.every((e) => can(e, right));
   const downloadOK = () =>
-    props.ctx.local()
+    props.ctx.local() || props.ctx.isVaultRemote?.()
       ? all('download')
       : props.items.every((e) => !e.directory && e.size <= 32 * 1024 * 1024);
   const zipped = () =>
@@ -90,6 +97,12 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
                 <FolderPlus />
                 新建文件夹
               </button>
+              <Show when={props.ctx.local() && props.ctx.vaultEnabled?.()}>
+                <button onClick={() => props.ctx.openDialog('vault-create')}>
+                  <Shield />
+                  新建加密卷 (.hc)
+                </button>
+              </Show>
               <button onClick={() => props.ctx.openDialog('upload')}>
                 <Upload />
                 上传
@@ -170,10 +183,12 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
           </button>
         </Show>
         <Show when={all('delete') && props.ctx.writable() && downloadOK()}>
-          <button onClick={() => props.ctx.openDialog('move', props.items)}>
-            <Move />
-            移动到…
-          </button>
+          <Show when={props.ctx.local()}>
+            <button onClick={() => props.ctx.openDialog('move', props.items)}>
+              <Move />
+              移动到…
+            </button>
+          </Show>
           <Show when={!many() && !props.compact}>
             <button onClick={() => props.ctx.openDialog('rename', props.items)}>
               <Pencil />
@@ -222,11 +237,34 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             </button>
           </Show>
         </Show>
+        <Show
+          when={
+            props.ctx.local() &&
+            !many() &&
+            !one().directory &&
+            /\.hc$/i.test(one().name) &&
+            props.ctx.vaultEnabled?.()
+          }
+        >
+          <button onClick={() => props.ctx.openDialog('vault-mount', props.items)}>
+            <Shield />
+            挂载加密卷
+          </button>
+        </Show>
         <Show when={props.ctx.local() && downloadOK()}>
           {props.ctx.renderExtensions(
             props.compact ? ['selection', 'toolbar'] : many() ? 'selection' : 'menu',
             props.items,
           )}
+        </Show>
+        <Show when={all('delete') && props.ctx.isVaultRemote?.()}>
+          <button
+            class="subtle-danger"
+            onClick={() => props.ctx.openDialog('vault-delete', props.items)}
+          >
+            <Trash2 />
+            删除
+          </button>
         </Show>
         <Show when={all('delete') && props.ctx.removable()}>
           <button class="subtle-danger" onClick={() => props.ctx.openDialog('trash', props.items)}>

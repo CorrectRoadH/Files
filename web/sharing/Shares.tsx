@@ -83,14 +83,24 @@ export function CreateShare(props: { path: string[]; directory?: boolean; onClos
           >
             <label>
               接收账号
-              <input name="recipient" placeholder="留空则所有持链接者均可访问" autocomplete="off" />
+              <input
+                name="recipient"
+                placeholder="留空则所有持链接者均可访问"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+              />
             </label>
             <label>
               分享密码
               <input
                 name="password"
                 type="password"
-                autocomplete="new-password"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
                 placeholder="可选，最多 72 字节"
               />
             </label>

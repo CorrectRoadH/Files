@@ -218,6 +218,7 @@ export function Browser(props: {
   download: (e: Entry) => void;
   history: (e: Entry) => void;
   star: () => void;
+  cancel?: () => void;
   drag: (e: DragEvent, item: Entry) => void;
   drop: (e: DragEvent, dest: string[]) => void;
 }) {
@@ -430,6 +431,10 @@ export function Browser(props: {
                   type="search"
                   placeholder="筛选文件"
                   aria-label="筛选文件"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
                   value={props.query}
                   onInput={(e) => props.filter(e.currentTarget.value)}
                 />
@@ -535,26 +540,39 @@ export function Browser(props: {
             </div>
           </Show>
           <div class="file-body">
-            <For
-              each={props.rows}
+            <Show
+              when={!props.busy || props.rows.length > 0}
               fallback={
-                <div class="empty">
-                  <FolderOpen />
-                  <strong>
-                    {props.busy ? '正在读取…' : props.query ? '没有匹配的文件' : '文件夹为空'}
-                  </strong>
-                  <Show when={!props.busy && !props.query && props.local}>
-                    <p>
-                      {props.all.length
-                        ? '可在偏好设置中显示隐藏项目'
-                        : '把文件拖到此处，或使用上方的上传按钮'}
-                    </p>
+                <div class="empty browser-loading" role="status" aria-live="polite">
+                  <RefreshCw class="spin" />
+                  <strong>正在加载 {props.path.at(-1) || props.rootLabel}…</strong>
+                  <Show when={props.cancel}>
+                    <button type="button" class="secondary" onClick={props.cancel}>
+                      取消
+                    </button>
                   </Show>
                 </div>
               }
             >
-              {row}
-            </For>
+              <For
+                each={props.rows}
+                fallback={
+                  <div class="empty">
+                    <FolderOpen />
+                    <strong>{props.query ? '没有匹配的文件' : '文件夹为空'}</strong>
+                    <Show when={!props.query && props.local}>
+                      <p>
+                        {props.all.length
+                          ? '可在偏好设置中显示隐藏项目'
+                          : '把文件拖到此处，或使用上方的上传按钮'}
+                      </p>
+                    </Show>
+                  </div>
+                }
+              >
+                {row}
+              </For>
+            </Show>
           </div>
         </div>
       </div>

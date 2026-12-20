@@ -426,6 +426,10 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer a.local.root.Close()
+	if prov := r.URL.Query().Get("provider"); prov != "" {
+		s.vaultMedia(w, r, a)
+		return
+	}
 	var path []string
 	if json.Unmarshal([]byte(r.URL.Query().Get("path")), &path) != nil || len(path) == 0 || !fsroot.LocalPath(path) {
 		httpx.BadInput(w)
@@ -520,6 +524,69 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, 404, "接口不存在")
 	}
 }
+func safeMediaExt(name string) string {
+	ext := strings.ToLower(filepath.Ext(name))
+	if ext == ".pdf" {
+		return "application/pdf"
+	}
+	return map[string]string{
+		".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".avif": "image/avif", ".bmp": "image/bmp",
+		".mp4": "video/mp4", ".webm": "video/webm", ".ogv": "video/ogg", ".mkv": "video/x-matroska", ".mov": "video/quicktime", ".m4v": "video/mp4", ".3gp": "video/3gpp",
+		".ts": "video/mp2t", ".m2ts": "video/mp2t", ".flv": "video/x-flv",
+		".avi": "video/x-msvideo", ".wmv": "video/x-ms-wmv", ".mpg": "video/mpeg", ".mpeg": "video/mpeg",
+		".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".opus": "audio/ogg", ".ogg": "audio/ogg", ".oga": "audio/ogg", ".wav": "audio/wav", ".flac": "audio/flac", ".wma": "audio/x-ms-wma", ".mka": "audio/x-matroska",
+	}[ext]
+}
+
+func (s *server) vaultMedia(w http.ResponseWriter, r *http.Request, a account) {
+	if !a.adminBrowser() {
+		httpx.Deny(w)
+		return
+	}
+	locID := r.URL.Query().Get("location")
+	var path []string
+	if locID == "" || json.Unmarshal([]byte(r.URL.Query().Get("path")), &path) != nil || len(path) == 0 || !fsroot.ValidPath(path) {
+		httpx.BadInput(w)
+		return
+	}
+	mv, ok := s.vaults.Get(a.Username, locID)
+	if !ok {
+		httpx.Fail(w, 409, "加密卷未挂载")
+		return
+	}
+	fr, err := mv.fs.OpenFile(path)
+	if err != nil {
+		httpx.Fail(w, 404, "文件不存在")
+		return
+	}
+	name := fr.Name()
+	switch r.PathValue("action") {
+	case "download":
+		attachment(w, name)
+		http.ServeContent(w, r, name, fr.ModTime(), fr)
+	case "stream":
+		kind := safeMediaExt(name)
+		if kind == "" {
+			httpx.Fail(w, 415, "不支持的媒体格式")
+			return
+		}
+		if kind == "application/pdf" {
+			var magic [5]byte
+			n, _ := fr.Read(magic[:])
+			_, _ = fr.Seek(0, io.SeekStart)
+			if n < 5 || string(magic[:]) != "%PDF-" {
+				httpx.Fail(w, 415, "不支持的媒体格式")
+				return
+			}
+		}
+		w.Header().Set("Content-Type", kind)
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'; base-uri 'none'")
+		http.ServeContent(w, r, name, fr.ModTime(), fr)
+	default:
+		httpx.Fail(w, 422, "加密卷暂不支持服务端转码或缩略图")
+	}
+}
+
 func safeMedia(f *os.File, name string) string {
 	ext := strings.ToLower(filepath.Ext(name))
 	if ext == ".pdf" {
