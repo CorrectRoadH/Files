@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/CorrectRoadH/Files/internal/identity"
-	"github.com/CorrectRoadH/Files/internal/sharing"
 	"github.com/CorrectRoadH/Files/plugins"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -64,7 +63,7 @@ func openDB(ctx context.Context, driver, dsn string) (*sql.DB, error) {
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err == nil {
-		if _, err = tx.ExecContext(ctx, schema+identity.Schema()+sharing.Schema()+plugins.Schema+jobsSchema); err == nil {
+		if _, err = tx.ExecContext(ctx, schema+identity.Schema()+plugins.Schema+jobsSchema); err == nil {
 			err = tx.Commit()
 		} else {
 			tx.Rollback()
@@ -158,7 +157,7 @@ func migrate(ctx context.Context, src, dst *sql.DB, backup string) error {
 	}
 	order := []string{"files_accounts", "files_plugin_data", "files_jobs"}
 	var companions []string
-	for _, group := range []map[string][]string{identity.MigrationTables(), sharing.MigrationTables(), plugins.MigrationTables()} {
+	for _, group := range []map[string][]string{identity.MigrationTables(), plugins.MigrationTables()} {
 		for name, cols := range group {
 			tables[name] = cols
 			companions = append(companions, name)

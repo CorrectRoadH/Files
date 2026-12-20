@@ -19,7 +19,6 @@ import (
 	"github.com/CorrectRoadH/Files/internal/fsroot"
 	"github.com/CorrectRoadH/Files/internal/httpx"
 	"github.com/CorrectRoadH/Files/internal/identity"
-	"github.com/CorrectRoadH/Files/internal/sharing"
 	"github.com/CorrectRoadH/Files/internal/uploads"
 	"github.com/CorrectRoadH/Files/plugins"
 )
@@ -33,7 +32,6 @@ type server struct {
 	db         *sql.DB
 	local      Local
 	auth       *identity.Service
-	shares     *sharing.Service
 	docs       documents.Service
 	apps       *plugins.Manager
 	adapters   map[string]adapter
@@ -57,10 +55,6 @@ func newServer(db *sql.DB, l Local) (*server, error) {
 	if e != nil {
 		return nil, e
 	}
-	shares, e := sharing.New(db, auth, l.root)
-	if e != nil {
-		return nil, e
-	}
 	stage, e := os.MkdirTemp("", "files-uploads-*")
 	if e != nil {
 		return nil, e
@@ -78,7 +72,6 @@ func newServer(db *sql.DB, l Local) (*server, error) {
 		db:         db,
 		local:      l,
 		auth:       auth,
-		shares:     shares,
 		apps:       plugins.NewManager(db, os.Getenv("FILES_PLUGIN_ORIGINS")),
 		transport:  plugins.Transport{Binary: os.Getenv("RCLONE_BIN")},
 		vaults:     newVaultManager(),
@@ -119,7 +112,6 @@ func (s *server) handler() http.Handler {
 		httpx.Send(w, 200, map[string]string{"status": "ready"})
 	})
 	s.auth.Register(mux)
-	s.shares.Register(mux)
 	mux.HandleFunc("POST /api/{action}", s.api)
 	mux.HandleFunc("POST /api/providers/{id}/{action}", s.api)
 	for _, group := range []string{"plugins", "library", "documents", "jobs", "workspace", "uploads"} {

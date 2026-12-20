@@ -74,12 +74,6 @@ const APP_HOTKEY_DEFS = {
     meta: { name: '前往本地文件', description: '按 G 再按 H 回到本地文件', group: 'navigation' },
     options: { ignoreInputs: true, timeout: 1000 },
   },
-  'nav.shares': {
-    hotkey: ['G', 'S'] as Hotkey,
-    scope: 'global',
-    meta: { name: '前往分享管理', description: '按 G 再按 S 查看分享链接', group: 'navigation' },
-    options: { ignoreInputs: true, timeout: 1000 },
-  },
   'nav.jobs': {
     hotkey: ['G', 'J'] as Hotkey,
     scope: 'global',

@@ -3,7 +3,6 @@ import { Portal } from 'solid-js/web';
 import {
   HardDrive,
   Keyboard,
-  Link2,
   ListChecks,
   Lock,
   LogOut,
@@ -37,7 +36,6 @@ export type Page =
   | 'trash'
   | 'account'
   | 'preferences'
-  | 'shares'
   | 'jobs';
 
 type LocMenu = {
@@ -112,7 +110,7 @@ export default function Sidebar(props: {
     if (!locMenu()) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest('.side-loc-popover')) return;
+      if (target?.closest('.side-loc-popover, .side-loc-more')) return;
       closeLocMenu();
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -319,7 +317,6 @@ export default function Sidebar(props: {
         </Show>
         <section class="side-card">
           <small>工作区</small>
-          <Nav page="shares" label="分享" icon={<Link2 />} />
           <Nav page="jobs" label="后台任务" icon={<ListChecks />} count={props.activeJobs} />
           <Show when={props.session.rights.includes('delete') && !props.session.restricted}>
             <Nav page="trash" label="回收站" icon={<Trash2 />} />
@@ -420,7 +417,7 @@ export default function Sidebar(props: {
           return (
             <Portal>
               <div
-                class="menu side-loc-popover"
+                class="context-menu side-loc-popover"
                 role="menu"
                 style={{ left: m().x + 'px', top: m().y + 'px' }}
               >

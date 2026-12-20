@@ -156,6 +156,6 @@ func offline(ctx context.Context, src, backup, dsn string) error {
 	if err = migrate(ctx, db, target, backup); err != nil {
 		return err
 	}
-	fmt.Println("Verified accounts, shares, plugin packages and data. Sign in again on the target.")
+	fmt.Println("Verified accounts, plugin packages and data. Sign in again on the target.")
 	return nil
 }

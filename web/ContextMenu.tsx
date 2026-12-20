@@ -17,7 +17,6 @@ import {
   Plug,
   RefreshCw,
   Scissors,
-  Share2,
   Shield,
   Star,
   Trash2,
@@ -38,7 +37,6 @@ export type MenuDialogKind =
   | 'import'
   | 'move'
   | 'rename'
-  | 'share'
   | 'history'
   | 'trash'
   | 'vault-mount'
@@ -348,12 +346,6 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             >
               <Star />
               {props.ctx.isFavorite(props.ctx.pathOf(one())) ? '取消收藏' : '收藏'}
-            </button>
-          </Show>
-          <Show when={props.ctx.local() && downloadOK() && !props.ctx.restricted()}>
-            <button onClick={() => props.ctx.openDialog('share', props.items)}>
-              <Share2 />
-              分享
             </button>
           </Show>
           <button onClick={() => props.ctx.openDialog('info', props.items)}>

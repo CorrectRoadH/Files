@@ -71,7 +71,6 @@ import { getHotkeyManager, type HotkeyRegistrationHandle } from '@tanstack/hotke
 import { ContextMenu, MenuActions, type MenuContext, type MenuState } from './ContextMenu';
 import { applyTheme, cycleTheme, getStoredTheme, type ThemeMode } from './theme';
 import Accounts from './identity/Accounts';
-import { Shares, CreateShare } from './sharing/Shares';
 import Viewer, { supportsMedia } from './media/Viewer';
 import Editor, { canEditAsText, isMarkdown, isText, type EditorViewMode } from './documents/Editor';
 import { ArchivePanel, InfoPanel } from './library/Library';
@@ -89,7 +88,6 @@ type Dialog =
   | 'import'
   | 'trash'
   | 'info'
-  | 'share'
   | 'editor'
   | 'history'
   | 'archive'
@@ -126,7 +124,6 @@ const translated: Record<Page, string> = {
   trash: '回收站',
   account: '账号与安全',
   preferences: '偏好设置',
-  shares: '分享',
   jobs: '后台任务',
 };
 const scoped = (path: string[]) => path.map(encodeURIComponent).join('/');
@@ -998,9 +995,8 @@ export default function Workspace(props: {
     { enabled: noOverlay },
   );
 
-  // Vim-style two-key navigation sequences (G H, G S, G J, G T, G P, G ,)
+  // Vim-style two-key navigation sequences (G H, G J, G T, G P, G ,)
   createAppHotkey('nav.local', () => navigate('local'), { enabled: noOverlay });
-  createAppHotkey('nav.shares', () => navigate('shares'), { enabled: noOverlay });
   createAppHotkey('nav.jobs', () => navigate('jobs'), { enabled: noOverlay });
   createAppHotkey('nav.trash', () => navigate('trash'), {
     enabled: () => noOverlay() && props.session.rights.includes('delete') && !props.session.restricted,
@@ -1227,7 +1223,6 @@ export default function Workspace(props: {
     if (
       (page === 'plugins' && props.session.admin) ||
       page === 'jobs' ||
-      page === 'shares' ||
       page === 'account' ||
       page === 'preferences' ||
       page === 'trash'
@@ -1866,13 +1861,6 @@ export default function Workspace(props: {
               <Match when={mode === 'archive'}>
                 <ArchivePanel {...common()} />
               </Match>
-              <Match when={mode === 'share'}>
-                <CreateShare
-                  path={openPath()}
-                  directory={!!entry()?.directory}
-                  onClose={() => closeDialog()}
-                />
-              </Match>
             </Switch>
           </div>
         );
@@ -2108,9 +2096,6 @@ export default function Workspace(props: {
           </Match>
           <Match when={view() === 'account'}>
             <Accounts session={props.session} />
-          </Match>
-          <Match when={view() === 'shares'}>
-            <Shares session={props.session} />
           </Match>
           <Match when={view() === 'trash'}>
             <TrashPanel canDownload={props.session.rights.includes('download')} />

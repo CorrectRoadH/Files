@@ -252,7 +252,7 @@ func (s *server) locationContext(ctx context.Context, a account, provider, locID
 			caps = append(caps, "trash")
 		}
 		if !a.Conservative() {
-			caps = append(caps, "versions", "share")
+			caps = append(caps, "versions")
 		}
 		return sdk.LocationContext{
 			ID:           "local",
