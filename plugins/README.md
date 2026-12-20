@@ -1,14 +1,12 @@
 # Files 插件开发
 
-[官方目录](catalog.json) · [SDK v1 类型](sdk/files.d.ts) · [运行时契约](../docs/extension-runtime.md) · [示例插件](apps/)
+[官方目录](catalog.json) · [SDK v1 类型](sdk/files.d.ts) · [运行时契约](../docs/extension-runtime.md) · [官方插件源码](apps/)
 
-Files 只内置本地文件系统。管理员打开插件市场时，宿主先显示最近一次成功获取的目录，再从 GitHub 读取 [catalog.json](https://raw.githubusercontent.com/CorrectRoadH/Files/main/plugins/catalog.json)。检查更新只获取 JSON。确认安装或更新后，宿主才会下载所选脚本、核对 SHA-256、检查导出函数，并在事务中保存。无需重启应用。断网时已安装的插件仍可加载，访问远程服务仍需网络。
+Files 只内置本地文件系统。管理员打开插件市场时，宿主先显示最近一次成功获取的目录，再从 GitHub 读取 [catalog.json](https://raw.githubusercontent.com/CorrectRoadH/Files/main/plugins/catalog.json) 或从已添加的扩展仓库自动发现 `extensions/*/manifest.json`。确认安装或更新后，宿主下载所选脚本、核对 SHA-256、编译并检查导出函数，然后在事务中保存，无需重启应用。断网时已安装的插件仍可加载，访问远程服务仍需网络。
 
-## 写第一个插件
+## 快速上手
 
-一个版本对应一个 UTF-8 的 JavaScript 或可擦除类型的 TypeScript ES 模块，最大 256 KiB。运行环境是 Go 内的 [MoeJS](https://github.com/MoeForge/moejs)。每次调用使用新环境。钩子按同步函数编写，依赖由宿主注入，无需 npm、Node、DOM、动态导入或外部脚本。
-
-将下面的文件放到自己仓库的 `plugins/apps/counter/1.0.0.ts`。编辑器可以加载 [files.d.ts](sdk/files.d.ts) 获取上下文和结果类型。
+每个版本是一个 UTF-8 编码的 JavaScript 或可擦除类型 TypeScript ES 模块，最大 256 KiB，在 Go 内的 [MoeJS](https://github.com/MoeForge/moejs) 隔离实例中同步执行。每次调用使用全新环境，无需 npm、Node、DOM 或外部依赖。编辑器加载 [files.d.ts](sdk/files.d.ts) 即可获得完整类型提示。
 
 ```ts
 export function run(ctx: Files.Context): Files.Result {
@@ -16,99 +14,147 @@ export function run(ctx: Files.Context): Files.Result {
     const old = ctx.store.get<number>('count');
     const count = (old ?? 0) + 1;
     if (ctx.store.compareAndSet('count', old, count)) {
-      return ctx.ui.message('运行了 ' + count + ' 次', '计数器');
+      return ctx.ui.detail({
+        title: '计数器',
+        metadata: [{ label: '累计运行次数', value: String(count), copy: true }],
+        toast: { title: '已记录第 ' + count + ' 次运行', tone: 'success' },
+      });
     }
   }
-  return ctx.ui.message('记录刚刚发生变化，请重试');
+  return ctx.ui.toast('记录刚刚发生变化，请重试', 'warning');
 }
 ```
 
-运行 `sha256sum plugins/apps/counter/1.0.0.ts`，将下方占位符替换成 64 位小写十六进制摘要，保存为 `plugins/catalog.json`。
+## 1. 插件注册（`manifest.json` / `catalog.json`）
+
+清单支持两种形态：
+- **Raycast 风格扩展仓库**（推荐）：在仓库的 `extensions/<id>/manifest.json` + 入口脚本（默认 `index.ts`，可用 `"entry"` 指定）中声明，宿主自动计算 SHA-256。
+- **集中式目录**（官方目录沿用）：在 `catalog.json`（`schema: 2`，最多 128 项 / 512 KiB）中额外提供 `file` 与 `sha256`。
+
+核心清单字段与对应导出钩子：
+
+| 清单字段 | 说明 | 必须导出的钩子 |
+| --- | --- | --- |
+| `api` / `id` / `version` / `name` / `description` | 协议版本固定为 `1`；`id` 为小写标识（`^[a-z][a-z0-9_-]{0,63}$`）；`version` 为三段语义版本 | — |
+| `permissions` | 权限白名单：`files.metadata`、`files.read`、`store`、`collections`、`cache`、`secrets`、`events`、`vault`、`services`、`exec`、`network`、`storage.{smb,webdav,s3}` | — |
+| `actions` | 交互命令数组，每项含 `id`、`label`、`kind`（`file`/`directory`/`any`/`background`）、`slots`、`multiple`、`extensions`、`background`、`threshold` | `run(ctx)`（可选 `matches(ctx)`、`background(ctx)`） |
+| `preview` | 接管预览的扩展名数组（如 `["epub"]`）；打开失败时宿主自动回退系统预览 | `onOpen(ctx)`（可选 `match(ctx)`、`onBeforeClose(ctx)`、`onClose(ctx)`） |
+| `page` | 在侧栏注册独立页面的标题（如 `"文件活动"`、`"文件备注"`） | `page(ctx)` |
+| `events` | 订阅文件/任务事件：`created`、`updated`、`moved`、`trashed`、`restored`、`jobCompleted`、`jobFailed`（需声明 `"events"` 权限） | `onEvent(ctx)` |
+| `provider` / `labelKey` | 声明远程存储提供方（需且仅需声明一项 `storage.*` 权限）；`labelKey` 指定默认连接显示名对应的非密码字段 | `list(ctx)`、`read(ctx)` |
+
+操作槽位（`slots`）可选：`menu`（右键菜单）、`selection`（多选操作栏）、`background`（空白处菜单）、`toolbar`（顶部工具栏）、`inspector`（详情面板）、`preview`（预览窗口操作栏）、`result`（任务结果后续操作）、`settings`（设置页）和 `page`（独立页面顶部栏）。任务结果只对仍与原版本匹配的输入提供后续操作。
 
 ```json
 {
-  "schema": 2,
-  "plugins": [
-    {
-      "api": 1,
-      "id": "counter",
-      "name": "计数器",
-      "description": "每次点击都会保存新的计数",
-      "version": "1.0.0",
-      "file": "apps/counter/1.0.0.ts",
-      "sha256": "REPLACE_WITH_SHA256",
-      "permissions": ["store"],
-      "actions": [
-        { "id": "count", "label": "记一次", "kind": "background", "slots": ["toolbar", "background"] }
-      ]
-    }
-  ]
+  "api": 1,
+  "id": "demo",
+  "name": "示例插件",
+  "version": "1.0.0",
+  "description": "演示 actions、page、events 与设置字段注册",
+  "permissions": ["files.read", "collections", "events"],
+  "page": "示例页",
+  "fields": [
+    { "key": "limit", "label": "显示条数", "type": "number", "required": true, "default": "20", "hint": "1 到 80" }
+  ],
+  "actions": [
+    { "id": "inspect", "label": "检查文件", "kind": "file", "slots": ["menu", "selection", "inspector"], "multiple": true, "extensions": ["txt", "md"] }
+  ],
+  "events": ["created", "moved"]
 }
 ```
 
-将目录和脚本推送到 GitHub 的 `main`。在「插件 → 来源」添加 `owner/repo`，在市场里点击「安装」，核对来源、版本、摘要与权限后选择「下载并安装」。回到本地文件，使用工具栏或空白处菜单运行。不同账号拥有各自的计数。
+## 2. 设置表单与凭据（`fields`、`settings(ctx)`、`ctx.profile`、`ctx.secrets`）
 
-## 持久化
+在清单中通过 `fields` 声明设置表单（最多 32 项），宿主自动渲染表单并执行基础类型校验：
 
-Go 负责事务、隔离、加密、有效期和数据库迁移。插件只读写 JSON。每个安装账号和插件 ID 对应独立命名空间。更新、停用和重启保留数据。卸载默认保留数据并绑定原来源，换源前可在「已安装」永久清除。新版本需要自行兼容旧记录，适合在值里放业务版本号。
+- **支持的字段 `type`**：`text`、`number`（整数）、`password`（严禁设 `default` 或作为 `labelKey`）、`url`（HTTPS 或本机回环 HTTP）、`select`（需提供 `options: [{ label, value }]`）、`checkbox`（值为 `"true"` / `"false"`）。
+- **自定义校验 `settings(ctx)`**：用户保存设置或建立连接前，宿主先完成基础类型检查，再调用可选的 `settings(ctx)` 钩子。此时 `ctx.profile` 包含清理后的所有非密码字段（字符串键值对）；若参数不合法直接 `throw Error('原因')` 即可阻断保存并提示用户。
+- **读取配置 `ctx.profile`**：普通插件在 `run` / `page` / `onOpen` 等钩子中可通过 `ctx.profile` 读取已保存的非密码配置（远程存储插件在 `list`/`read` 中读取当前连接的配置）。
+- **密码与机密存储**：
+  - 声明了 `type: "password"` 的连接凭据由宿主单独隔离管理，**永不进入 `ctx.profile`**；若运维配置了 `FILES_MASTER_KEY` 且用户勾选「加密保存」，宿主以 AES-GCM 绑定账号与插件 ID 加密落盘，否则仅保存在本次会话内存且闲置 5 分钟自动清除。
+  - 插件自身的业务机密（如第三方 API Token）应声明 `"secrets"` 权限并使用 `ctx.secrets.get/set/delete`（最多 64 条，每条最大 16 KiB，依赖 `FILES_MASTER_KEY`）。
+
+```ts
+export function settings(ctx: Files.Context) {
+  const limit = Number(ctx.profile.limit || 20);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 80) {
+    throw Error('显示记录数需为 1 到 80 的整数');
+  }
+}
+```
+
+## 3. 宿主受控 UI 组件库（`ctx.ui.*`）
+
+插件不允许输出 HTML、CSS 或脚本，必须通过 `ctx.ui.*` 返回严格类型化的视图结构。宿主在 Go 侧（`ui_validate.go`）统一校验字段长度、枚举值与边界，并由前端 SolidJS 统一渲染：
+
+| 组件接口 | 用途与关键特性 |
+| --- | --- |
+| `ctx.ui.list(spec)` | 可搜索列表（最多 2000 项，支持 `items` 或最多 64 组 `sections`）。每项支持语义 `icon`、彩色 `tags`（最多 6 个）、行内 `action`/`actions`、右侧分栏 `detail`、空状态 `empty` 与键盘上下键/回车交互 |
+| `ctx.ui.detail(spec)` | 结构化详情页，支持 `subtitle`、键值 `metadata`（最多 48 项，支持一键 `copy`、`tags` 与 `progress: 0..100` 宿主原生进度条）、正文/代码块（`body` 最大 256 KiB，`code: true`）与底部操作栏 `actions`（最多 12 个，支持 `confirm` 二次确认） |
+| `ctx.ui.form(spec)` | 多字段受控表单（1–32 项，支持 `text`、`password`、`textarea`、`number`、`checkbox`、`select`），支持 `defaultValue`（密码字段禁设默认值）、`placeholder`、`hint`、`required`。提交时表单值序列化为 JSON 字符串传入 `ctx.input` |
+| `ctx.ui.grid(spec)` | 2–4 列指标/卡片网格（最多 500 项），支持 `icon`、`value`、`subtitle`、`progress: 0..100`、`tags`、`action` 与 `searchPlaceholder` 实时筛选 |
+| `ctx.ui.toast(title, tone?)` | 触发顶部通知条（`tone`: `'info' \| 'success' \| 'warning' \| 'danger'`）；任意 `list`/`detail`/`form`/`grid` 视图也可通过 `toast` 字段附带通知 |
+| `ctx.ui.prompt` / `table` / `message` / `copy` | 轻量结果视图，继续完全兼容（如 `veracrypt` 使用 `ctx.ui.prompt(msg, true)` 收集纯文本口令供 `ctx.vault.inspect` 使用） |
+
+- **固定图标枚举（14 种）**：`file`、`folder`、`book`、`archive`、`clock`、`tag`、`key`、`link`、`check`、`alert`、`code`、`server`、`search`、`info`。
+- **标签色阶枚举（5 种）**：`neutral`、`accent`、`success`、`warning`、`danger`。
+- **交互动作 `ActionItem`**：至少提供 `value`（回传为下一次调用的 `ctx.input`）、`copy`（一键复制到剪贴板，最大 64 KiB）或 `browse`（进入下一级虚拟目录，追加至 `ctx.browse`）之一；可配置 `primary`、`danger`、`confirm`。
+
+## 4. 后台任务机制（`background` 与 `ctx.jobs`）
+
+耗时的批量校验、递归统计或重复文件扫描应进入宿主异步任务队列，避免阻塞前台请求：
+
+1. **三种进入后台队列的方式（取逻辑或）**：
+   - 清单静态声明：在 `action` 上设置 `"background": true`。
+   - 按文件大小阈值自动入队：在 `action` 上设置 `"threshold": 8388608`（单位字节，任意选中项 `size >= threshold` 即入队）。
+   - 动态钩子判断：导出 `background(ctx): boolean`，在执行前（2 秒超时）根据选中数量、是否含目录或总大小决定是否入队。
+2. **进度上报与取消协作**：
+   - `ctx.jobs.report(percent, label)`：上报 `0..100` 进度与当前状态文本（最多 512 字节）；前台直接执行时可安全调用（宿主自动忽略）。
+   - `ctx.jobs.cancelled()`：检查用户是否已取消任务、停用/卸载插件或任务超时，循环中应定期检查并尽快退出。
+3. **安全与结果约束**：
+   - 携带显式 `ctx.input` 的调用不允许入队（避免将密码或用户输入写入任务历史）。
+   - 后台任务结果 JSON 不得超过 256 KiB，且不能返回 `prompt` / `password` 交互（完整结果可安全返回 `list` / `detail` / `grid`）。
+   - 任务入队时会锁定每个选中项的 `version`，若执行前文件变更或插件升级，任务将安全中止并提示重新选择。
+
+```ts
+export function background(ctx: Files.Context): boolean {
+  return ctx.items.length > 1 || (ctx.items.length === 1 && ctx.items[0].size > 8 * 1024 * 1024);
+}
+
+export function run(ctx: Files.Context): Files.Result {
+  const items: Files.ListItem[] = [];
+  for (let i = 0; i < ctx.items.length; i++) {
+    if (ctx.jobs.cancelled()) break;
+    ctx.jobs.report(Math.floor((100 * i) / ctx.items.length), ctx.items[i].name);
+    const hash = ctx.files.hash(i);
+    items.push({ title: ctx.items[i].name, subtitle: hash, icon: 'check', action: { label: '复制', copy: hash } });
+  }
+  ctx.jobs.report(100, '完成');
+  return ctx.ui.list({ title: '校验结果', items });
+}
+```
+
+## 持久化与运行时预算
+
+Go 负责事务、账号隔离、加密、TTL 与数据库迁移，插件只读写 JSON。卸载默认保留数据并锁定原来源，换源前可在「已安装」中显式清除。
 
 | 接口 | 用途与约束 |
 | --- | --- |
-| `ctx.store.get/set/delete/keys` | 持久偏好，每插件 64 个键。缺失返回 `null` |
-| `ctx.store.batch(changes)` | 一次事务内按顺序写入或删除 1–64 项，任一失败整体回滚 |
-| `ctx.store.compareAndSet(key, expected, value)` | 比较 JSON 后原子替换，返回是否成功。期望值 `null` 同时匹配缺失键与 JSON null |
-| `ctx.collections.get/set/delete/list` | 按集合保存记录，跨集合共 1024 项。列表元素为 `{key,value}` |
-| `ctx.cache.get/set/delete` | 最多 64 条，`set(key,value,seconds)` 有效期 1–86400 秒。过期即不可见 |
-| `ctx.secrets.get/set/delete` | 最多 64 条，需要 `secrets` 和运维配置的 `FILES_MASTER_KEY`。仅用于该插件自己的机密值 |
+| `ctx.store.get/set/delete/keys` | 持久偏好，每插件最多 64 键，缺失返回 `null` |
+| `ctx.store.batch(changes)` | 单事务原子写入/删除 1–64 项，任一失败整体回滚 |
+| `ctx.store.compareAndSet(key, expected, value)` | 比较 JSON 后原子替换，返回是否成功 |
+| `ctx.collections.get/set/delete/list` | 集合记录，跨集合共 1024 项，按 UTF-8 字节序分页（`limit` 默认 50，最大 100） |
+| `ctx.cache.get/set/delete` | 最多 64 条，`set(key, value, seconds)` 有效期 1–86400 秒 |
+| `ctx.secrets.get/set/delete` | 最多 64 条加密机密，需 `"secrets"` 权限与 `FILES_MASTER_KEY` |
 
-每条 JSON 值最多 16 KiB，键为 1–128 字节的安全名称，不能含路径分隔符、控制字符或使用 `.`、`..`。集合名以小写字母开头，仅含小写字母、数字、下划线和连字符。分页按 UTF-8 字节排序，`prefix` 是字面前缀，`offset` 默认 0，`limit` 默认 50，最大 100。多次请求间如有写入，分页结果可能移动。
+- 每条 JSON 值最大 16 KiB；单次调用运行时内存上限 **32 MiB**，最多 **512 次**宿主回调，所有回调累计传输预算 **16 MiB**。
+- 文件接口只接受 `ctx.items` 索引（最多选中 128 项）。`files.text` 上限 1 MiB UTF-8；`exec`（通过 `{fd}` / `{file}` 只读传递选中项与 `stateDir` 隔离目录）与 `network`（仅限 HTTPS 或本机回环 HTTP）需在清单声明并经管理员安装确认授权。
+- 官方参考实现：[SHA-256 校验](apps/checksum/)（后台任务 + 列表详情）、[重复文件查找](apps/duplicates/)（分组列表 + 空状态）、[文件备注](apps/file-notes/)（表单 + 事件 + 独立页面）、[文件活动](apps/inspector/)（设置校验 + 事件 + 页面）、[EPUB 阅读器](apps/ebook/)（预览 + 进度条详情）、[SMB 共享](apps/smb/)（远程存储提供方）。[宿主服务接口](../docs/extension-runtime.md#operator-managed-services) 默认关闭，由运维按需绑定。
 
-```ts
-ctx.store.batch([{ key: 'view', value: 'list' }, { key: 'draft', delete: true }]);
-ctx.collections.set('books', 'book-54', { chapter: 3 });
-const books = ctx.collections.list<{ chapter: number }>('books', { prefix: 'book-', limit: 20 });
-ctx.cache.set('last-count', books.length, 300);
-```
-
-## 钩子与界面
-
-| 导出函数 | 触发条件 |
-| --- | --- |
-| `matches(ctx)` | 可选，判断当前操作是否适用。显示菜单和执行前都会检查 |
-| `background(ctx)` | 可选，返回 true 进入后台队列。清单也可声明 `background` 或按字节数设置 `threshold` |
-| `run(ctx)` | 处理清单中的 `actions`，用 `ctx.action` 区分操作 |
-| `match(ctx)`、`onOpen(ctx)` | `preview` 扩展名匹配后可再判断是否接管，打开失败会尝试其他预览方式 |
-| `onBeforeClose(ctx)`、`onClose(ctx)` | 正常关闭时可返回 `{preventClose:true,text:'…'}`，关闭通知尽力送达，进度应及时保存 |
-| `settings(ctx)`、`page(ctx)` | 校验表单的非密码配置，或渲染清单中声明的独立页面 |
-| `list(ctx)`、`read(ctx)` | 远程位置调用宿主传输接口。连接配置来自 `fields`，密码由宿主单独处理 |
-| `onEvent(ctx)` | 按 `events` 订阅 created、updated、moved、trashed、restored、jobCompleted、jobFailed。事件是通知，不适合用作审计凭证 |
-
-操作槽位有 `menu`、`selection`、`background`、`toolbar`、`inspector`、`preview`、`result`、`settings` 和 `page`。配置 `kind`、`multiple` 和 `extensions` 控制选择范围。任务结果只对仍与原版本匹配的输入提供后续操作。
-
-### 宿主受控 UI 组件库（Raycast 风格）
-
-插件不允许输出 HTML、CSS 或任意脚本，必须使用宿主提供的严格类型化 UI 组件库，由 Go 校验枚举与边界并由 SolidJS 统一渲染：
-
-| 组件接口 | 用途 |
-| --- | --- |
-| `ctx.ui.list(spec)` | 可搜索列表，支持分组（`sections`）、语义图标（固定 14 种枚举）、彩色标签（`tags`）、右侧分栏详情（`detail`）与键盘上下键/回车触发 `action` |
-| `ctx.ui.detail(spec)` | 结构化详情页，支持键/值元数据（可一键复制）、标签、宿主原生进度条（`progress: 0..100`）、正文/代码块（`code: true`）与底部操作栏（支持二次确认 `confirm`） |
-| `ctx.ui.form(spec)` | 多字段受控表单（`text`、`password`、`textarea`、`number`、`checkbox`、`select`），支持预填默认值（`defaultValue`），提交时序列化为 JSON 传入 `ctx.input` |
-| `ctx.ui.grid(spec)` | 2–4 列指标/卡片网格，支持图标、数值、进度条、标签与搜索筛选 |
-| `ctx.ui.toast(title, tone?)` | 触发宿主顶部通知条（亦可在任意视图中通过 `toast` 字段附带） |
-| `ctx.ui.message` / `table` / `prompt` / `copy` | 轻量结果视图，继续完全兼容 |
-
-`ctx.user`、`ctx.locale`、`ctx.directory`、`ctx.items`、`ctx.target`、`ctx.profile`、`ctx.browse`、`ctx.input`、`ctx.event` 和 `ctx.plugin` 提供当前上下文。文件操作只接受 `ctx.items` 中的索引，最多选 128 项。宿主重查权限和版本。`files.metadata` 允许统计，`files.read` 还允许读取不超过 1 MiB 的 UTF-8 文本、哈希、目录、归档目录和 EPUB 章节。使用 `ctx.jobs.report` 报进度。显式输入不会随任务入队，避免将口令写入历史。单次调用的运行时内存预算 32 MiB，最多 512 次宿主回调，所有回调累计传输预算 8 MiB。
-
-[SMB](apps/smb/) 示范多连接与侧栏，[EPUB](apps/ebook/) 示范预览与阅读进度，[文件活动](apps/inspector/) 示范页面、设置和事件，[校验](apps/checksum/) 示范后台任务。[宿主服务接口](../docs/extension-runtime.md#operator-managed-services) 默认关闭，只能由运维单独配置。
-
-## 发布和更新
-
-支持两种分发方式，无需为插件打包压缩包或编译额外二进制：
+## 发布与更新
 
 ### 方式一：Raycast 风格扩展仓库（推荐，零手工哈希）
-
-在 GitHub 或自建 Gitea 仓库的 `extensions/` 下，每个插件一个独立目录，包含 `manifest.json` 和入口脚本（默认 `index.ts`）：
 
 ```text
 extensions/
@@ -117,18 +163,13 @@ extensions/
     index.ts        # 纯 TypeScript / JavaScript 实现
 ```
 
-1. 管理员在「插件 → 来源」直接添加 `owner/repo` 或 `https://git.example.com/owner/repo`（自建站点需在 `FILES_PLUGIN_ORIGINS` 中列出 origin，或设为 `*` 信任管理员添加的任意 HTTPS 仓库）。
-2. Files 通过 GitHub / Gitea API 自动发现 `extensions/*/manifest.json`、读取入口脚本并自动计算 SHA-256，在安装确认时锁定摘要。
-3. 升级只需修改脚本、递增 `manifest.json` 的 `version` 并推送仓库，用户在 Files 点击「检查更新」即可热更新，无需重启服务。
-4. 本地开发时可设置 `FILES_PLUGIN_DEV=/path/to/repo`，市场会自动显示「本地开发目录」源，修改源码后直接刷新重新安装即可调试。
-
-权限中的 `exec`（执行本机 PATH 中的 CLI，支持只读传入选中文件 `{fd}` / `{file}` 与隔离状态目录 `stateDir`）与 `network`（访问 HTTPS 或本机回环 HTTP 接口）需在清单声明，并由管理员在安装确认弹窗中显式授权后生效。
+1. 在「插件 → 来源」添加 `owner/repo` 或 `https://git.example.com/owner/repo`（自建站点需在 `FILES_PLUGIN_ORIGINS` 中配置 origin 或设为 `*`）。
+2. Files 通过 GitHub / Gitea API 自动发现 `extensions/*/manifest.json` 与入口脚本，计算并锁定 SHA-256。
+3. 升级只需递增 `version` 并推送，用户在市场点击「检查更新」即可热更新。
+4. 本地开发设置 `FILES_PLUGIN_DEV=/path/to/repo`，市场会自动显示「本地开发目录」源，修改后直接刷新重装即可。
 
 ### 方式二：集中式 `catalog.json` 目录（官方目录沿用）
 
-1. 保持 ID 稳定，使用递增的三段数字版本，例如 `1.0.1`。新建相应脚本文件，保留已发布版本。
-2. 更新目录中的 `file`、`version`、`sha256` 和所需权限。路径必须相对目录，不能跨源。一个目录最多 128 项、512 KiB。
-3. 在 Files 源码仓库执行 `make check-plugins` 和 `go test ./plugins/...`。目录测试会校验全部摘要、编译脚本并检查导出函数。
-4. 先发布脚本或与目录在同一提交发布。用户打开市场或点「检查更新」后，确认具体版本才会下载。GitHub 缓存可能使新目录稍晚出现。失败时已安装版继续可用，停用状态也会保留。
-
-私有源可在目录刷新和安装时分别输入只读令牌，令牌不保存，不跟随重定向。摘要用于检测内容变化，来源的发布者仍须可信。
+1. 保持 `id` 稳定，递增三段版本号（如 `1.1.0`），新建脚本文件并保留历史版本文件。
+2. 更新 `catalog.json` 中的 `version`、`file`、`sha256`（`sha256sum` 计算）与 `permissions`。
+3. 运行 `make check-plugins && go vet ./... && go test -race -count=1 ./plugins/...` 校验类型、摘要、编译与行为测试。

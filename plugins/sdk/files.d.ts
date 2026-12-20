@@ -3,8 +3,16 @@ declare namespace Files {
   type JSONValue = null | string | boolean | number | JSONValue[] | { [key: string]: JSONValue };
   type Path = string[];
   type Right = 'read' | 'write' | 'download' | 'delete';
-  type Entry = { name: string; directory: boolean; size: number; version?: string; modified?: number };
-  type Item = Entry & { path: Path; rights?: Right[] };
+  type Entry = {
+    name: string;
+    directory: boolean;
+    size: number;
+    version?: string;
+    versions?: number;
+    modified?: number;
+    rights?: Right[];
+  };
+  type Item = Entry & { path: Path };
   type Choice = { label: string; value: string };
   type TagTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger';
   type ToastTone = 'info' | 'success' | 'warning' | 'danger';
@@ -171,7 +179,17 @@ declare namespace Files {
     files: {
       text(index: number): string;
       hash(index: number): string;
-      stat(index: number): { size: number; files: number; folders: number; modified: string };
+      stat(index: number): {
+        size: number;
+        files: number;
+        folders: number;
+        modified: string;
+        mode?: string;
+        owner?: string;
+        free?: number;
+        total?: number;
+        kind?: string;
+      };
       list(index: number): Entry[];
       archive(index: number): Entry[];
       ebook(index: number, chapter?: number): Result;
