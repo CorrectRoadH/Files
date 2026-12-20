@@ -415,6 +415,26 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.ServeContent(w, r, name, st.ModTime(), f)
+	case "transcode":
+		if safeMedia(f, name) == "" {
+			fail(w, 415, "不支持的媒体格式")
+			return
+		}
+		var startSec float64
+		if raw := r.URL.Query().Get("t"); raw != "" {
+			v, err := strconv.ParseFloat(raw, 64)
+			if err != nil || v < 0 || v > 86400 {
+				badInput(w)
+				return
+			}
+			startSec = v
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'; base-uri 'none'")
+		out := &zipResponse{ResponseWriter: w}
+		if e := media.Transcode(ctx, f, name, startSec, out); e != nil && !out.sent {
+			fail(w, 422, "无法转码播放此媒体文件")
+		}
 	case "info":
 		data, e := media.Inspect(ctx, f, name)
 		result(w, data, e)
@@ -422,7 +442,18 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 		var data []byte
 		mimeType := "image/png"
 		if r.PathValue("action") == "thumbnail" {
+			etag := `"` + item.Version + `"`
+			if r.Header.Get("If-None-Match") == etag {
+				w.Header().Set("Cache-Control", "private, max-age=3600")
+				w.Header().Set("ETag", etag)
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
 			data, e = media.Thumbnail(ctx, f, name)
+			if e == nil {
+				w.Header().Set("Cache-Control", "private, max-age=3600")
+				w.Header().Set("ETag", etag)
+			}
 		} else {
 			track, err := strconv.Atoi(r.URL.Query().Get("track"))
 			if err != nil {
@@ -453,7 +484,9 @@ func safeMedia(f *os.File, name string) string {
 	}
 	return map[string]string{
 		".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".avif": "image/avif", ".bmp": "image/bmp",
-		".mp4": "video/mp4", ".webm": "video/webm", ".ogv": "video/ogg", ".mkv": "video/x-matroska", ".mov": "video/quicktime", ".m4v": "video/mp4", ".avi": "video/x-msvideo", ".wmv": "video/x-ms-wmv", ".mpg": "video/mpeg", ".mpeg": "video/mpeg",
+		".mp4": "video/mp4", ".webm": "video/webm", ".ogv": "video/ogg", ".mkv": "video/x-matroska", ".mov": "video/quicktime", ".m4v": "video/mp4", ".3gp": "video/3gpp",
+		".ts": "video/mp2t", ".m2ts": "video/mp2t", ".flv": "video/x-flv",
+		".avi": "video/x-msvideo", ".wmv": "video/x-ms-wmv", ".mpg": "video/mpeg", ".mpeg": "video/mpeg",
 		".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".opus": "audio/ogg", ".ogg": "audio/ogg", ".oga": "audio/ogg", ".wav": "audio/wav", ".flac": "audio/flac", ".wma": "audio/x-ms-wma", ".mka": "audio/x-matroska",
 	}[ext]
 }

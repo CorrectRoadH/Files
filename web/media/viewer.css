@@ -30,9 +30,16 @@
 }
 .mv-viewer .mv-bar {
   padding: max(10px, env(safe-area-inset-top)) 16px 10px;
-  background: var(--side);
-  border-bottom: 1px solid var(--line);
+  background: #16181d;
+  color: #f3f5f8;
+  border-bottom: 1px solid #ffffff1c;
   flex-wrap: wrap;
+}
+.mv-viewer .mv-bar button {
+  color: #e5e8ef;
+}
+.mv-viewer .mv-bar button:hover {
+  background: #ffffff18;
 }
 .mv-viewer .mv-bar strong {
   flex: 1;
@@ -45,7 +52,7 @@
 .mv-viewer .mv-details,
 .mv-viewer .mv-controls {
   font-size: 13px;
-  color: var(--muted);
+  color: #9aa3b2;
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -130,11 +137,23 @@
 .mv-viewer .mv-controls select {
   max-width: min(62vw, 300px);
   margin-left: 8px;
-  background: var(--bg);
+  background: #1f222a;
   border: 1px solid #ffffff30;
   padding: 7px;
   border-radius: 8px;
   color: #fff;
+}
+.mv-viewer .mv-controls .mv-mode {
+  background: #232732;
+  border: 1px solid #ffffff26;
+  color: #e5e8ef;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.mv-viewer .mv-controls .mv-mode:hover {
+  background: #2f3544;
 }
 .mv-viewer .mv-strip {
   padding: 4px 10px max(16px, env(safe-area-inset-bottom));

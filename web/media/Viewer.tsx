@@ -27,7 +27,7 @@ function kind(name: string) {
   if (/\.(png|jpe?g|bmp|gif|webp|avif)$/i.test(name)) return 'image';
   if (/\.pdf$/i.test(name)) return 'pdf';
   if (/\.(aac|flac|m4a|mp3|oga|ogg|opus|wav|wma|mka)$/i.test(name)) return 'audio';
-  if (/\.(avi|m4v|mkv|mov|mp4|mpeg|mpg|ogv|webm|wmv)$/i.test(name)) return 'video';
+  if (/\.(avi|flv|m2ts|m4v|mkv|mov|mp4|mpeg|mpg|ogv|ts|webm|wmv|3gp)$/i.test(name)) return 'video';
 }
 export function supportsMedia(name: string): boolean {
   return !!kind(name);
@@ -117,6 +117,9 @@ function Preview(props: Props & { src: string; move: (delta: number) => void }) 
               entries={props.entries}
               info={info()}
               src={props.src}
+              transcodeSrc={
+                type === 'video' ? source('transcode', props.directory, props.entry.name) : undefined
+              }
               subtitle={(track, file) =>
                 source('subtitle', props.directory, file ?? props.entry.name, track)
               }

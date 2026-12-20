@@ -27,6 +27,7 @@ function label(stream: Stream) {
 
 export default function Player(props: {
   src: string;
+  transcodeSrc?: string;
   audio: boolean;
   name?: string;
   entries: Entry[];
@@ -39,6 +40,8 @@ export default function Player(props: {
   const [subtitle, setSubtitle] = createSignal('');
   const [captionError, setCaptionError] = createSignal(false);
   const [problem, setProblem] = createSignal('');
+  const [transcoding, setTranscoding] = createSignal(false);
+  const activeSrc = () => (transcoding() && props.transcodeSrc ? props.transcodeSrc : props.src);
   const audioStreams = () => props.info?.streams.filter((s) => s.codec_type === 'audio') ?? [];
   const tracks = createMemo(() => {
     const list = native();
@@ -94,12 +97,23 @@ export default function Player(props: {
     player.removeAttribute('src');
     player.load();
   });
+  function handleError() {
+    if (!props.audio && props.transcodeSrc && !transcoding()) {
+      setProblem('');
+      setTranscoding(true);
+      return;
+    }
+    setProblem('播放失败，请检查访问权限或换用支持该编码的播放器。');
+  }
+  function toggleTranscode() {
+    setProblem('');
+    setTranscoding((v) => !v);
+  }
   const settings = {
-    src: props.src,
     controls: true,
     preload: 'metadata' as const,
     onLoadedMetadata: ready,
-    onError: () => setProblem('播放失败，请检查访问权限或换用支持该编码的播放器。'),
+    onError: handleError,
   };
   return (
     <div class="mv-player">
@@ -112,6 +126,7 @@ export default function Player(props: {
               ref={(el) => {
                 player = el;
               }}
+              src={activeSrc()}
               {...settings}
             />
           </div>
@@ -121,6 +136,7 @@ export default function Player(props: {
           ref={(el) => {
             player = el;
           }}
+          src={activeSrc()}
           {...settings}
           playsinline
         >
@@ -185,6 +201,11 @@ export default function Player(props: {
               </For>
             </select>
           </label>
+        </Show>
+        <Show when={!props.audio && props.transcodeSrc}>
+          <button type="button" class="mv-mode" onClick={toggleTranscode}>
+            {transcoding() ? '兼容转码中 · 切回原画' : '兼容转码播放'}
+          </button>
         </Show>
         <Show when={captionError()}>
           <span role="alert">字幕不可用，请选择其他文字字幕。</span>

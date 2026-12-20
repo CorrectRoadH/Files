@@ -236,3 +236,40 @@ func TestEPUBOversizedCoverRejected(t *testing.T) {
 		t.Fatal("expected oversized EPUB cover to be rejected")
 	}
 }
+
+func TestSniffAndTranscode(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	path := filepath.Join(t.TempDir(), "real.mkv")
+	cmd := exec.CommandContext(t.Context(), "ffmpeg", "-v", "error",
+		"-f", "lavfi", "-i", "color=red:size=160x90:duration=1",
+		"-f", "lavfi", "-i", "sine=duration=1",
+		"-c:v", "ffv1", "-c:a", "pcm_s16le", path)
+	if log, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s %v", log, err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	// Even if renamed to .mp4, sniffDemuxer detects the real matroska header.
+	if got := sniffDemuxer(f, "misnamed.mp4"); got != "matroska" {
+		t.Fatalf("expected matroska, got %q", got)
+	}
+	info, err := Inspect(t.Context(), f, "misnamed.mp4")
+	if err != nil || len(info.Streams) != 2 {
+		t.Fatalf("inspect misnamed failed: %+v %v", info, err)
+	}
+	var out bytes.Buffer
+	if err := Transcode(t.Context(), f, "misnamed.mp4", 0, &out); err != nil {
+		t.Fatalf("transcode failed: %v", err)
+	}
+	if !bytes.Contains(out.Bytes()[:min(64, out.Len())], []byte("ftyp")) {
+		t.Fatalf("expected fmp4 output, got %d bytes", out.Len())
+	}
+	if err := Transcode(t.Context(), fixture(t, "#EXTM3U\n"), "bad.m3u8", 0, &out); err == nil {
+		t.Fatal("expected playlist transcode to be rejected")
+	}
+}
