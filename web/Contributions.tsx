@@ -12,6 +12,7 @@ import {
   type Slot,
 } from './api';
 import { CopyButton, Modal } from './ui';
+import PluginUI from './PluginUI';
 
 type Target = { app: App; items: Entry[]; directory: string[]; action?: Action };
 type Call = Target & { hook: string; input?: string; browse?: string[] };
@@ -65,6 +66,7 @@ export function ResultContent(props: {
   result: PluginResult;
   choose?: (input: string) => void;
   visit?: (entry: Entry) => void;
+  notify?: (text: string) => void;
   busy?: boolean;
 }) {
   const [answer, setAnswer] = createSignal('');
@@ -77,7 +79,18 @@ export function ResultContent(props: {
   onCleanup(() => setAnswer(''));
   return (
     <div class="plugin-result stack">
-      <Show when={props.result.text}>
+      <Show when={props.result.view}>
+        {(view) => (
+          <PluginUI
+            view={view()}
+            busy={props.busy}
+            choose={props.choose}
+            visit={props.visit}
+            notify={props.notify}
+          />
+        )}
+      </Show>
+      <Show when={!props.result.view && props.result.text}>
         <pre ref={preRef}>{props.result.text}</pre>
       </Show>
       <Show when={props.result.copy}>
@@ -293,7 +306,8 @@ export function contributions(
         onJob(out.job);
         return;
       }
-      if (!out.result.entries?.length && !browse.length) forget();
+      if (!out.result.entries?.length && !out.result.view?.list && !browse.length) forget();
+      if (out.result.toast?.title) notify(out.result.toast.title);
       setActive({
         target,
         title: out.result.title || title,
@@ -426,7 +440,7 @@ export function contributions(
         <Show when={problem()}>
           <p role="alert">{problem()}</p>
         </Show>
-        <Show when={data()}>{(d) => <ResultContent result={d()} />}</Show>
+        <Show when={data()}>{(d) => <ResultContent result={d()} notify={notify} />}</Show>
       </div>
     );
   }
@@ -437,7 +451,7 @@ export function contributions(
           <Modal
             title={v().title}
             onClose={() => void close()}
-            class={v().preview ? 'reading' : ''}
+            class={v().preview ? 'reading' : v().result.view ? 'pui-modal' : ''}
           >
             <Show when={pending()}>
               <div class="progress-hint" role="status">
@@ -464,6 +478,7 @@ export function contributions(
             <ResultContent
               result={v().result}
               busy={pending()}
+              notify={notify}
               choose={
                 v().target
                   ? (value) => void present(v().target!, !!v().preview, value, [], v())

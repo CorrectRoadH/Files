@@ -1,0 +1,337 @@
+.pui-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0 12px;
+  background: var(--bg);
+}
+.pui-search svg {
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+  flex: none;
+}
+.pui-search input {
+  border: 0;
+  background: transparent;
+  padding: 9px 0;
+  width: 100%;
+  outline: none;
+}
+.pui-list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.pui-list-layout {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.pui-list-layout.split {
+  grid-template-columns: minmax(220px, 1fr) minmax(260px, 1.15fr);
+  align-items: start;
+}
+.pui-list-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 56dvh;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 6px;
+  background: var(--bg);
+}
+.pui-detail-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 56dvh;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  background: var(--bg);
+}
+.pui-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pui-section + .pui-section {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.pui-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.pui-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  min-width: 0;
+  transition: background 0.12s;
+}
+.pui-row.clickable {
+  cursor: pointer;
+}
+.pui-row:hover,
+.pui-row.active {
+  background: var(--wash);
+}
+.pui-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pui-row-main strong {
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pui-row-main small {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pui-row-actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+.pui-row-actions button {
+  padding: 5px 9px;
+  font-size: 12px;
+}
+.pui-icon {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  color: var(--muted);
+}
+.pui-icon.folder {
+  color: #6ea8fe;
+}
+.pui-icon.success {
+  color: #63e2b7;
+}
+.pui-icon.danger {
+  color: #ff8f8f;
+}
+.pui-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+.pui-tag {
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: #ffffff08;
+  color: #cdd3df;
+  white-space: nowrap;
+}
+.pui-tag.tone-accent {
+  border-color: #5c9bff55;
+  background: #5c9bff1f;
+  color: #9dc4ff;
+}
+.pui-tag.tone-success {
+  border-color: #63e2b755;
+  background: #63e2b71c;
+  color: #89f0cb;
+}
+.pui-tag.tone-warning {
+  border-color: #f2c97d55;
+  background: #f2c97d1c;
+  color: #f6d799;
+}
+.pui-tag.tone-danger {
+  border-color: #ff8f8f55;
+  background: #ff8f8f1c;
+  color: #ffb0b0;
+}
+.pui-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.pui-detail-head h4 {
+  margin: 0;
+  font-size: 15px;
+}
+.pui-subtitle {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.pui-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #ffffff04;
+}
+.pui-meta-row {
+  display: grid;
+  grid-template-columns: minmax(88px, auto) minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+.pui-meta-row dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+.pui-meta-row dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pui-meta-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pui-copy-inline {
+  padding: 4px;
+  border-radius: 6px;
+}
+.pui-copy-inline svg {
+  width: 14px;
+  height: 14px;
+}
+.pui-meter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pui-meter-track {
+  flex: 1;
+  height: 8px;
+  border-radius: 999px;
+  background: #ffffff14;
+  overflow: hidden;
+  min-width: 60px;
+}
+.pui-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.pui-body {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #0f1218;
+  max-height: 45dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  line-height: 1.55;
+}
+.pui-body.code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+}
+.pui-form textarea {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+.pui-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--pui-cols, 3), minmax(0, 1fr));
+  gap: 10px;
+}
+.pui-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 13px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  min-width: 0;
+}
+.pui-card.clickable {
+  cursor: pointer;
+}
+.pui-card.clickable:hover {
+  border-color: var(--accent);
+}
+.pui-card-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.pui-card-value {
+  font-size: 20px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.pui-empty {
+  padding: 28px 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+}
+.pui-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+dialog.surface.pui-modal {
+  width: min(860px, 94vw);
+}
+@media (max-width: 720px) {
+  .pui-list-layout.split {
+    grid-template-columns: 1fr;
+  }
+  .pui-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 480px) {
+  .pui-grid {
+    grid-template-columns: 1fr;
+  }
+  .pui-meta-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+}

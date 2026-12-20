@@ -81,6 +81,109 @@ type Choice struct {
 	Label string `json:"label"`
 	Value string `json:"value"`
 }
+type Tag struct {
+	Text string `json:"text"`
+	Tone string `json:"tone,omitempty"`
+}
+type Toast struct {
+	Title string `json:"title"`
+	Tone  string `json:"tone,omitempty"`
+}
+type ActionItem struct {
+	Label   string `json:"label"`
+	Value   string `json:"value,omitempty"`
+	Copy    string `json:"copy,omitempty"`
+	Browse  string `json:"browse,omitempty"`
+	Primary bool   `json:"primary,omitempty"`
+	Danger  bool   `json:"danger,omitempty"`
+	Confirm string `json:"confirm,omitempty"`
+}
+type MetaField struct {
+	Label    string   `json:"label"`
+	Value    string   `json:"value,omitempty"`
+	Copy     bool     `json:"copy,omitempty"`
+	Tags     []Tag    `json:"tags,omitempty"`
+	Progress *float64 `json:"progress,omitempty"`
+}
+type DetailView struct {
+	Title    string       `json:"title,omitempty"`
+	Subtitle string       `json:"subtitle,omitempty"`
+	Body     string       `json:"body,omitempty"`
+	Code     bool         `json:"code,omitempty"`
+	Metadata []MetaField  `json:"metadata,omitempty"`
+	Actions  []ActionItem `json:"actions,omitempty"`
+	Toast    *Toast       `json:"toast,omitempty"`
+}
+type ListEmpty struct {
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+}
+type ListItem struct {
+	ID       string       `json:"id,omitempty"`
+	Title    string       `json:"title"`
+	Subtitle string       `json:"subtitle,omitempty"`
+	Icon     string       `json:"icon,omitempty"`
+	Tags     []Tag        `json:"tags,omitempty"`
+	Detail   *DetailView  `json:"detail,omitempty"`
+	Action   *ActionItem  `json:"action,omitempty"`
+	Actions  []ActionItem `json:"actions,omitempty"`
+}
+type ListSection struct {
+	Title    string     `json:"title,omitempty"`
+	Subtitle string     `json:"subtitle,omitempty"`
+	Items    []ListItem `json:"items"`
+}
+type ListView struct {
+	Title             string        `json:"title,omitempty"`
+	SearchPlaceholder string        `json:"searchPlaceholder,omitempty"`
+	Empty             *ListEmpty    `json:"empty,omitempty"`
+	Items             []ListItem    `json:"items,omitempty"`
+	Sections          []ListSection `json:"sections,omitempty"`
+	Actions           []ActionItem  `json:"actions,omitempty"`
+	Toast             *Toast        `json:"toast,omitempty"`
+}
+type FormField struct {
+	ID           string   `json:"id"`
+	Label        string   `json:"label"`
+	Type         string   `json:"type"`
+	DefaultValue string   `json:"defaultValue,omitempty"`
+	Placeholder  string   `json:"placeholder,omitempty"`
+	Hint         string   `json:"hint,omitempty"`
+	Required     bool     `json:"required,omitempty"`
+	Options      []Choice `json:"options,omitempty"`
+}
+type FormView struct {
+	Title       string       `json:"title,omitempty"`
+	Description string       `json:"description,omitempty"`
+	Fields      []FormField  `json:"fields"`
+	SubmitLabel string       `json:"submitLabel,omitempty"`
+	Actions     []ActionItem `json:"actions,omitempty"`
+	Toast       *Toast       `json:"toast,omitempty"`
+}
+type GridItem struct {
+	Title    string      `json:"title"`
+	Value    string      `json:"value,omitempty"`
+	Subtitle string      `json:"subtitle,omitempty"`
+	Icon     string      `json:"icon,omitempty"`
+	Tags     []Tag       `json:"tags,omitempty"`
+	Progress *float64    `json:"progress,omitempty"`
+	Action   *ActionItem `json:"action,omitempty"`
+}
+type GridView struct {
+	Title             string       `json:"title,omitempty"`
+	Columns           int          `json:"columns,omitempty"`
+	SearchPlaceholder string       `json:"searchPlaceholder,omitempty"`
+	Items             []GridItem   `json:"items"`
+	Actions           []ActionItem `json:"actions,omitempty"`
+	Toast             *Toast       `json:"toast,omitempty"`
+}
+type View struct {
+	Kind   string      `json:"kind"`
+	List   *ListView   `json:"list,omitempty"`
+	Detail *DetailView `json:"detail,omitempty"`
+	Form   *FormView   `json:"form,omitempty"`
+	Grid   *GridView   `json:"grid,omitempty"`
+}
 type Result struct {
 	Text         string     `json:"text,omitempty"`
 	Matched      bool       `json:"matched,omitempty"`
@@ -94,6 +197,8 @@ type Result struct {
 	Entries      []Entry    `json:"entries,omitempty"`
 	Title        string     `json:"title,omitempty"`
 	Copy         string     `json:"copy,omitempty"`
+	View         *View      `json:"view,omitempty"`
+	Toast        *Toast     `json:"toast,omitempty"`
 }
 type Document struct {
 	Key   string          `json:"key"`

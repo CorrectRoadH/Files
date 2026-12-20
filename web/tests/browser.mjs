@@ -68,7 +68,7 @@ function sourceServer(t, dir) {
         const version = fixture.version;
         const path = 'counter/' + version + '.ts';
         const code =
-          "export function run(ctx: Files.Context) { const n=(ctx.store.get<number>('count') || 0)+1; ctx.store.set('count',n); return ctx.ui.message('v" +
+          "export function run(ctx: Files.Context) { if (ctx.action === 'ui') { if (!ctx.input) return ctx.ui.list({ title: '组件库验收', searchPlaceholder: '搜索演示项…', items: [{ title: 'Alpha', subtitle: '第一项', icon: 'tag', tags: [{ text: '核心', tone: 'accent' }], action: { label: '打开表单', value: 'form' } }, { title: 'Beta', subtitle: '第二项', icon: 'file' }] }); if (ctx.input === 'form') return ctx.ui.form({ title: '填写备注', fields: [{ id: 'note', label: '内容', type: 'text', defaultValue: '初始内容', required: true }], submitLabel: '提交表单' }); const data = JSON.parse(ctx.input); return ctx.ui.detail({ title: '提交结果', metadata: [{ label: '内容', value: data.note, copy: true }], toast: { title: '表单已提交', tone: 'success' } }); } const n=(ctx.store.get<number>('count') || 0)+1; ctx.store.set('count',n); return ctx.ui.message('v" +
           version +
           " / '+n); }";
         files.set(path, code);
@@ -81,7 +81,10 @@ function sourceServer(t, dir) {
           version,
           file: path,
           sha256: digest(code),
-          actions: [{ id: 'count', label: '累计次数', slots: ['toolbar'], kind: 'background' }],
+          actions: [
+            { id: 'count', label: '累计次数', slots: ['toolbar'], kind: 'background' },
+            { id: 'ui', label: '组件库演示', slots: ['toolbar'], kind: 'background' },
+          ],
         };
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ schema: 2, plugins: [smb, counter] }));
@@ -299,6 +302,17 @@ test(
     await click('本地文件', page.locator('aside'));
     await click('累计次数');
     await page.getByText('v1.0.0 / 1', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    // Verify Raycast-style host UI library: List search -> Form prefill -> Detail + Toast.
+    await click('组件库演示');
+    await page.getByPlaceholder('搜索演示项…').fill('Alpha');
+    assert.equal(await page.getByText('Beta', { exact: true }).count(), 0);
+    await click('打开表单', page.locator('dialog'));
+    assert.equal(await page.locator('dialog [name=note]').inputValue(), '初始内容');
+    await page.locator('dialog [name=note]').fill('已更新内容');
+    await click('提交表单', page.locator('dialog'));
+    await page.locator('dialog').getByText('已更新内容', { exact: true }).waitFor();
+    await page.getByText('表单已提交', { exact: true }).waitFor();
     await page.keyboard.press('Escape');
 
     await click('插件');

@@ -6,11 +6,121 @@ declare namespace Files {
   type Entry = { name: string; directory: boolean; size: number; version?: string; modified?: number };
   type Item = Entry & { path: Path; rights?: Right[] };
   type Choice = { label: string; value: string };
+  type TagTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger';
+  type ToastTone = 'info' | 'success' | 'warning' | 'danger';
+  type IconName =
+    | 'file'
+    | 'folder'
+    | 'book'
+    | 'archive'
+    | 'clock'
+    | 'tag'
+    | 'key'
+    | 'link'
+    | 'check'
+    | 'alert'
+    | 'code'
+    | 'server'
+    | 'search'
+    | 'info';
+  type Tag = { text: string; tone?: TagTone };
+  type ToastSpec = { title: string; tone?: ToastTone };
+  type ActionItem = {
+    label: string;
+    value?: string;
+    copy?: string;
+    browse?: string;
+    primary?: boolean;
+    danger?: boolean;
+    confirm?: string;
+  };
+  type MetaField = {
+    label: string;
+    value?: string;
+    copy?: boolean;
+    tags?: Tag[];
+    progress?: number;
+  };
+  type DetailSpec = {
+    title?: string;
+    subtitle?: string;
+    body?: string;
+    code?: boolean;
+    metadata?: MetaField[];
+    actions?: ActionItem[];
+    toast?: ToastSpec;
+  };
+  type ListItem = {
+    id?: string;
+    title: string;
+    subtitle?: string;
+    icon?: IconName;
+    tags?: Tag[];
+    detail?: DetailSpec;
+    action?: ActionItem;
+    actions?: ActionItem[];
+  };
+  type ListSection = {
+    title?: string;
+    subtitle?: string;
+    items: ListItem[];
+  };
+  type ListSpec = {
+    title?: string;
+    searchPlaceholder?: string;
+    empty?: { title: string; description?: string };
+    items?: ListItem[];
+    sections?: ListSection[];
+    actions?: ActionItem[];
+    toast?: ToastSpec;
+  };
+  type FormField = {
+    id: string;
+    label: string;
+    type: 'text' | 'password' | 'textarea' | 'number' | 'checkbox' | 'select';
+    defaultValue?: string;
+    placeholder?: string;
+    hint?: string;
+    required?: boolean;
+    options?: Choice[];
+  };
+  type FormSpec = {
+    title?: string;
+    description?: string;
+    fields: FormField[];
+    submitLabel?: string;
+    actions?: ActionItem[];
+    toast?: ToastSpec;
+  };
+  type GridItem = {
+    title: string;
+    value?: string;
+    subtitle?: string;
+    icon?: IconName;
+    tags?: Tag[];
+    progress?: number;
+    action?: ActionItem;
+  };
+  type GridSpec = {
+    title?: string;
+    columns?: 2 | 3 | 4;
+    searchPlaceholder?: string;
+    items: GridItem[];
+    actions?: ActionItem[];
+    toast?: ToastSpec;
+  };
+  type View =
+    | { kind: 'list'; list: ListSpec }
+    | { kind: 'detail'; detail: DetailSpec }
+    | { kind: 'form'; form: FormSpec }
+    | { kind: 'grid'; grid: GridSpec };
   type Result = {
     title?: string; text?: string; copy?: string;
     prompt?: string; password?: boolean; choices?: Choice[];
     columns?: string[]; rows?: string[][]; entries?: Entry[];
     preventClose?: boolean;
+    view?: View;
+    toast?: ToastSpec;
   };
   type Page = { prefix?: string; limit?: number; offset?: number };
   type Change = { key: string; value: JSONValue } | { key: string; delete: true };
@@ -104,6 +214,11 @@ declare namespace Files {
       table(columns: string[], rows: string[][], title?: string): Result;
       prompt(text: string, password?: boolean, choices?: Choice[]): Result;
       copy(value: string, text?: string): Result;
+      list(spec: ListSpec): Result;
+      detail(spec: DetailSpec): Result;
+      form(spec: FormSpec): Result;
+      grid(spec: GridSpec): Result;
+      toast(title: string, tone?: ToastTone): Result;
     };
   }
 }

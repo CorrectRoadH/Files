@@ -83,7 +83,20 @@ ctx.cache.set('last-count', books.length, 300);
 | `list(ctx)`、`read(ctx)` | 远程位置调用宿主传输接口。连接配置来自 `fields`，密码由宿主单独处理 |
 | `onEvent(ctx)` | 按 `events` 订阅 created、updated、moved、trashed、restored、jobCompleted、jobFailed。事件是通知，不适合用作审计凭证 |
 
-操作槽位有 `menu`、`selection`、`background`、`toolbar`、`inspector`、`preview`、`result`、`settings` 和 `page`。配置 `kind`、`multiple` 和 `extensions` 控制选择范围。任务结果只对仍与原版本匹配的输入提供后续操作。SolidJS 负责绘制表单、对话框、菜单、表格、选择项和侧栏。插件返回结构化数据，宿主不会执行插件提供的 HTML 或浏览器代码。
+操作槽位有 `menu`、`selection`、`background`、`toolbar`、`inspector`、`preview`、`result`、`settings` 和 `page`。配置 `kind`、`multiple` 和 `extensions` 控制选择范围。任务结果只对仍与原版本匹配的输入提供后续操作。
+
+### 宿主受控 UI 组件库（Raycast 风格）
+
+插件不允许输出 HTML、CSS 或任意脚本，必须使用宿主提供的严格类型化 UI 组件库，由 Go 校验枚举与边界并由 SolidJS 统一渲染：
+
+| 组件接口 | 用途 |
+| --- | --- |
+| `ctx.ui.list(spec)` | 可搜索列表，支持分组（`sections`）、语义图标（固定 14 种枚举）、彩色标签（`tags`）、右侧分栏详情（`detail`）与键盘上下键/回车触发 `action` |
+| `ctx.ui.detail(spec)` | 结构化详情页，支持键/值元数据（可一键复制）、标签、宿主原生进度条（`progress: 0..100`）、正文/代码块（`code: true`）与底部操作栏（支持二次确认 `confirm`） |
+| `ctx.ui.form(spec)` | 多字段受控表单（`text`、`password`、`textarea`、`number`、`checkbox`、`select`），支持预填默认值（`defaultValue`），提交时序列化为 JSON 传入 `ctx.input` |
+| `ctx.ui.grid(spec)` | 2–4 列指标/卡片网格，支持图标、数值、进度条、标签与搜索筛选 |
+| `ctx.ui.toast(title, tone?)` | 触发宿主顶部通知条（亦可在任意视图中通过 `toast` 字段附带） |
+| `ctx.ui.message` / `table` / `prompt` / `copy` | 轻量结果视图，继续完全兼容 |
 
 `ctx.user`、`ctx.locale`、`ctx.directory`、`ctx.items`、`ctx.target`、`ctx.profile`、`ctx.browse`、`ctx.input`、`ctx.event` 和 `ctx.plugin` 提供当前上下文。文件操作只接受 `ctx.items` 中的索引，最多选 128 项。宿主重查权限和版本。`files.metadata` 允许统计，`files.read` 还允许读取不超过 1 MiB 的 UTF-8 文本、哈希、目录、归档目录和 EPUB 章节。使用 `ctx.jobs.report` 报进度。显式输入不会随任务入队，避免将口令写入历史。单次调用的运行时内存预算 32 MiB，最多 512 次宿主回调，所有回调累计传输预算 8 MiB。
 

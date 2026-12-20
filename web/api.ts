@@ -82,6 +82,105 @@ export type Session = {
   rights: Right[];
   restricted: boolean;
 };
+export type UITag = {
+  text: string;
+  tone?: 'neutral' | 'accent' | 'success' | 'warning' | 'danger';
+};
+export type UIToast = {
+  title: string;
+  tone?: 'info' | 'success' | 'warning' | 'danger';
+};
+export type UIAction = {
+  label: string;
+  value?: string;
+  copy?: string;
+  browse?: string;
+  primary?: boolean;
+  danger?: boolean;
+  confirm?: string;
+};
+export type UIMetaField = {
+  label: string;
+  value?: string;
+  copy?: boolean;
+  tags?: UITag[];
+  progress?: number;
+};
+export type UIDetailView = {
+  title?: string;
+  subtitle?: string;
+  body?: string;
+  code?: boolean;
+  metadata?: UIMetaField[];
+  actions?: UIAction[];
+  toast?: UIToast;
+};
+export type UIListItem = {
+  id?: string;
+  title: string;
+  subtitle?: string;
+  icon?: string;
+  tags?: UITag[];
+  detail?: UIDetailView;
+  action?: UIAction;
+  actions?: UIAction[];
+};
+export type UIListSection = {
+  title?: string;
+  subtitle?: string;
+  items: UIListItem[];
+};
+export type UIListView = {
+  title?: string;
+  searchPlaceholder?: string;
+  empty?: { title: string; description?: string };
+  items?: UIListItem[];
+  sections?: UIListSection[];
+  actions?: UIAction[];
+  toast?: UIToast;
+};
+export type UIFormField = {
+  id: string;
+  label: string;
+  type: 'text' | 'password' | 'textarea' | 'number' | 'checkbox' | 'select';
+  defaultValue?: string;
+  placeholder?: string;
+  hint?: string;
+  required?: boolean;
+  options?: Choice[];
+};
+export type UIFormView = {
+  title?: string;
+  description?: string;
+  fields: UIFormField[];
+  submitLabel?: string;
+  actions?: UIAction[];
+  toast?: UIToast;
+};
+export type UIGridItem = {
+  title: string;
+  value?: string;
+  subtitle?: string;
+  icon?: string;
+  tags?: UITag[];
+  progress?: number;
+  action?: UIAction;
+};
+export type UIGridView = {
+  title?: string;
+  columns?: number;
+  searchPlaceholder?: string;
+  items: UIGridItem[];
+  actions?: UIAction[];
+  toast?: UIToast;
+};
+export type UIView = {
+  kind: 'list' | 'detail' | 'form' | 'grid';
+  list?: UIListView;
+  detail?: UIDetailView;
+  form?: UIFormView;
+  grid?: UIGridView;
+};
 export type PluginResult = {
   title?: string;
   text?: string;
@@ -94,6 +193,8 @@ export type PluginResult = {
   entries?: Entry[];
   matched?: boolean;
   preventClose?: boolean;
+  view?: UIView;
+  toast?: UIToast;
 };
 export type Job = {
   id: string;

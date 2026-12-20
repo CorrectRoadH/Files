@@ -366,9 +366,9 @@
       "id": "disk-usage",
       "name": "空间占用分析",
       "description": "可视化分析所选目录/文件的空间占比排行、目录文件类型分布以及压缩包内部构成。",
-      "version": "1.0.1",
-      "file": "apps/disk-usage/1.0.1.ts",
-      "sha256": "721f3966a4b4527ccf9bb51af18edb1cef4dab23c7400acffdb8d1745db7b9c4",
+      "version": "1.1.0",
+      "file": "apps/disk-usage/1.1.0.ts",
+      "sha256": "a36099f855679916787919e7d17b25ed21c981d17ee94b3b2d153697f967af50",
       "permissions": [
         "files.read",
         "files.metadata"
@@ -430,9 +430,9 @@
       "id": "text-tools",
       "name": "文本分析与对比",
       "description": "统计字数/行数与阅读耗时；支持 JSON 校验美化、CSV/TSV 表格预览、Markdown 大纲与双文件逐行对比。",
-      "version": "1.0.1",
-      "file": "apps/text-tools/1.0.1.ts",
-      "sha256": "25ff4ee0cf06219f22b39b0ba0117e3f382468f07281631547daca3c55574a5c",
+      "version": "1.1.0",
+      "file": "apps/text-tools/1.1.0.ts",
+      "sha256": "51eacbc8456acbdcb86a88a344775aea754aeb710c64717d3ab12d884000384d",
       "permissions": [
         "files.read"
       ],
@@ -483,9 +483,9 @@
       "id": "file-notes",
       "name": "文件备注与标签",
       "description": "不改动原文件即可为任意文件或目录添加备注与 #标签，支持全局检索并在移动/删除时自动同步。",
-      "version": "1.0.1",
-      "file": "apps/file-notes/1.0.1.ts",
-      "sha256": "ba69a1002b931d34f74205be693f756c7bc060bd03d6815e85eb02a8526c8071",
+      "version": "1.1.0",
+      "file": "apps/file-notes/1.1.0.ts",
+      "sha256": "b64c395f2adda1393540f24f2469eba472238d3102b22547b3db29b8bed82dfb",
       "permissions": [
         "collections",
         "events"

@@ -29,7 +29,7 @@ var methods = map[string][]string{
 	"services":    {"request"},
 	"exec":        {"run"},
 	"http":        {"fetch"},
-	"ui":          {"message", "table", "prompt", "copy"},
+	"ui":          {"message", "table", "prompt", "copy", "list", "detail", "form", "grid", "toast"},
 }
 
 type Program struct {
@@ -288,11 +288,89 @@ func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out
 			return sdk.Result{}, ErrInvalid
 		}
 	}
+	if err := validateView(out.View); err != nil {
+		return sdk.Result{}, err
+	}
+	if err := validateToast(out.Toast); err != nil {
+		return sdk.Result{}, err
+	}
 	return out, nil
 }
 
 func ui(name string, args []json.RawMessage) (sdk.Result, error) {
 	var r sdk.Result
+	switch name {
+	case "list":
+		if len(args) != 1 {
+			return r, ErrInvalid
+		}
+		var spec sdk.ListView
+		if json.Unmarshal(args[0], &spec) != nil || validateList(&spec) != nil {
+			return r, ErrInvalid
+		}
+		r.Title = spec.Title
+		r.Toast = spec.Toast
+		r.View = &sdk.View{Kind: "list", List: &spec}
+		return r, nil
+	case "detail":
+		if len(args) != 1 {
+			return r, ErrInvalid
+		}
+		var spec sdk.DetailView
+		if json.Unmarshal(args[0], &spec) != nil || validateDetail(&spec) != nil {
+			return r, ErrInvalid
+		}
+		r.Title = spec.Title
+		r.Toast = spec.Toast
+		r.View = &sdk.View{Kind: "detail", Detail: &spec}
+		return r, nil
+	case "form":
+		if len(args) != 1 {
+			return r, ErrInvalid
+		}
+		var spec sdk.FormView
+		if json.Unmarshal(args[0], &spec) != nil || validateForm(&spec) != nil {
+			return r, ErrInvalid
+		}
+		r.Title = spec.Title
+		r.Toast = spec.Toast
+		for _, field := range spec.Fields {
+			if field.Type == "password" {
+				r.Password = true
+			}
+		}
+		r.View = &sdk.View{Kind: "form", Form: &spec}
+		return r, nil
+	case "grid":
+		if len(args) != 1 {
+			return r, ErrInvalid
+		}
+		var spec sdk.GridView
+		if json.Unmarshal(args[0], &spec) != nil || validateGrid(&spec) != nil {
+			return r, ErrInvalid
+		}
+		r.Title = spec.Title
+		r.Toast = spec.Toast
+		r.View = &sdk.View{Kind: "grid", Grid: &spec}
+		return r, nil
+	case "toast":
+		if len(args) < 1 || len(args) > 2 {
+			return r, ErrInvalid
+		}
+		var t sdk.Toast
+		if json.Unmarshal(args[0], &t.Title) != nil {
+			return r, ErrInvalid
+		}
+		if len(args) == 2 && string(args[1]) != "null" && json.Unmarshal(args[1], &t.Tone) != nil {
+			return r, ErrInvalid
+		}
+		if validateToast(&t) != nil {
+			return r, ErrInvalid
+		}
+		r.Toast = &t
+		r.Text = t.Title
+		return r, nil
+	}
 	var fields []any
 	switch name {
 	case "message":

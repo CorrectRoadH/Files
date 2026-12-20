@@ -82,7 +82,7 @@ func TestDiskUsagePlugin(t *testing.T) {
 		}
 		return nil, nil
 	})
-	if err != nil || len(r.Rows) != 3 || r.Rows[0][0] != "photos" || !strings.Contains(r.Rows[0][4], "75.0%") {
+	if err != nil || r.View == nil || r.View.Kind != "detail" || len(r.View.Detail.Metadata) != 2 || r.View.Detail.Metadata[0].Label != "photos" || r.View.Detail.Metadata[0].Progress == nil || *r.View.Detail.Metadata[0].Progress != 75.0 {
 		t.Fatalf("rank: %+v %v", r, err)
 	}
 
@@ -102,7 +102,7 @@ func TestDiskUsagePlugin(t *testing.T) {
 		}
 		return nil, nil
 	})
-	if err != nil || len(r.Rows) != 3 || r.Rows[0][0] != ".mp4" || r.Rows[0][1] != "2" {
+	if err != nil || r.View == nil || r.View.Kind != "detail" || len(r.View.Detail.Metadata) != 2 || !strings.HasPrefix(r.View.Detail.Metadata[0].Label, ".mp4") {
 		t.Fatalf("dir-types: %+v %v", r, err)
 	}
 }
@@ -160,14 +160,14 @@ func TestFileNotesPlugin(t *testing.T) {
 	data := m.Data("a", pkg.ID, "r1")
 
 	item := sdk.Item{Entry: Entry{Name: "invoice.pdf"}, Path: []string{"2026", "invoice.pdf"}}
-	// Prompt when input empty.
+	// Form when input empty.
 	r, err := prog.Call(ctx, sdk.Request{Hook: "run", Action: "edit", Items: []sdk.Item{item}}, data.Call)
-	if err != nil || r.Prompt == "" {
-		t.Fatalf("expected prompt, got %+v %v", r, err)
+	if err != nil || r.View == nil || r.View.Kind != "form" || len(r.View.Form.Fields) == 0 {
+		t.Fatalf("expected form, got %+v %v", r, err)
 	}
-	// Save note with tags.
-	r, err = prog.Call(ctx, sdk.Request{Hook: "run", Action: "edit", Items: []sdk.Item{item}, Input: "机票报销 #财务 #2026"}, data.Call)
-	if err != nil || !strings.Contains(r.Text, "#财务") {
+	// Save note with tags (form JSON payload).
+	r, err = prog.Call(ctx, sdk.Request{Hook: "run", Action: "edit", Items: []sdk.Item{item}, Input: `{"note":"机票报销 #财务 #2026"}`}, data.Call)
+	if err != nil || r.View == nil || r.View.Kind != "detail" || r.Toast == nil || r.Toast.Tone != "success" {
 		t.Fatalf("save note: %+v %v", r, err)
 	}
 	// Move event migrates note automatically.
@@ -179,13 +179,13 @@ func TestFileNotesPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Filter by tag finds moved path.
-	r, err = prog.Call(ctx, sdk.Request{Hook: "run", Action: "filter", Input: "#财务"}, data.Call)
-	if err != nil || len(r.Rows) != 1 || r.Rows[0][0] != "archive/invoice.pdf" {
+	r, err = prog.Call(ctx, sdk.Request{Hook: "run", Action: "filter", Input: `{"query":"#财务"}`}, data.Call)
+	if err != nil || r.View == nil || r.View.Kind != "list" || len(r.View.List.Items) != 1 || r.View.List.Items[0].Subtitle != "archive/invoice.pdf" {
 		t.Fatalf("filter after move: %+v %v", r, err)
 	}
-	// Page lists note.
+	// Page lists note with split-pane detail.
 	r, err = prog.Call(ctx, sdk.Request{Hook: "page"}, data.Call)
-	if err != nil || len(r.Rows) != 1 || r.Rows[0][0] != "archive/invoice.pdf" {
+	if err != nil || r.View == nil || r.View.Kind != "list" || len(r.View.List.Items) != 1 || r.View.List.Items[0].Detail == nil {
 		t.Fatalf("page: %+v %v", r, err)
 	}
 
@@ -205,7 +205,7 @@ func TestFileNotesPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err = prog.Call(ctx, sdk.Request{Hook: "page"}, data.Call)
-	if err != nil || len(r.Rows) != 1 || r.Rows[0][0] != "done/2026/invoice.pdf" || !strings.HasPrefix(r.Rows[0][2], "[已移入回收站] ") {
+	if err != nil || r.View == nil || len(r.View.List.Items) != 1 || r.View.List.Items[0].Subtitle != "done/2026/invoice.pdf" || !strings.HasPrefix(r.View.List.Items[0].Detail.Body, "[已移入回收站] ") {
 		t.Fatalf("folder trash cascade: %+v %v", r, err)
 	}
 	_, err = prog.Call(ctx, sdk.Request{
@@ -216,7 +216,7 @@ func TestFileNotesPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err = prog.Call(ctx, sdk.Request{Hook: "page"}, data.Call)
-	if err != nil || len(r.Rows) != 1 || strings.HasPrefix(r.Rows[0][2], "[已移入回收站] ") {
+	if err != nil || r.View == nil || len(r.View.List.Items) != 1 || strings.HasPrefix(r.View.List.Items[0].Detail.Body, "[已移入回收站] ") {
 		t.Fatalf("folder restore cascade: %+v %v", r, err)
 	}
 }
@@ -294,7 +294,7 @@ func TestTextToolsGuardsAndCSVQuotes(t *testing.T) {
 		t.Fatalf("mid-cell CSV quote: %+v %v", r, err)
 	}
 
-	// Empty file reports 0 minutes.
+	// Empty file reports 0 minutes in Raycast Grid view.
 	r, err = prog.Call(ctx, sdk.Request{
 		Hook:   "run",
 		Action: "stats",
@@ -305,7 +305,25 @@ func TestTextToolsGuardsAndCSVQuotes(t *testing.T) {
 		}
 		return nil, nil
 	})
-	if err != nil || len(r.Rows) != 1 || r.Rows[0][5] != "0 分钟" {
+	if err != nil || r.View == nil || r.View.Kind != "grid" || len(r.View.Grid.Items) != 3 || r.View.Grid.Items[2].Value != "0 分钟" {
 		t.Fatalf("empty stats: %+v %v", r, err)
+	}
+}
+
+func TestUIViewValidationGuards(t *testing.T) {
+	badProgress := 150.0
+	for _, v := range []*sdk.View{
+		{Kind: "unknown"},
+		{Kind: "list", List: &sdk.ListView{Items: []sdk.ListItem{{Title: "x", Icon: "evil-svg"}}}},
+		{Kind: "list", List: &sdk.ListView{Items: []sdk.ListItem{{Title: "x", Tags: []sdk.Tag{{Text: "a", Tone: "rainbow"}}}}}},
+		{Kind: "list", List: &sdk.ListView{Items: []sdk.ListItem{{Title: "x", Action: &sdk.ActionItem{Label: "go", Browse: ".."}}}}},
+		{Kind: "form", Form: &sdk.FormView{Fields: []sdk.FormField{{ID: "pw", Label: "P", Type: "password", DefaultValue: "secret"}}}},
+		{Kind: "form", Form: &sdk.FormView{Fields: []sdk.FormField{{ID: "x", Label: "X", Type: "html"}}}},
+		{Kind: "detail", Detail: &sdk.DetailView{Metadata: []sdk.MetaField{{Label: "P", Progress: &badProgress}}}},
+		{Kind: "grid", Grid: &sdk.GridView{Columns: 9, Items: []sdk.GridItem{{Title: "a"}}}},
+	} {
+		if err := validateView(v); err == nil {
+			t.Fatalf("accepted unsafe view: %+v", v)
+		}
 	}
 }
