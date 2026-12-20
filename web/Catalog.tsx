@@ -1,9 +1,10 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import {
   ArrowUpCircle,
   Check,
   CircleAlert,
   Download,
+  GitCommitHorizontal,
   Globe,
   Plus,
   RefreshCw,
@@ -23,6 +24,13 @@ type Source = {
   packages: Listing[];
 };
 type Retained = { id: string; source: string; revision: string };
+type PluginCommit = {
+  sha: string;
+  message: string;
+  author?: string;
+  date?: string;
+  url?: string;
+};
 type Tab = '插件市场' | '已安装' | '来源';
 
 const grants: Record<string, string> = {
@@ -72,10 +80,11 @@ function shortSource(url: string) {
     return url;
   }
 }
-function scriptLocation(source: string, file: string) {
-  if (source === 'local://dev') return 'local://dev/' + file;
-  if (source.endsWith('/catalog.json')) return new URL(file, source).href;
-  return source.replace(/\/$/, '') + '/' + file;
+function formatCommitDate(raw?: string) {
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
 }
 
 export default function Catalog(props: {
@@ -100,6 +109,9 @@ export default function Catalog(props: {
   const [forget, setForget] = createSignal<Source>();
   const [token, setToken] = createSignal('');
   const [privateSource, setPrivateSource] = createSignal<Source>();
+  const [commits, setCommits] = createSignal<PluginCommit[]>();
+  const [commitsLoading, setCommitsLoading] = createSignal(false);
+  const [commitsError, setCommitsError] = createSignal('');
   const ctrl = new AbortController();
   const apps = () => props.session.apps;
   const all = createMemo(() => sources().flatMap((s) => s.packages || []));
@@ -206,10 +218,45 @@ export default function Catalog(props: {
       setBusy(false);
     }
   }
+  let commitCtrl: AbortController | undefined;
+  function loadCommits(pkg: Listing, accessToken = '') {
+    commitCtrl?.abort();
+    commitCtrl = new AbortController();
+    const { signal } = commitCtrl;
+    setCommits(undefined);
+    setCommitsLoading(true);
+    setCommitsError('');
+    void json<PluginCommit[]>(
+      'plugins/commits',
+      { id: pkg.id, source: pkg.source, token: accessToken },
+      signal,
+    )
+      .then((rows) => {
+        if (!signal.aborted) setCommits(Array.isArray(rows) ? rows : []);
+      })
+      .catch((e) => {
+        if (!signal.aborted) setCommitsError(message(e));
+      })
+      .finally(() => {
+        if (!signal.aborted) setCommitsLoading(false);
+      });
+  }
+  createEffect(() => {
+    const pkg = install();
+    if (!pkg) {
+      commitCtrl?.abort();
+      setCommits(undefined);
+      setCommitsLoading(false);
+      setCommitsError('');
+      return;
+    }
+    loadCommits(pkg);
+  });
   onMount(() => void refresh(true));
   onCleanup(() => {
     setToken('');
     check?.abort();
+    commitCtrl?.abort();
     ctrl.abort();
   });
   function confirmItem(p: Listing) {
@@ -348,9 +395,8 @@ export default function Catalog(props: {
                     <AppIcon app={p} />
                     <div>
                       <h3>{p.name}</h3>
-                      <small title={'修订指纹 ' + p.revision}>
+                      <small>
                         {shortSource(p.source)} · v{p.version}
-                        {p.revision ? ' · #' + p.revision.slice(0, 7) : ''}
                       </small>
                     </div>
                   </div>
@@ -460,9 +506,8 @@ export default function Catalog(props: {
                         <code>{a.revision}</code>
                       </details>
                     </Show>
-                    <small title={'修订指纹 ' + a.revision}>
-                      v{a.version}
-                      {a.revision ? ' · #' + a.revision.slice(0, 7) : ''} · {shortSource(a.source)} ·{' '}
+                    <small>
+                      v{a.version} · {shortSource(a.source)} ·{' '}
                       {a.damaged ? '文件损坏' : a.enabled ? '已启用' : '已停用'}
                     </small>
                   </div>
@@ -474,8 +519,8 @@ export default function Catalog(props: {
                         <ArrowUpCircle />
                         {a.damaged
                           ? '修复'
-                          : p().version === a.version && p().revision
-                            ? '更新 · #' + p().revision.slice(0, 7)
+                          : p().version === a.version
+                            ? '更新'
                             : '更新至 ' + p().version}
                       </button>
                     )}
@@ -611,21 +656,86 @@ export default function Catalog(props: {
           <Modal title={(p().installed ? '更新' : '安装') + ' ' + p().name} onClose={close}>
             <div class="stack">
               <p>{p().description}</p>
-              <div class="technical">
-                <small>下载地址</small>
-                <code>{scriptLocation(p().source, p().file)}</code>
-                <small>版本与修订</small>
-                <code>
-                  {(() => {
-                    const prev = installed(p().id);
-                    if (prev && p().installed === p().version && prev.revision && p().revision) {
-                      return `v${p().version} (#${prev.revision.slice(0, 7)} → #${p().revision.slice(0, 7)}) · Files SDK v${p().api}`;
-                    }
-                    return `${p().installed ? 'v' + p().installed + ' → ' : ''}v${p().version}${p().revision ? ' · #' + p().revision.slice(0, 7) : ''} · Files SDK v${p().api}`;
-                  })()}
-                </code>
-                <small>SHA-256</small>
-                <code>{p().sha256}</code>
+              <div class="commit-box">
+                <div class="commit-box-head">
+                  <span>
+                    <GitCommitHorizontal />
+                    相关提交记录
+                  </span>
+                  <small>
+                    {p().installed && p().installed !== p().version
+                      ? `v${p().installed} → v${p().version}`
+                      : `v${p().version}`}
+                    {' · '}
+                    {shortSource(p().source)}
+                  </small>
+                </div>
+                <Show when={commitsLoading()}>
+                  <div class="commit-state">
+                    <RefreshCw class="spin" />
+                    <span>正在加载提交记录…</span>
+                  </div>
+                </Show>
+                <Show when={!commitsLoading() && commitsError()}>
+                  <div class="commit-state">
+                    <span>暂无法获取提交记录（{commitsError()}）</span>
+                    <button
+                      type="button"
+                      class="secondary"
+                      onClick={() => loadCommits(p(), token())}
+                    >
+                      重试
+                    </button>
+                  </div>
+                </Show>
+                <Show when={!commitsLoading() && !commitsError() && commits()}>
+                  {(list) => (
+                    <Show
+                      when={list().length > 0}
+                      fallback={
+                        <div class="commit-state">
+                          <span>当前来源暂未提供提交记录</span>
+                        </div>
+                      }
+                    >
+                      <ul class="commit-list">
+                        <For each={list()}>
+                          {(c) => (
+                            <li class="commit-row">
+                              <Show
+                                when={c.url}
+                                fallback={<code class="commit-sha">{c.sha}</code>}
+                              >
+                                {(href) => (
+                                  <a
+                                    class="commit-sha"
+                                    href={href()}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                  >
+                                    {c.sha}
+                                  </a>
+                                )}
+                              </Show>
+                              <div class="commit-main">
+                                <span class="commit-msg" title={c.message}>
+                                  {c.message}
+                                </span>
+                                <Show when={c.author || c.date}>
+                                  <small class="commit-meta">
+                                    {c.author}
+                                    {c.author && c.date ? ' · ' : ''}
+                                    {formatCommitDate(c.date)}
+                                  </small>
+                                </Show>
+                              </div>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                    </Show>
+                  )}
+                </Show>
               </div>
               <div>
                 <small>申请的权限</small>
@@ -645,7 +755,7 @@ export default function Catalog(props: {
               <Show when={!sources().find((s) => s.url === p().source)?.official}>
                 {privateToken()}
               </Show>
-              <small>请只安装信任的来源。确认后将下载并校验此版本的脚本。</small>
+              <small>请只安装信任的来源。</small>
               {errors()}
               <div class="actions">
                 <button disabled={busy()} onClick={close}>
@@ -663,7 +773,7 @@ export default function Catalog(props: {
                   }
                 >
                   <Download />
-                  {busy() ? '正在校验…' : p().installed ? '确认更新' : '下载并安装'}
+                  {busy() ? '正在更新…' : p().installed ? '确认更新' : '下载并安装'}
                 </button>
               </div>
             </div>

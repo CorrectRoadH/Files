@@ -55,6 +55,14 @@ func (s *server) pluginAPI(w http.ResponseWriter, r *http.Request, a account) {
 		}
 		send(w, 200, cat)
 		return
+	case "commits":
+		commits, e := s.apps.Commits(ctx, user, in.Source, in.ID, in.Token)
+		if e != nil {
+			pluginFailure(w, e)
+			return
+		}
+		send(w, 200, commits)
+		return
 	case "add-source", "remove-source":
 		err = s.apps.Source(ctx, user, in.Source, action == "remove-source")
 	case "install":

@@ -45,12 +45,13 @@ func MigrationTables() map[string][]string {
 }
 
 type Manager struct {
-	db      *sql.DB
-	client  http.Client
-	origins []string
-	devDir  string
-	mu      sync.Mutex
-	active  map[scope]*instance
+	db          *sql.DB
+	client      http.Client
+	origins     []string
+	devDir      string
+	mu          sync.Mutex
+	active      map[scope]*instance
+	commitCache map[string]commitCacheEntry
 }
 type scope struct{ user, id string }
 type instance struct {
