@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/CorrectRoadH/Files/internal/documents"
 	"github.com/CorrectRoadH/Files/internal/fsroot"
@@ -55,15 +56,12 @@ func newServer(db *sql.DB, l Local) (*server, error) {
 	if e != nil {
 		return nil, e
 	}
-	stage, e := os.MkdirTemp("", "files-uploads-*")
-	if e != nil {
-		return nil, e
-	}
+	stage := strings.TrimSpace(os.Getenv("FILES_UPLOAD_DIR"))
 	uploader, e := uploads.New(stage)
 	if e != nil {
-		os.Remove(stage)
 		return nil, e
 	}
+	uploader.CleanStale(l.root)
 	ctx, cancel := context.WithCancel(context.Background())
 	return &server{
 		adapters:   adapters,
@@ -88,7 +86,6 @@ func (s *server) close() {
 	s.apps.Close()
 	s.workers.Wait()
 	s.uploads.Close()
-	os.Remove(s.stage)
 }
 
 func randomID() string            { var b [32]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
@@ -124,9 +121,36 @@ func (s *server) handler() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
-		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		applyRouteDeadlines(w, r)
 		mux.ServeHTTP(w, r)
 	}))
+}
+
+func applyRouteDeadlines(w http.ResponseWriter, r *http.Request) {
+	rc := http.NewResponseController(w)
+	p := r.URL.Path
+	switch {
+	case strings.HasPrefix(p, "/api/media/stream"),
+		strings.HasPrefix(p, "/api/media/download"),
+		strings.HasPrefix(p, "/api/media/transcode"),
+		p == "/api/library/zip",
+		p == "/api/providers/local/read":
+		// Long streaming responses are bounded by request context and media timeouts.
+		_ = rc.SetReadDeadline(time.Now().Add(2 * time.Minute))
+		_ = rc.SetWriteDeadline(time.Time{})
+	case p == "/api/uploads/chunk",
+		(strings.HasPrefix(p, "/api/providers/") && strings.HasSuffix(p, "/upload")):
+		_ = rc.SetReadDeadline(time.Now().Add(30 * time.Minute))
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
+	default:
+		_ = rc.SetReadDeadline(time.Now().Add(2 * time.Minute))
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
+	}
 }
 
 type account struct {

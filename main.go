@@ -84,7 +84,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	srv := http.Server{Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Minute, WriteTimeout: 30 * time.Minute, IdleTimeout: 60 * time.Second}
+	// Per-route read/write deadlines are enforced in server.handler() via
+	// http.ResponseController so long media streams/transcodes and slow downloads
+	// are not killed by a flat server-wide WriteTimeout.
+	srv := http.Server{Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

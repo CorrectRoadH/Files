@@ -137,6 +137,37 @@ func (s *server) remoteMedia(w http.ResponseWriter, r *http.Request, a account, 
 			httpx.Fail(w, 415, "不支持的媒体格式")
 			return
 		}
+		if mimeType == "application/pdf" {
+			var magicChecked bool
+			var magicBuf [5]byte
+			var magicLen int
+			pw := &pdfCheckWriter{
+				w: w,
+				onReady: func(entry plugins.Entry) {
+					w.Header().Set("Content-Type", mimeType)
+					w.Header().Set("Content-Security-Policy", mediaCSP(mimeType))
+					if entry.Size >= 0 {
+						w.Header().Set("Content-Length", strconv.FormatInt(entry.Size, 10))
+					}
+				},
+				checked: &magicChecked,
+				buf:     &magicBuf,
+				n:       &magicLen,
+			}
+			err := s.transport.StreamRead(ctx, kind, in, func(entry plugins.Entry) {
+				pw.entry = entry
+			}, pw)
+			if err != nil && !pw.started {
+				if errors.Is(err, errBadPDF) {
+					httpx.Fail(w, 415, "不支持的媒体格式")
+				} else {
+					httpx.Fail(w, 422, "无法读取远程媒体文件")
+				}
+			} else if !pw.started {
+				httpx.Fail(w, 415, "不支持的媒体格式")
+			}
+			return
+		}
 		err := s.transport.StreamRead(ctx, kind, in, func(entry plugins.Entry) {
 			w.Header().Set("Content-Type", mimeType)
 			w.Header().Set("Content-Security-Policy", mediaCSP(mimeType))
@@ -187,6 +218,12 @@ func (s *server) remoteWriteAPI(w http.ResponseWriter, r *http.Request, a accoun
 		if len(in.Text) > 4<<20 {
 			httpx.Fail(w, 413, "文本文件超过 4 MiB 上限")
 			return
+		}
+		if !in.Overwrite {
+			if _, err := s.transport.Stat(ctx, kind, in); err == nil {
+				httpx.Fail(w, 409, "同名文件已存在")
+				return
+			}
 		}
 		if err := s.transport.StreamWrite(ctx, kind, in, strings.NewReader(in.Text)); err != nil {
 			httpx.Fail(w, 422, "保存到远程存储失败，请检查权限")
@@ -396,9 +433,10 @@ func (s *server) runRemoteTransfer(ctx context.Context, user string, rec *jobRec
 				if _, lerr := os.Lstat(finalOS); lerr == nil {
 					return fs.ErrExist
 				}
-				stageOS := filepath.Join(destDirOS, ".files-import-"+randomID()[:12])
+				stageName := ".files-import-" + randomID()[:12]
+				stageOS := filepath.Join(destDirOS, stageName)
 				if st.Directory {
-					if err := os.Mkdir(stageOS, 0755); err != nil {
+					if err := os.Mkdir(stageOS, 0700); err != nil {
 						return err
 					}
 				}
@@ -407,13 +445,12 @@ func (s *server) runRemoteTransfer(ctx context.Context, user string, rec *jobRec
 					_ = os.RemoveAll(stageOS)
 					return err
 				}
-				if _, lerr := os.Lstat(finalOS); lerr == nil {
+				s.mutations.Lock()
+				pubErr := publishStagedLocal(a.local, input.Destination, stageName, name)
+				s.mutations.Unlock()
+				if pubErr != nil {
 					_ = os.RemoveAll(stageOS)
-					return fs.ErrExist
-				}
-				if err := os.Rename(stageOS, finalOS); err != nil {
-					_ = os.RemoveAll(stageOS)
-					return err
+					return pubErr
 				}
 			}
 			s.fileEvent(a, "created", destPath, nil)
@@ -500,7 +537,7 @@ func copyVaultItemToLocal(ctx context.Context, local Local, vfs *veracrypt.FS, v
 		}
 		defer dir.Close()
 		tmp := ".files-import-" + randomID()[:12]
-		out, err := dir.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		out, err := dir.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
 			return err
 		}
@@ -513,11 +550,13 @@ func copyVaultItemToLocal(ctx context.Context, local Local, vfs *veracrypt.FS, v
 			}
 			return closeErr
 		}
-		if _, err := dir.Lstat(st.Name); err == nil {
+		dirFD, err := dir.Open(".")
+		if err != nil {
 			_ = dir.Remove(tmp)
-			return fs.ErrExist
+			return err
 		}
-		if err := dir.Rename(tmp, st.Name); err != nil {
+		defer dirFD.Close()
+		if err := fsroot.RenameNoReplace(int(dirFD.Fd()), tmp, int(dirFD.Fd()), st.Name); err != nil {
 			_ = dir.Remove(tmp)
 			return err
 		}
@@ -587,4 +626,60 @@ func copyLocalItemToVault(ctx context.Context, local Local, vfs *veracrypt.FS, l
 		}
 	}
 	return nil
+}
+
+var errBadPDF = errors.New("not a valid pdf")
+
+type pdfCheckWriter struct {
+	w       http.ResponseWriter
+	onReady func(plugins.Entry)
+	entry   plugins.Entry
+	checked *bool
+	buf     *[5]byte
+	n       *int
+	started bool
+}
+
+func (p *pdfCheckWriter) Write(b []byte) (int, error) {
+	if *p.checked {
+		return p.w.Write(b)
+	}
+	need := 5 - *p.n
+	take := min(len(b), need)
+	copy(p.buf[*p.n:], b[:take])
+	*p.n += take
+	if *p.n < 5 {
+		return len(b), nil
+	}
+	*p.checked = true
+	if string(p.buf[:]) != "%PDF-" {
+		return 0, errBadPDF
+	}
+	p.started = true
+	if p.onReady != nil {
+		p.onReady(p.entry)
+	}
+	if _, err := p.w.Write(p.buf[:]); err != nil {
+		return 0, err
+	}
+	if take < len(b) {
+		if _, err := p.w.Write(b[take:]); err != nil {
+			return take, err
+		}
+	}
+	return len(b), nil
+}
+
+func publishStagedLocal(local Local, destDir []string, stageName, finalName string) error {
+	dir, err := local.directory(destDir)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	dirFD, err := dir.Open(".")
+	if err != nil {
+		return err
+	}
+	defer dirFD.Close()
+	return fsroot.RenameNoReplace(int(dirFD.Fd()), stageName, int(dirFD.Fd()), finalName)
 }

@@ -62,7 +62,7 @@ export function run(ctx: Files.Context): Files.Result {
 | `icon` / `mountIcon` / `mountedIcon` | 插件主图标与侧栏挂载点图标（未挂载 / 已挂载两态，均从宿主安全图标库中选取，如 `server`、`globe`、`database`、`shield`、`shield-check`、`hard-drive`、`folder-lock` 等；用户可在侧栏右键任意挂载点自行覆盖图标） | — |
 | `tags` | **官方精选标签数组**（最多 4 个，不可自造标签），用于市场分类筛选 | — |
 | `i18n` | 清单静态文案的多语言覆盖表（见第 4 节） | — |
-| `permissions` | 权限白名单：`files.metadata`、`files.read`、`store`、`collections`、`cache`、`secrets`、`events`、`vault`、`services`、`exec`、`network`、`storage.{smb,webdav,s3,vault}` | — |
+| `permissions` | 权限白名单：`files.metadata`、`files.read`、`files.write`、`store`、`collections`、`cache`、`secrets`、`events`、`vault`、`services`、`exec`、`network`、`storage.{smb,webdav,s3,vault}` | — |
 | `fields` / `labelKey` | 声明设置/连接表单字段（≤32 项）；`labelKey` 指定默认连接显示名字段 | 可选 `settings(ctx)` |
 | `actions` | 命令数组（`id`、`label`、`submenu` 无限级子菜单路径、`kind`、`slots`、`localities`、`multiple`、`extensions`、`background`、`threshold`） | `run(ctx)`（可选 `matches(ctx)`、`background(ctx)`） |
 | `preview` | 接管预览的扩展名列表（如 `["cbz", "cbr", "cbt"]`） | `onOpen(ctx)`（可选 `match(ctx)`、`onBeforeClose(ctx)`、`onClose(ctx)`） |
@@ -288,10 +288,17 @@ function fmtCopied(ctx: Files.Context, count: number) {
 ## 7. 后台任务机制（`background` 与 `ctx.jobs`）
 
 ### 插件任务入队
-满足以下任一条件即自动进入 `jobs.go` 异步任务队列（持久化在 `files_jobs`，最多 3 个并发槽位，单任务 30 分钟超时，支持取消与重试）：
+满足以下任一条件即进入 `jobs.go` 异步任务队列（持久化在 `files_jobs`，最多 3 个并发槽位，单任务 30 分钟超时，支持取消与重试）：
 1. 清单 `action` 设置 `"background": true`；
 2. 清单 `action` 设置 `"threshold": 8388608`（任意选中文件达到阈值自动入队）；
-3. 导出 `background(ctx): boolean` 动态决定。
+3. 导出 `background(ctx): boolean` 动态决定；
+4. 在交互式表单或确认步骤完成后，由 `run(ctx)` / `page(ctx)` 返回 `ctx.jobs.enqueue(input, label?)` 主动转入后台队列（解决「先选书单/相册/参数，再执行大文件流式上传」的交互闭环）。
+
+### 网络流式上传（`ctx.http.fetch`）
+拥有 `"network"` 权限的插件可通过 `ctx.http.fetch(url, options)` 直接流式上传当前选中的本地文件（需 `localFD` 能力，不接受绝对路径）：
+- **整文件或分片流式上传**：传 `fileIndex`（可选 `fileOffset` / `fileLength`，自动设置准确 `Content-Length`），适合预签名 PUT / 分片直传；
+- **有序 Multipart 表单上传**：传 `fileIndex` + `multipart: { fileField, fileName?, fileContentType?, fields?, afterFields? }`，`fields` 按数组顺序严格排在文件段之前，通过 `io.Pipe` 零内存缓冲流式传输；
+- **多 Cookie 返回**：响应对象包含 `setCookies: string[]`，便于对接基于会话 Cookie 的自托管服务。
 
 任务循环内定期调用 `ctx.jobs.report(percent, label)` 与 `ctx.jobs.cancelled()`：
 
@@ -330,7 +337,7 @@ export function run(ctx: Files.Context): Files.Result {
 | `ctx.cache.get/set/delete` | 临时缓存 ≤64 条，TTL `1..86400` 秒 |
 | `ctx.secrets.get/set/delete` | 加密机密 ≤64 条，需 `"secrets"` 权限与 `FILES_MASTER_KEY` |
 
-- 每条 JSON 值 ≤ **16 KiB**；单次调用内存上限 **32 MiB**、宿主回调 ≤ **512 次**、累计回调传输 ≤ **16 MiB**。
+- 每条 JSON 值 ≤ **16 KiB**；单次调用内存上限 **64 MiB**、宿主回调 ≤ **512 次**、累计回调传输 ≤ **24 MiB**（声明 `files.write` 时为 **48 MiB**）。
 - `files.*` 仅接受 `ctx.items` 索引（最多选中 128 项），不接受绝对路径；`exec`（通过 `{fd}`/`{file}` 只读传参）与 `network`（仅 HTTPS 或本机回环 HTTP）需在清单声明并在安装弹窗中由管理员明确确认。
 - 卸载插件默认保留数据并锁定原来源，防止恶意换源窃取数据；如需换源，可在「已安装」底部显式清除保留数据。
 

@@ -5,8 +5,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type gatedReader struct {
@@ -150,5 +152,52 @@ func TestPerUserSessionQuota(t *testing.T) {
 	// Another user must still be able to upload.
 	if _, err := mgr.Create("bob", nil, nil, []string{"ok.txt"}, 1); err != nil {
 		t.Fatalf("bob blocked by alice quota: %v", err)
+	}
+}
+
+func TestSameVolumeStagingAndCleanStale(t *testing.T) {
+	ctx := t.Context()
+	rootDir := t.TempDir()
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	mgr, err := New("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	s, err := mgr.CreateInRoot("alice", nil, root, []string{"media"}, []string{"video.bin"}, 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.inRoot || !strings.Contains(s.tempFile, StageDirName) {
+		t.Fatalf("expected in-root same-volume staging under %s, got %+v", StageDirName, s)
+	}
+	if _, err := mgr.Append(ctx, "alice", nil, s.ID, 0, strings.NewReader("123456789")); err != nil {
+		t.Fatal(err)
+	}
+	published, err := mgr.Complete(ctx, "alice", nil, root, s.ID, nil)
+	if err != nil || strings.Join(published, "/") != "media/video.bin" {
+		t.Fatalf("Complete failed: %v %v", published, err)
+	}
+	data, err := root.ReadFile("media/video.bin")
+	if err != nil || string(data) != "123456789" {
+		t.Fatalf("content mismatch: %q %v", data, err)
+	}
+	// Stale temp file older than SessionTTL should be swept by CleanStale.
+	stale := filepath.Join(rootDir, StageDirName, "up-abandoned")
+	if err := os.WriteFile(stale, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-SessionTTL - time.Minute)
+	if err := os.Chtimes(stale, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	mgr.CleanStale(root)
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("expected stale upload temp file to be removed, err=%v", err)
 	}
 }

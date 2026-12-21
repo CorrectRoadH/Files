@@ -37,14 +37,15 @@ type job struct {
 	Plugin   string      `json:"plugin,omitempty"`
 }
 type jobRequest struct {
-	Invocation  *invocation     `json:"invocation,omitempty"`
-	Remote      *remoteTransfer `json:"remote,omitempty"`
-	Operation   string          `json:"operation,omitempty"`
-	Paths       [][]string      `json:"paths,omitempty"`
-	Destination []string        `json:"destination,omitempty"`
-	Versions    []string        `json:"versions,omitempty"`
-	Root        []string        `json:"root"`
-	Completed   int             `json:"completed"`
+	Invocation    *invocation     `json:"invocation,omitempty"`
+	ApprovedInput bool            `json:"approvedInput,omitempty"`
+	Remote        *remoteTransfer `json:"remote,omitempty"`
+	Operation     string          `json:"operation,omitempty"`
+	Paths         [][]string      `json:"paths,omitempty"`
+	Destination   []string        `json:"destination,omitempty"`
+	Versions      []string        `json:"versions,omitempty"`
+	Root          []string        `json:"root"`
+	Completed     int             `json:"completed"`
 }
 type jobRecord struct {
 	Job     job        `json:"job"`
@@ -131,6 +132,9 @@ func (q *jobQueue) records(ctx context.Context, a account) ([]jobRecord, error) 
 func (s *server) queuePlugin(a account, in invocation, label string) (string, error) {
 	return s.enqueue(a, label, jobRequest{Invocation: &in, Root: a.Root})
 }
+func (s *server) queuePluginApproved(a account, in invocation, label string) (string, error) {
+	return s.enqueue(a, label, jobRequest{Invocation: &in, ApprovedInput: true, Root: a.Root})
+}
 func (s *server) enqueue(a account, label string, input jobRequest) (string, error) {
 	q := s.jobs
 	q.mu.Lock()
@@ -146,7 +150,7 @@ func (s *server) enqueue(a account, label string, input jobRequest) (string, err
 	}
 	j := job{ID: randomID(), Label: label, Created: time.Now().UnixMilli(), Status: "queued"}
 	if input.Invocation != nil {
-		if !a.adminBrowser() || input.Invocation.Input != "" {
+		if !a.adminBrowser() || (input.Invocation.Input != "" && !input.ApprovedInput) {
 			return "", plugins.ErrDenied
 		}
 		j.Plugin = input.Invocation.Plugin
@@ -244,7 +248,7 @@ func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
 				return e
 			}
 			raw, _ := json.Marshal(out.Result)
-			if len(raw) > 256<<10 || out.Result.Password || out.Result.Prompt != "" {
+			if len(raw) > 256<<10 || out.Result.Password || out.Result.Prompt != "" || out.Result.Enqueue != nil {
 				return plugins.ErrInvalid
 			}
 			j.Result = &out.Result
@@ -281,6 +285,26 @@ func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
 				if e == nil {
 					if e = a.local.MoveWithLock(ctx, path, dest, input.Versions[i], &s.mutations); e == nil {
 						ev = pendingEvent{kind: "moved", path: path, to: dest}
+					}
+				}
+			} else if input.Operation == "import" {
+				item, e = a.local.stat(path)
+				if e == nil && (i >= len(input.Versions) || item.Version != input.Versions[i]) {
+					e = plugins.ErrStale
+				}
+				if e == nil && !a.canMutate("import", item, path, input.Destination) {
+					e = plugins.ErrDenied
+				}
+				if e == nil {
+					wantVer := input.Versions[i]
+					if e = a.local.copyToWithLock(ctx, item, path, input.Destination, item.Name, &s.mutations, func() error {
+						cur, stErr := a.local.stat(path)
+						if stErr != nil || cur.Version != wantVer {
+							return plugins.ErrStale
+						}
+						return nil
+					}, nil); e == nil {
+						ev = pendingEvent{kind: "created", path: appendCopy(input.Destination, item.Name)}
 					}
 				}
 			} else {

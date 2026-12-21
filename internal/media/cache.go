@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -19,9 +20,16 @@ import (
 const (
 	maxCacheEntries = 4000
 	maxCacheBytes   = 256 << 20
+	maxCacheItem    = 2 << 20
+	pruneInterval   = 5 * time.Minute
+	pruneEveryN     = 64
 )
 
-var cacheMu sync.Mutex
+var (
+	cacheMu          sync.Mutex
+	cacheWritesSince int
+	cacheLastPrune   time.Time
+)
 
 var cacheName = regexp.MustCompile(`^[0-9a-f]{64}\.png$`)
 
@@ -118,7 +126,7 @@ func readThumbCache(key string) ([]byte, bool) {
 	}
 	defer dir.Close()
 	info, err := dir.Lstat(key)
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 1<<20 {
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxCacheItem {
 		return nil, false
 	}
 	f, err := dir.OpenFile(key, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
@@ -138,7 +146,7 @@ func readThumbCache(key string) ([]byte, bool) {
 }
 
 func writeThumbCache(key string, data []byte) {
-	if !cacheName.MatchString(key) || len(data) == 0 || len(data) > 1<<20 {
+	if !cacheName.MatchString(key) || len(data) == 0 || len(data) > maxCacheItem {
 		return
 	}
 	cacheMu.Lock()
@@ -158,7 +166,12 @@ func writeThumbCache(key string, data []byte) {
 		_ = dir.Remove(tmp)
 		return
 	}
-	pruneThumbCache(dir)
+	cacheWritesSince++
+	if cacheWritesSince >= pruneEveryN || time.Since(cacheLastPrune) >= pruneInterval {
+		cacheWritesSince = 0
+		cacheLastPrune = time.Now()
+		pruneThumbCache(dir)
+	}
 }
 
 func pruneThumbCache(dir *os.Root) {

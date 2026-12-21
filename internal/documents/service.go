@@ -182,18 +182,25 @@ func open(dir *os.File, name string, flags int) (*os.File, error) {
 	}
 	return os.NewFile(uintptr(n), name), nil
 }
-func parent(root *os.Root, path []string) (*os.File, string, error) {
+func openDir(root *os.Root, path []string) (*os.File, error) {
 	dir, err := root.Open(".")
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	for _, part := range path[:len(path)-1] {
+	for _, part := range path {
 		next, err := open(dir, part, unix.O_DIRECTORY)
 		dir.Close()
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		dir = next
+	}
+	return dir, nil
+}
+func parent(root *os.Root, path []string) (*os.File, string, error) {
+	dir, err := openDir(root, path[:len(path)-1])
+	if err != nil {
+		return nil, "", err
 	}
 	return dir, path[len(path)-1], nil
 }

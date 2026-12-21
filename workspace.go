@@ -4,21 +4,41 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/CorrectRoadH/Files/plugins"
 )
 
+var iconNamePattern = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+
 type preferences struct {
-	View         string     `json:"view"`
-	Sort         string     `json:"sort"`
-	Descending   bool       `json:"descending"`
-	NewTab       bool       `json:"newTab"`
-	Hidden       bool       `json:"hidden"`
-	Separate     bool       `json:"separate"`
-	HideVersions bool       `json:"hideVersions"`
-	Favorites    [][]string `json:"favorites"`
+	View          string            `json:"view"`
+	Sort          string            `json:"sort"`
+	Descending    bool              `json:"descending"`
+	NewTab        bool              `json:"newTab"`
+	Hidden        bool              `json:"hidden"`
+	Separate      bool              `json:"separate"`
+	HideVersions  bool              `json:"hideVersions"`
+	Favorites     [][]string        `json:"favorites"`
+	LocationIcons map[string]string `json:"locationIcons,omitempty"`
+}
+
+func validLocationIcons(m map[string]string) bool {
+	if len(m) > 64 {
+		return false
+	}
+	for k, v := range m {
+		if len(k) == 0 || len(k) > 256 || strings.IndexFunc(k, unicode.IsControl) >= 0 {
+			return false
+		}
+		if !iconNamePattern.MatchString(v) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *server) workspace(w http.ResponseWriter, r *http.Request, a account) {
@@ -34,7 +54,7 @@ func (s *server) workspace(w http.ResponseWriter, r *http.Request, a account) {
 	case "preferences":
 		_, e = store.Get(ctx, "preferences", &p)
 	case "save":
-		if !decode(r, &p) || len(p.Favorites) > 40 || !slices.Contains([]string{"list", "grid", "columns"}, p.View) || !slices.Contains([]string{"name", "size", "modified"}, p.Sort) {
+		if !decode(r, &p) || len(p.Favorites) > 40 || !slices.Contains([]string{"list", "grid", "columns"}, p.View) || !slices.Contains([]string{"name", "size", "modified"}, p.Sort) || !validLocationIcons(p.LocationIcons) {
 			badInput(w)
 			return
 		}

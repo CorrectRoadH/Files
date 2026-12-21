@@ -33,7 +33,7 @@ func (s *server) chunks(w http.ResponseWriter, r *http.Request, a account) {
 			httpx.Deny(w)
 			return
 		}
-		out, err = s.uploads.Create(a.Username, a.Root, in.Dir, in.RelPath, in.Size)
+		out, err = s.uploads.CreateInRoot(a.Username, a.Root, a.local.root, in.Dir, in.RelPath, in.Size)
 	case "chunk":
 		offset, e := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
 		if e != nil || offset < 0 {

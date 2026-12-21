@@ -69,7 +69,7 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       example = "https://files.example.com";
-      description = "对外访问地址（FILES_PUBLIC_URL），用于通行密钥、OIDC 与分享链接。";
+      description = "对外访问地址（FILES_PUBLIC_URL），用于通行密钥与 OIDC 登录回调。";
     };
 
     cacheDir = lib.mkOption {
@@ -77,6 +77,13 @@ in
       default = null;
       example = "/var/cache/files";
       description = "缩略图磁盘缓存目录（FILES_CACHE_DIR），必须位于 dataDir 之外；留空则仅使用内存。";
+    };
+
+    uploadStageDir = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      example = "/var/cache/files/uploads";
+      description = "可选的分片上传暂存目录（FILES_UPLOAD_DIR）；留空时优先在目标卷的 .files-uploads 同卷暂存以支持 O(1) 原子发布。";
     };
 
     pluginOrigins = lib.mkOption {
@@ -163,12 +170,15 @@ in
         FILES_HOST = cfg.host;
         FILES_PORT = toString cfg.port;
         FILES_ROOT = toString cfg.dataDir;
+        FILES_PLUGIN_STATE_DIR = "${toString cfg.stateDir}/plugin-state";
         DATABASE_DRIVER = cfg.databaseDriver;
         DATABASE_URL = cfg.databaseUrl;
       } // lib.optionalAttrs (cfg.publicUrl != null) {
         FILES_PUBLIC_URL = cfg.publicUrl;
       } // lib.optionalAttrs (cfg.cacheDir != null) {
         FILES_CACHE_DIR = toString cfg.cacheDir;
+      } // lib.optionalAttrs (cfg.uploadStageDir != null) {
+        FILES_UPLOAD_DIR = toString cfg.uploadStageDir;
       } // lib.optionalAttrs (cfg.pluginOrigins != [ ]) {
         FILES_PLUGIN_ORIGINS = lib.concatStringsSep "," cfg.pluginOrigins;
       } // lib.optionalAttrs (cfg.pluginServices != null) {
@@ -195,7 +205,8 @@ in
         ReadWritePaths = [
           (toString cfg.dataDir)
           (toString cfg.stateDir)
-        ] ++ lib.optional (cfg.cacheDir != null) (toString cfg.cacheDir);
+        ] ++ lib.optional (cfg.cacheDir != null) (toString cfg.cacheDir)
+          ++ lib.optional (cfg.uploadStageDir != null) (toString cfg.uploadStageDir);
       };
     };
   };

@@ -7,16 +7,20 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/CorrectRoadH/Files/internal/fsroot"
+	"golang.org/x/sys/unix"
 )
 
 const (
+	StageDirName    = ".files-uploads"
 	MaxFileSize     = 16 << 30 // 16 GiB
 	MaxSessions     = 128
 	MaxUserSessions = 32
@@ -43,6 +47,9 @@ type Session struct {
 	Offset    int64     `json:"offset"`
 	ExpiresAt time.Time `json:"expiresAt"`
 	tempFile  string
+	stageVol  []string // nil = root/.files-uploads, [vol] = vol/.files-uploads; used only when inRoot is true
+	tempName  string
+	inRoot    bool
 	busy      bool
 }
 
@@ -91,9 +98,16 @@ func (m *Manager) pruneLocked(now time.Time) {
 	}
 }
 
-// Create starts a new resumable upload session. relPath is the target relative path
-// under dir (for single-file upload it is [filename]; for folder upload it may be ["folder", "sub", "file.txt"]).
+// Create starts a new resumable upload session staged in the manager's stageDir.
 func (m *Manager) Create(user string, rootScope, dir, relPath []string, size int64) (Session, error) {
+	return m.CreateInRoot(user, rootScope, nil, dir, relPath, size)
+}
+
+// CreateInRoot starts a resumable upload session. When root is provided and
+// writable on the destination volume, chunks are staged under that volume's
+// hidden .files-uploads directory so Complete publishes via O(1) atomic rename
+// without double disk I/O or /tmp exhaustion.
+func (m *Manager) CreateInRoot(user string, rootScope []string, root *os.Root, dir, relPath []string, size int64) (Session, error) {
 	if user == "" || size < 0 || len(relPath) == 0 || !fsroot.LocalPath(dir) || !fsroot.LocalPath(relPath) || len(dir)+len(relPath) > MaxPathDepth {
 		return Session{}, ErrInvalid
 	}
@@ -117,12 +131,26 @@ func (m *Manager) Create(user string, rootScope, dir, relPath []string, size int
 		return Session{}, ErrQuota
 	}
 	id := rand.Text()
-	tmpPath := filepath.Join(m.stageDir, "up-"+id)
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return Session{}, err
+	tempName := "up-" + id
+	var tmpPath string
+	var stageVol []string
+	inRoot := false
+	if root != nil && m.ownStage {
+		full := slices.Concat(dir, relPath)
+		if p, vol, ok := createStageFileInRoot(root, full, tempName); ok {
+			tmpPath = p
+			stageVol = vol
+			inRoot = true
+		}
 	}
-	_ = f.Close()
+	if tmpPath == "" {
+		tmpPath = filepath.Join(m.stageDir, tempName)
+		f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return Session{}, err
+		}
+		_ = f.Close()
+	}
 	s := &Session{
 		ID:        id,
 		User:      user,
@@ -133,9 +161,107 @@ func (m *Manager) Create(user string, rootScope, dir, relPath []string, size int
 		Offset:    0,
 		ExpiresAt: now.Add(SessionTTL),
 		tempFile:  tmpPath,
+		stageVol:  stageVol,
+		tempName:  tempName,
+		inRoot:    inRoot,
 	}
 	m.sessions[id] = s
 	return *s, nil
+}
+
+// CleanStale removes abandoned upload staging files older than SessionTTL under
+// root/.files-uploads and any depth-1 volume .files-uploads directories.
+func (m *Manager) CleanStale(root *os.Root) {
+	if root == nil {
+		return
+	}
+	cutoff := time.Now().Add(-SessionTTL)
+	cleanDir := func(container *os.Root) {
+		stage, err := fsroot.Descend(container, []string{StageDirName})
+		if err != nil {
+			return
+		}
+		defer stage.Close()
+		f, err := stage.Open(".")
+		if err != nil {
+			return
+		}
+		entries, _ := f.ReadDir(512)
+		f.Close()
+		for _, e := range entries {
+			if !strings.HasPrefix(e.Name(), "up-") {
+				continue
+			}
+			info, err := stage.Lstat(e.Name())
+			if err == nil && info.Mode().IsRegular() && info.ModTime().Before(cutoff) {
+				_ = stage.Remove(e.Name())
+			}
+		}
+	}
+	cleanDir(root)
+	f, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	entries, _ := f.ReadDir(256)
+	f.Close()
+	for _, e := range entries {
+		name := e.Name()
+		if !fsroot.Segment(name) || strings.HasPrefix(name, ".files-") {
+			continue
+		}
+		st, err := root.Lstat(name)
+		if err != nil || !st.IsDir() {
+			continue
+		}
+		if vol, err := fsroot.Descend(root, []string{name}); err == nil {
+			cleanDir(vol)
+			vol.Close()
+		}
+	}
+}
+
+func stageParentFor(root *os.Root, parts []string) (*os.Root, []string, bool) {
+	if len(parts) >= 2 {
+		if vol, err := fsroot.Descend(root, parts[:1]); err == nil {
+			if !fsroot.SameDevice(root, vol) {
+				return vol, []string{parts[0]}, true
+			}
+			if err := root.Mkdir(StageDirName, 0700); err == nil || errors.Is(err, fs.ErrExist) {
+				vol.Close()
+				return root, nil, false
+			} else if errors.Is(err, unix.EROFS) || errors.Is(err, fs.ErrPermission) {
+				return vol, []string{parts[0]}, true
+			}
+			vol.Close()
+			return nil, nil, false
+		}
+	}
+	return root, nil, false
+}
+
+func createStageFileInRoot(root *os.Root, fullPath []string, tempName string) (string, []string, bool) {
+	container, vol, owned := stageParentFor(root, fullPath)
+	if container == nil {
+		return "", nil, false
+	}
+	if owned {
+		defer container.Close()
+	}
+	if err := container.Mkdir(StageDirName, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", nil, false
+	}
+	stage, err := fsroot.Descend(container, []string{StageDirName})
+	if err != nil {
+		return "", nil, false
+	}
+	defer stage.Close()
+	f, err := stage.OpenFile(tempName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return "", nil, false
+	}
+	_ = f.Close()
+	return filepath.Join(stage.Name(), tempName), vol, true
 }
 
 func (m *Manager) Status(user string, rootScope []string, id string) (Session, error) {
@@ -266,6 +392,58 @@ func (m *Manager) Complete(ctx context.Context, user string, rootScope []string,
 	defer parentDir.Close()
 
 	name := fullPath[len(fullPath)-1]
+	dirFD, err := parentDir.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer dirFD.Close()
+
+	// Fast O(1) same-volume atomic rename when chunks were staged in-root.
+	if snap.inRoot && snap.tempName != "" {
+		stagePath := append(slices.Clone(snap.stageVol), StageDirName)
+		if stageRoot, serr := fsroot.Descend(root, stagePath); serr == nil {
+			stageFD, fdErr := stageRoot.Open(".")
+			if fdErr == nil {
+				if sf, oerr := stageRoot.Open(snap.tempName); oerr == nil {
+					st, stErr := sf.Stat()
+					syncErr := sf.Sync()
+					sf.Close()
+					if stErr == nil && syncErr == nil && st.Size() == snap.Size {
+						m.mu.Lock()
+						if m.sessions[id] != s {
+							m.mu.Unlock()
+							stageFD.Close()
+							stageRoot.Close()
+							return nil, ErrNotFound
+						}
+						if err := ctx.Err(); err != nil {
+							m.mu.Unlock()
+							stageFD.Close()
+							stageRoot.Close()
+							return nil, err
+						}
+						renErr := fsroot.RenameNoReplace(int(stageFD.Fd()), snap.tempName, int(dirFD.Fd()), name)
+						if renErr == nil {
+							delete(m.sessions, id)
+							m.mu.Unlock()
+							stageFD.Close()
+							stageRoot.Close()
+							return fullPath, nil
+						}
+						m.mu.Unlock()
+						if !errors.Is(renErr, unix.EXDEV) {
+							stageFD.Close()
+							stageRoot.Close()
+							return nil, renErr
+						}
+					}
+				}
+				stageFD.Close()
+			}
+			stageRoot.Close()
+		}
+	}
+
 	tmpName := ".files-up-" + rand.Text()
 	dstFile, err := parentDir.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -298,11 +476,6 @@ func (m *Manager) Complete(ctx context.Context, user string, rootScope []string,
 		return nil, err
 	}
 
-	dirFD, err := parentDir.Open(".")
-	if err != nil {
-		return nil, err
-	}
-	defer dirFD.Close()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.sessions[id] != s {

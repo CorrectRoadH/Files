@@ -614,7 +614,7 @@ function MediaRenderer(props: { spec: UIMediaView; handlers: Handlers }) {
   const activeAlt = () => props.spec.slides?.[0]?.title || props.spec.title || '';
   const pageBadge = () =>
     props.spec.current !== undefined && props.spec.total !== undefined && props.spec.total > 0
-      ? `第 ${props.spec.current} / ${props.spec.total} 页`
+      ? `第 ${props.spec.current + 1} / ${props.spec.total} 页`
       : '';
 
   createEffect(() => {

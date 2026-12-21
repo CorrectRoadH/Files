@@ -572,33 +572,102 @@ export function contributions(
       </Show>
     );
   }
-  function Page(props: { app: App }) {
+  function Page(props: {
+    app: App;
+    initialInput?: string;
+    onConsumedInitial?: () => void;
+  }) {
     const [data, setData] = createSignal<PluginResult>();
     const [problem, setProblem] = createSignal('');
+    const [pageBusy, setPageBusy] = createSignal(false);
+    const [browse, setBrowse] = createSignal<string[]>([]);
+    let pageCtrl: AbortController | undefined;
+
+    async function loadPage(app: App, nextInput = '', nextBrowse: string[] = []) {
+      pageCtrl?.abort();
+      pageCtrl = new AbortController();
+      const { signal } = pageCtrl;
+      setPageBusy(true);
+      setProblem('');
+      try {
+        const out = await invoke(
+          { app, hook: 'page', items: [], directory: [], input: nextInput, browse: nextBrowse },
+          signal,
+        );
+        if (signal.aborted) return;
+        if (out.job) {
+          onJob(out.job);
+          return;
+        }
+        if (out.result.navigate?.length) {
+          clear();
+          onNavigate?.(out.result.navigate);
+          if (out.result.toast?.title) notify(out.result.toast.title);
+          return;
+        }
+        if (out.result.refresh) onRefresh?.();
+        if (out.result.toast?.title) notify(out.result.toast.title);
+        const hasBody = Boolean(
+          out.result.view ||
+            out.result.text ||
+            out.result.copy ||
+            out.result.prompt ||
+            out.result.choices?.length ||
+            out.result.columns?.length ||
+            out.result.entries?.length,
+        );
+        setBrowse(nextBrowse);
+        if (hasBody) {
+          setData(out.result);
+        } else if (nextInput !== '') {
+          // Action returned toast/refresh only: reload current page view cleanly.
+          void loadPage(app, '', nextBrowse);
+        }
+      } catch (e) {
+        if (!signal.aborted) setProblem(message(e));
+      } finally {
+        if (!signal.aborted) setPageBusy(false);
+      }
+    }
+
     createEffect(() => {
       const app = props.app;
+      const seed = props.initialInput || '';
       revision();
-      setProblem('');
+      setBrowse([]);
       setData();
-      const ctrl = new AbortController();
-      void invoke({ app, hook: 'page', items: [], directory: [] }, ctrl.signal)
-        .then((out) => {
-          if (!ctrl.signal.aborted) setData(out.result);
-        })
-        .catch((e) => {
-          if (!ctrl.signal.aborted) setProblem(message(e));
-        });
-      onCleanup(() => ctrl.abort());
+      if (seed) props.onConsumedInitial?.();
+      void loadPage(app, seed, []);
+      onCleanup(() => pageCtrl?.abort());
     });
     return (
       <div class="stack">
         <div class="actions">
-          <button class="secondary" onClick={() => setRevision((n) => n + 1)}>
+          <button
+            class="secondary"
+            disabled={pageBusy()}
+            onClick={() => void loadPage(props.app, '', browse())}
+          >
             <RefreshCw />
             刷新
           </button>
+          <Show when={browse().length > 0}>
+            <button
+              class="secondary"
+              disabled={pageBusy()}
+              onClick={() => void loadPage(props.app, '', browse().slice(0, -1))}
+            >
+              <ArrowLeft />
+              上一级
+            </button>
+          </Show>
           <Actions slot="page" items={[]} directory={[]} plugin={props.app.id} />
         </div>
+        <Show when={pageBusy()}>
+          <div class="progress-hint" role="status">
+            正在处理…
+          </div>
+        </Show>
         <Show when={problem()}>
           <p role="alert">{problem()}</p>
         </Show>
@@ -606,11 +675,14 @@ export function contributions(
           {(d) => (
             <ResultContent
               result={d()}
+              busy={pageBusy()}
               notify={notify}
               navigate={(dir) => {
                 clear();
                 onNavigate?.(dir);
               }}
+              choose={(value) => void loadPage(props.app, value, browse())}
+              visit={(entry) => void loadPage(props.app, '', [...browse(), entry.name])}
             />
           )}
         </Show>

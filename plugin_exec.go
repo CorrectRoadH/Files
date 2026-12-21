@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -98,6 +99,9 @@ func (s *server) execPluginCommand(ctx context.Context, a account, pluginID stri
 	var aliasDir string
 	var aliasPath string
 	if opts.FileIndex != nil {
+		if !slices.Contains(req.Location.Capabilities, "localFD") {
+			return nil, plugins.ErrDenied
+		}
 		idx := *opts.FileIndex
 		if idx < 0 || idx >= len(req.Items) {
 			return nil, plugins.ErrInvalid
@@ -194,6 +198,13 @@ func (s *server) execPluginCommand(ctx context.Context, a account, pluginID stri
 				}
 			}
 			stateRoot.Close()
+		}
+	}
+	if statePath != "" {
+		for i, arg := range resolvedArgs {
+			if strings.Contains(arg, "{stateDir}") {
+				resolvedArgs[i] = strings.ReplaceAll(arg, "{stateDir}", statePath)
+			}
 		}
 	}
 	env := []string{"LC_ALL=C.UTF-8", "PATH=" + os.Getenv("PATH")}

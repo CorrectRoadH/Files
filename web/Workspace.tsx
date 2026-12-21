@@ -192,6 +192,7 @@ export default function Workspace(props: {
   const [remote, setRemote] = createSignal<Remote>();
   const [plugin, setPlugin] = createSignal('');
   const [initial, setInitial] = createSignal('');
+  const [pageInput, setPageInput] = createSignal('');
   const [sidebar, setSidebar] = createSignal(false);
   const [add, setAdd] = createSignal(false);
   const [error, setError] = createSignal('');
@@ -1715,7 +1716,15 @@ export default function Workspace(props: {
             onClose={() => closeDialog()}
             onOpen={showPath}
             onPluginHit={(hit) => {
-              if (hit.path?.length) showPath(hit.path, !!hit.directory);
+              if (hit.path?.length) {
+                showPath(hit.path, !!hit.directory);
+              } else if (hit.value && hit.plugin) {
+                const target = props.session.apps.find((a) => a.id === hit.plugin && a.enabled);
+                if (target?.page) {
+                  setPageInput(hit.value);
+                  navigate('page', target.id);
+                }
+              }
             }}
           />
         );
@@ -1855,7 +1864,15 @@ export default function Workspace(props: {
                     </p>
                     <label class="vault-upload-box">
                       <Upload />
-                      <span>{uploading() ? '正在加密写入…' : '选择要加密上传的文件'}</span>
+                      <span>
+                        {uploading()
+                          ? isVault
+                            ? '正在加密写入…'
+                            : '正在上传…'
+                          : isVault
+                            ? '选择要加密上传的文件'
+                            : '选择要上传的文件'}
+                      </span>
                       <input
                         type="file"
                         multiple
@@ -2493,7 +2510,11 @@ export default function Workspace(props: {
             </Show>
           </Match>
           <Match when={view() === 'page' && activeApp()}>
-            <ext.Page app={activeApp()!} />
+            <ext.Page
+              app={activeApp()!}
+              initialInput={pageInput()}
+              onConsumedInitial={() => setPageInput('')}
+            />
           </Match>
           <Match when={view() === 'preferences'}>
             <PreferencesPanel prefs={prefs()} apps={props.session.apps} save={save} />

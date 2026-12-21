@@ -99,6 +99,9 @@ declare namespace Files {
     name: string;
     version: string;
     description: string;
+    icon?: string;
+    mountIcon?: string;
+    mountedIcon?: string;
     tags?: OfficialTag[];
     i18n?: Record<string, LocalePack>;
     permissions: string[];
@@ -258,6 +261,22 @@ declare namespace Files {
     | { kind: 'form'; form: FormSpec }
     | { kind: 'grid'; grid: GridSpec }
     | { kind: 'media'; media: MediaSpec };
+  type EnqueueSpec = {
+    input: string;
+    label?: string;
+  };
+  type MultipartField = {
+    name: string;
+    value: string;
+    contentType?: string;
+  };
+  type MultipartSpec = {
+    fileField: string;
+    fileName?: string;
+    fileContentType?: string;
+    fields?: MultipartField[];
+    afterFields?: MultipartField[];
+  };
   type Result = {
     title?: string; text?: string; copy?: string;
     prompt?: string; password?: boolean; choices?: Choice[];
@@ -269,6 +288,7 @@ declare namespace Files {
     view?: View;
     toast?: ToastSpec;
     thumbnail?: string;
+    enqueue?: EnqueueSpec;
   };
   type ComicPage = {
     index: number;
@@ -360,7 +380,11 @@ declare namespace Files {
       set(key: string, value: JSONValue): boolean;
       delete(key: string): boolean;
     };
-    jobs: { report(percent: number, label: string): void; cancelled(): boolean };
+    jobs: {
+      report(percent: number, label: string): void;
+      cancelled(): boolean;
+      enqueue(input: string, label?: string): Result;
+    };
     /** Every index addresses ctx.items. No absolute paths are accepted. */
     files: {
       text(index: number): string;
@@ -452,9 +476,19 @@ declare namespace Files {
           method?: string;
           headers?: Record<string, string>;
           body?: string;
+          fileIndex?: number;
+          fileOffset?: number;
+          fileLength?: number;
+          multipart?: MultipartSpec;
           timeoutSec?: number;
         },
-      ): { status: number; ok: boolean; headers: Record<string, string>; text: string };
+      ): {
+        status: number;
+        ok: boolean;
+        headers: Record<string, string>;
+        setCookies: string[];
+        text: string;
+      };
     };
     ui: {
       message(text: string, title?: string): Result;

@@ -56,6 +56,52 @@ func Count(root *os.Root, path []string) int {
 	return len(h.Entries)
 }
 
+// Counts is a directory-batched version of Count that opens dirPath and its
+// .files-versions directory at most once. When .files-versions does not exist,
+// it short-circuits in O(1) instead of descending per file.
+func Counts(root *os.Root, dirPath []string, names []string) map[string]int {
+	if len(names) == 0 || !fsroot.LocalPath(dirPath) {
+		return nil
+	}
+	dir, err := openDir(root, dirPath)
+	if err != nil {
+		return nil
+	}
+	defer dir.Close()
+	base, err := historyDir(dir, ".files-versions", false)
+	if err != nil {
+		return nil
+	}
+	defer base.Close()
+	out := make(map[string]int)
+	for _, name := range names {
+		if !fsroot.Segment(name) || strings.HasPrefix(name, ".files-") {
+			continue
+		}
+		sub, err := historyDir(base, digest(name), false)
+		if err != nil {
+			continue
+		}
+		f, err := open(dir, name, unix.O_PATH)
+		if err != nil {
+			sub.Close()
+			continue
+		}
+		st, err := metadata(f)
+		f.Close()
+		if err != nil {
+			sub.Close()
+			continue
+		}
+		h := &index{dir: sub, key: identity(st), Entries: []entry{}}
+		if err := h.read(); err == nil && len(h.Entries) > 0 {
+			out[name] = len(h.Entries)
+		}
+		sub.Close()
+	}
+	return out
+}
+
 func historyDir(parent *os.File, name string, create bool) (*os.File, error) {
 	if create {
 		if err := unix.Mkdirat(fd(parent), name, 0700); err != nil && !errors.Is(err, os.ErrExist) {

@@ -22,7 +22,7 @@ var methods = map[string][]string{
 	"collections": {"get", "set", "delete", "list"},
 	"cache":       {"get", "set", "delete"},
 	"secrets":     {"get", "set", "delete"},
-	"jobs":        {"report", "cancelled"},
+	"jobs":        {"report", "cancelled", "enqueue"},
 	"files":       {"text", "hash", "stat", "list", "ebook", "archive", "comic", "adobe", "readBase64", "mediaInfo", "writeText", "writeBase64", "mkdir", "rename"},
 	"storage":     {"list", "read"},
 	"vault":       {"inspect"},
@@ -125,7 +125,12 @@ func (p *Program) Has(name string) bool {
 
 func (p *Program) allowed(group, method, hook string) bool {
 	switch group {
-	case "ui", "jobs":
+	case "ui":
+		return true
+	case "jobs":
+		if method == "enqueue" {
+			return hook == "run" || hook == "page"
+		}
 		return true
 	case "services", "vault":
 		return hook == "run" && slices.Contains(p.manifest.Permissions, group)
@@ -254,6 +259,8 @@ func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out
 					value, e = ui(name, values)
 				} else if group == "jobs" && name == "cancelled" {
 					value = ctx.Err() != nil
+				} else if group == "jobs" && name == "enqueue" {
+					value, e = enqueueResult(values)
 				} else if bridge != nil {
 					value, e = bridge(ctx, group+"."+name, values)
 				} else {
@@ -323,7 +330,40 @@ func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out
 	if err := validateSearchHits(out.Hits); err != nil {
 		return sdk.Result{}, err
 	}
+	if err := validateEnqueue(out.Enqueue); err != nil {
+		return sdk.Result{}, err
+	}
 	return out, nil
+}
+
+func validateEnqueue(spec *sdk.EnqueueSpec) error {
+	if spec == nil {
+		return nil
+	}
+	if len(spec.Input) == 0 || len(spec.Input) > 8192 {
+		return ErrInvalid
+	}
+	if spec.Label != "" && !validText(spec.Label, 128) {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func enqueueResult(args []json.RawMessage) (sdk.Result, error) {
+	if len(args) < 1 || len(args) > 2 {
+		return sdk.Result{}, ErrInvalid
+	}
+	var spec sdk.EnqueueSpec
+	if json.Unmarshal(args[0], &spec.Input) != nil {
+		return sdk.Result{}, ErrInvalid
+	}
+	if len(args) == 2 && string(args[1]) != "null" && json.Unmarshal(args[1], &spec.Label) != nil {
+		return sdk.Result{}, ErrInvalid
+	}
+	if err := validateEnqueue(&spec); err != nil {
+		return sdk.Result{}, err
+	}
+	return sdk.Result{Enqueue: &spec}, nil
 }
 
 func ui(name string, args []json.RawMessage) (sdk.Result, error) {

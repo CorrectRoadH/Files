@@ -48,7 +48,7 @@ func (s *server) services(a account, pluginID string, req sdk.Request, data plug
 			if method != "http.fetch" {
 				return nil, plugins.ErrDenied
 			}
-			return s.fetchPluginHTTP(ctx, args)
+			return s.fetchPluginHTTP(ctx, a, req, args)
 		case "jobs":
 			var percent int
 			var label string

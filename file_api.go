@@ -71,6 +71,7 @@ func (s *server) localAPI(w http.ResponseWriter, r *http.Request, a account, in 
 			return
 		}
 		filtered := entries[:0]
+		fileNames := make([]string, 0, len(entries))
 		for _, entry := range entries {
 			path := appendCopy(in.Path, entry.Name)
 			if !a.allow(path, "read") {
@@ -78,9 +79,16 @@ func (s *server) localAPI(w http.ResponseWriter, r *http.Request, a account, in 
 			}
 			entry.Rights = a.rights(path)
 			if !entry.Directory && a.allow(path, "download") {
-				entry.Versions = documents.Count(l.root, path)
+				fileNames = append(fileNames, entry.Name)
 			}
 			filtered = append(filtered, entry)
+		}
+		if counts := documents.Counts(l.root, in.Path, fileNames); len(counts) > 0 {
+			for i := range filtered {
+				if !filtered[i].Directory {
+					filtered[i].Versions = counts[filtered[i].Name]
+				}
+			}
 		}
 		httpx.Send(w, 200, filtered)
 	case "read":
@@ -126,10 +134,20 @@ func (s *server) localAPI(w http.ResponseWriter, r *http.Request, a account, in 
 			s.fileEvent(a, "restored", restored, nil)
 		}
 		result(w, true, e)
-	case "mkdir", "move", "trash":
+	case "mkdir", "trash":
 		s.mutations.Lock()
 		ev, e := s.mutate(ctx, a, action, in.Path, in.Destination)
 		s.mutations.Unlock()
+		if errors.Is(e, plugins.ErrDenied) {
+			httpx.Deny(w)
+			return
+		}
+		if e == nil && ev.kind != "" {
+			s.fileEvent(a, ev.kind, ev.path, ev.to)
+		}
+		result(w, true, e)
+	case "move":
+		ev, e := s.moveLocal(ctx, a, in.Path, in.Destination)
 		if errors.Is(e, plugins.ErrDenied) {
 			httpx.Deny(w)
 			return
@@ -214,6 +232,25 @@ func (s *server) mutate(ctx context.Context, a account, op string, path, to []st
 		return pendingEvent{}, plugins.ErrInvalid
 	}
 	return pendingEvent{}, e
+}
+
+// moveLocal validates move permissions unlocked and delegates to MoveWithLock
+// so cross-mount EXDEV moves never hold s.mutations across slow file copies.
+func (s *server) moveLocal(ctx context.Context, a account, path, to []string) (pendingEvent, error) {
+	if len(path) == 0 || !a.allow(path, "read") || !fsroot.LocalPath(to) {
+		return pendingEvent{}, plugins.ErrDenied
+	}
+	item, e := a.local.stat(path)
+	if e != nil {
+		return pendingEvent{}, e
+	}
+	if !a.canMutate("move", item, path, to) {
+		return pendingEvent{}, plugins.ErrDenied
+	}
+	if e = a.local.MoveWithLock(ctx, path, to, "", &s.mutations); e != nil {
+		return pendingEvent{}, e
+	}
+	return pendingEvent{kind: "moved", path: path, to: to}, nil
 }
 
 // importLocal stages the copy unlocked and acquires s.mutations only for the
@@ -528,8 +565,8 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 			data, e = media.Thumbnail(ctx, f, name)
 			if e == nil {
 				mimeType = detectThumbMIME(data)
-			} else if ctx.Err() == nil {
-				data, mimeType, e = s.pluginThumbnail(ctx, a, path, item, f)
+			} else if ctx.Err() == nil && a.adminBrowser() {
+				data, mimeType, e = s.pluginThumbnail(ctx, a, plugins.RequestLocale(r), path, item, f)
 			}
 			if e == nil {
 				w.Header().Set("Cache-Control", "private, max-age=3600")
@@ -572,7 +609,13 @@ func detectThumbMIME(data []byte) string {
 	}
 }
 
-func (s *server) pluginThumbnail(ctx context.Context, a account, path []string, item plugins.Entry, f *os.File) ([]byte, string, error) {
+func (s *server) pluginThumbnail(ctx context.Context, a account, locale string, path []string, item plugins.Entry, f *os.File) ([]byte, string, error) {
+	if !a.adminBrowser() {
+		return nil, "", plugins.ErrDenied
+	}
+	if locale == "" {
+		locale = "zh-CN"
+	}
 	ext := itemExt(item.Name, item.Directory)
 	if ext == "" {
 		return nil, "", plugins.ErrInvalid
@@ -613,7 +656,7 @@ func (s *server) pluginThumbnail(ctx context.Context, a account, path []string, 
 	req := sdk.Request{
 		Hook:      "onThumbnail",
 		User:      a.Username,
-		Locale:    "zh-CN",
+		Locale:    locale,
 		Location:  locCtx,
 		Directory: dir,
 		Items:     []sdk.Item{{Entry: entry, Path: path, Ext: ext}},

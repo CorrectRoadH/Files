@@ -289,9 +289,15 @@ func (s *server) locationContext(ctx context.Context, a account, provider, locID
 	if app == nil {
 		return sdk.LocationContext{}, plugins.ErrDenied
 	}
-	locs, err := s.apps.Data(a.Username, app.ID, app.Revision).Locations(ctx)
-	if err != nil {
-		return sdk.LocationContext{}, err
+	kind := plugins.TransportKind(app.Manifest)
+	var locs []plugins.Location
+	if kind == "vault" {
+		locs = s.vaults.Locations(a.Username)
+	} else {
+		locs, err = s.apps.Data(a.Username, app.ID, app.Revision).Locations(ctx)
+		if err != nil {
+			return sdk.LocationContext{}, err
+		}
 	}
 	var loc *plugins.Location
 	for i := range locs {
@@ -303,7 +309,6 @@ func (s *server) locationContext(ctx context.Context, a account, provider, locID
 	if loc == nil {
 		return sdk.LocationContext{}, plugins.ErrInvalid
 	}
-	kind := plugins.TransportKind(app.Manifest)
 	canWrite := a.allow(nil, "write") && !a.Conservative()
 	caps := []string{"read"}
 	if canWrite {
@@ -453,12 +458,12 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 	call := func(hook string) (sdk.Result, error) {
 		req.Hook = hook
 		c := ctx
-		if hook != "run" || progress == nil {
+		if (hook != "run" && hook != "page") || progress == nil {
 			duration := 20 * time.Second
 			if hook == "matches" || hook == "match" || hook == "background" || hook == "onBeforeClose" || hook == "onClose" || hook == "onSearch" {
 				duration = 2 * time.Second
 			}
-			if hook == "run" && (slices.Contains(p.Permissions, "vault") || slices.Contains(p.Permissions, "services") || slices.Contains(p.Permissions, "exec") || slices.Contains(p.Permissions, "network")) {
+			if (hook == "run" || hook == "page") && (slices.Contains(p.Permissions, "vault") || slices.Contains(p.Permissions, "services") || slices.Contains(p.Permissions, "exec") || slices.Contains(p.Permissions, "network")) {
 				duration = 60 * time.Second
 			}
 			var cancel context.CancelFunc
@@ -467,6 +472,7 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 		}
 		return prog.Call(c, req, s.services(a, p.ID, req, data, progress, in.Revision))
 	}
+	var actionLabel string
 	switch in.Hook {
 	case "run", "matches":
 		idx := slices.IndexFunc(p.Actions, func(act sdk.Action) bool { return act.ID == in.Action })
@@ -474,6 +480,7 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 			return out, plugins.ErrDenied
 		}
 		act := p.Actions[idx]
+		actionLabel = act.Label
 		matches := matchAction(act, items, locCtx.Locality)
 		if matches && prog.Has("matches") {
 			r, e := call("matches")
@@ -542,6 +549,36 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 		return out, plugins.ErrDenied
 	}
 	out.Result, e = call(in.Hook)
+	if e == nil && out.Result.Enqueue != nil {
+		if progress != nil {
+			return invocationResult{}, plugins.ErrInvalid
+		}
+		if in.Hook != "run" && in.Hook != "page" {
+			return invocationResult{}, plugins.ErrDenied
+		}
+		queued := in
+		queued.Input = out.Result.Enqueue.Input
+		queued.Browse = nil
+		if in.Provider == "" || in.Provider == "local" {
+			queued.Versions = nil
+			for _, item := range items {
+				queued.Versions = append(queued.Versions, item.Version)
+			}
+		}
+		label := out.Result.Enqueue.Label
+		if label == "" {
+			if actionLabel != "" {
+				label = p.Name + " · " + actionLabel
+			} else {
+				label = p.Name
+			}
+		}
+		jobID, qerr := s.queuePluginApproved(a, queued, label)
+		if qerr != nil {
+			return invocationResult{}, qerr
+		}
+		return invocationResult{Job: jobID}, nil
+	}
 	return out, e
 }
 

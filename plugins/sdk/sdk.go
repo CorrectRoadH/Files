@@ -261,25 +261,30 @@ type View struct {
 	Grid   *GridView   `json:"grid,omitempty"`
 	Media  *MediaView  `json:"media,omitempty"`
 }
+type EnqueueSpec struct {
+	Input string `json:"input"`
+	Label string `json:"label,omitempty"`
+}
 type Result struct {
-	Text         string      `json:"text,omitempty"`
-	Matched      bool        `json:"matched,omitempty"`
-	Background   bool        `json:"background,omitempty"`
-	PreventClose bool        `json:"preventClose,omitempty"`
-	Refresh      bool        `json:"refresh,omitempty"`
-	Navigate     []string    `json:"navigate,omitempty"`
-	Hits         []SearchHit `json:"hits,omitempty"`
-	Password     bool        `json:"password,omitempty"`
-	Prompt       string      `json:"prompt,omitempty"`
-	Choices      []Choice    `json:"choices,omitempty"`
-	Columns      []string    `json:"columns,omitempty"`
-	Rows         [][]string  `json:"rows,omitempty"`
-	Entries      []Entry     `json:"entries,omitempty"`
-	Title        string      `json:"title,omitempty"`
-	Copy         string      `json:"copy,omitempty"`
-	View         *View       `json:"view,omitempty"`
-	Toast        *Toast      `json:"toast,omitempty"`
-	Thumbnail    string      `json:"thumbnail,omitempty"`
+	Text         string       `json:"text,omitempty"`
+	Matched      bool         `json:"matched,omitempty"`
+	Background   bool         `json:"background,omitempty"`
+	PreventClose bool         `json:"preventClose,omitempty"`
+	Refresh      bool         `json:"refresh,omitempty"`
+	Navigate     []string     `json:"navigate,omitempty"`
+	Hits         []SearchHit  `json:"hits,omitempty"`
+	Password     bool         `json:"password,omitempty"`
+	Prompt       string       `json:"prompt,omitempty"`
+	Choices      []Choice     `json:"choices,omitempty"`
+	Columns      []string     `json:"columns,omitempty"`
+	Rows         [][]string   `json:"rows,omitempty"`
+	Entries      []Entry      `json:"entries,omitempty"`
+	Title        string       `json:"title,omitempty"`
+	Copy         string       `json:"copy,omitempty"`
+	View         *View        `json:"view,omitempty"`
+	Toast        *Toast       `json:"toast,omitempty"`
+	Thumbnail    string       `json:"thumbnail,omitempty"`
+	Enqueue      *EnqueueSpec `json:"enqueue,omitempty"`
 }
 type Document struct {
 	Key   string          `json:"key"`
