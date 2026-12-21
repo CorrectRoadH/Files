@@ -466,6 +466,9 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 			if (hook == "run" || hook == "page") && (slices.Contains(p.Permissions, "vault") || slices.Contains(p.Permissions, "services") || slices.Contains(p.Permissions, "exec") || slices.Contains(p.Permissions, "network")) {
 				duration = 60 * time.Second
 			}
+			if (hook == "run" || hook == "page") && slices.Contains(p.Permissions, "files.metadata") {
+				duration = 2 * time.Minute
+			}
 			var cancel context.CancelFunc
 			c, cancel = context.WithTimeout(ctx, duration)
 			defer cancel()

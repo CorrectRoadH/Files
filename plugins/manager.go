@@ -52,6 +52,8 @@ type Manager struct {
 	mu          sync.Mutex
 	active      map[scope]*instance
 	commitCache map[string]commitCacheEntry
+	headCommits map[headCommitKey]headCommitEntry
+	legacyBase  map[legacyBaseKey]string
 }
 type scope struct{ user, id string }
 type instance struct {
@@ -68,7 +70,9 @@ type Retained struct {
 
 type descriptor struct {
 	Package
-	Probe *bool `json:"probe,omitempty"`
+	Probe           *bool  `json:"probe,omitempty"`
+	InstalledCommit string `json:"installedCommit,omitempty"`
+	InstalledAt     int64  `json:"installedAt,omitempty"`
 }
 
 type Installed struct {
@@ -194,6 +198,7 @@ func (m *Manager) Catalog(ctx context.Context, user, source, token string, refre
 				return out, invalid
 			}
 			cached, out.Checked = string(data), now
+			m.invalidateCommitCache()
 		}
 	}
 	if cached == "" {
@@ -305,6 +310,7 @@ func (m *Manager) Install(ctx context.Context, user string, c Change) error {
 	if e != nil {
 		return e
 	}
+	installedCommit := m.resolveInstallCommit(ctx, user, c.Source, p, c.Revision, c.Token)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	tx, e := m.db.BeginTx(ctx, nil)
@@ -321,6 +327,7 @@ func (m *Manager) Install(ctx context.Context, user string, c Change) error {
 		return ErrStale
 	}
 	var source, previous, revision string
+	var oldDesc descriptor
 	err := tx.QueryRowContext(ctx, `SELECT source,descriptor,revision FROM files_extensions WHERE username=$1 AND id=$2`, user, c.ID).Scan(&source, &previous, &revision)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -329,8 +336,7 @@ func (m *Manager) Install(ctx context.Context, user string, c Change) error {
 		if source != c.Source {
 			return ErrStale
 		}
-		var old Package
-		if previous != "" && revision != c.Revision && json.Unmarshal([]byte(previous), &old) != nil {
+		if previous != "" && json.Unmarshal([]byte(previous), &oldDesc) != nil && revision != c.Revision {
 			return ErrStale
 		}
 	} else {
@@ -339,8 +345,22 @@ func (m *Manager) Install(ctx context.Context, user string, c Change) error {
 			return invalid
 		}
 	}
+	installedAt := time.Now().Unix()
+	if previous != "" && revision == c.Revision {
+		if installedCommit == "" {
+			installedCommit = oldDesc.InstalledCommit
+		}
+		if installedCommit == oldDesc.InstalledCommit && oldDesc.InstalledAt > 0 {
+			installedAt = oldDesc.InstalledAt
+		}
+	}
 	probe := program.Has("matches")
-	raw, _ := json.Marshal(descriptor{Package: p, Probe: &probe})
+	raw, _ := json.Marshal(descriptor{
+		Package:         p,
+		Probe:           &probe,
+		InstalledCommit: installedCommit,
+		InstalledAt:     installedAt,
+	})
 	_, e = tx.ExecContext(ctx, `INSERT INTO files_extensions(username,id,source,descriptor,script,enabled,revision) VALUES($1,$2,$3,$4,$5,1,$6)
  ON CONFLICT(username,id) DO UPDATE SET descriptor=excluded.descriptor,script=excluded.script,revision=excluded.revision,enabled=CASE WHEN files_extensions.descriptor='' THEN 1 ELSE files_extensions.enabled END`, user, c.ID, c.Source, string(raw), string(data), c.Revision)
 	if e != nil {

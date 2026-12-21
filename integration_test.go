@@ -210,6 +210,62 @@ func TestPluginCommandsEventsAndJobs(t *testing.T) {
 	}
 }
 
+func TestDiskUsageAndSelectionSizeRunForeground(t *testing.T) {
+	db, _ := newTestDB(t)
+	l := testLocal(t)
+	h := sessionHandler(t, testServer(t, db, l))
+	diskRev := seedPlugin(t, db, "disk-usage")
+	sizeRev := seedPlugin(t, db, "selection-size")
+
+	api(t, h, "providers/local/mkdir", object{"path": []string{"photos"}}, 200)
+	api(t, h, "documents/create", object{"path": []string{"photos", "a.txt"}, "text": "hello world"}, 200)
+	api(t, h, "documents/create", object{"path": []string{"note.txt"}, "text": "hi"}, 200)
+
+	var rankOut invocationResult
+	rankArgs := invocation{
+		Plugin:   "disk-usage",
+		Revision: diskRev,
+		Hook:     "run",
+		Action:   "rank",
+		Paths:    [][]string{{"photos"}, {"note.txt"}},
+	}
+	if err := json.Unmarshal(api(t, h, "plugins/invoke", rankArgs, 200), &rankOut); err != nil {
+		t.Fatal(err)
+	}
+	if rankOut.Job != "" {
+		t.Fatalf("disk-usage rank unexpectedly queued background job %q", rankOut.Job)
+	}
+	if rankOut.Result.View == nil || rankOut.Result.View.Kind != "list" || len(rankOut.Result.View.List.Items) != 2 {
+		t.Fatalf("unexpected disk-usage rank result: %+v", rankOut.Result)
+	}
+
+	var sizeOut invocationResult
+	sizeArgs := invocation{
+		Plugin:   "selection-size",
+		Revision: sizeRev,
+		Hook:     "run",
+		Action:   "size",
+		Paths:    [][]string{{"photos"}, {"note.txt"}},
+	}
+	if err := json.Unmarshal(api(t, h, "plugins/invoke", sizeArgs, 200), &sizeOut); err != nil {
+		t.Fatal(err)
+	}
+	if sizeOut.Job != "" {
+		t.Fatalf("selection-size unexpectedly queued background job %q", sizeOut.Job)
+	}
+	if sizeOut.Result.View == nil || sizeOut.Result.View.Kind != "grid" || len(sizeOut.Result.View.Grid.Items) != 4 {
+		t.Fatalf("unexpected selection-size result: %+v", sizeOut.Result)
+	}
+
+	var jobs []job
+	if err := json.Unmarshal(api(t, h, "jobs/list", object{}, 200), &jobs); err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 0 {
+		t.Fatalf("expected zero background jobs, got %+v", jobs)
+	}
+}
+
 func seedData(t *testing.T, db *sql.DB, id, rev string, existing bool) {
 	t.Helper()
 	data := plugins.NewManager(db, "").Data("a", id, rev)

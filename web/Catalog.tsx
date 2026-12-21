@@ -31,6 +31,12 @@ type PluginCommit = {
   date?: string;
   url?: string;
 };
+type PluginCommitLog = {
+  commits: PluginCommit[];
+  supported: boolean;
+  sinceLast?: boolean;
+  baseCommit?: string;
+};
 type Tab = '插件市场' | '已安装' | '来源';
 
 const grants: Record<string, string> = {
@@ -109,7 +115,7 @@ export default function Catalog(props: {
   const [forget, setForget] = createSignal<Source>();
   const [token, setToken] = createSignal('');
   const [privateSource, setPrivateSource] = createSignal<Source>();
-  const [commits, setCommits] = createSignal<PluginCommit[]>();
+  const [commitLog, setCommitLog] = createSignal<PluginCommitLog>();
   const [commitsLoading, setCommitsLoading] = createSignal(false);
   const [commitsError, setCommitsError] = createSignal('');
   const ctrl = new AbortController();
@@ -223,16 +229,23 @@ export default function Catalog(props: {
     commitCtrl?.abort();
     commitCtrl = new AbortController();
     const { signal } = commitCtrl;
-    setCommits(undefined);
+    setCommitLog(undefined);
     setCommitsLoading(true);
     setCommitsError('');
-    void json<PluginCommit[]>(
+    void json<PluginCommitLog>(
       'plugins/commits',
       { id: pkg.id, source: pkg.source, token: accessToken },
       signal,
     )
-      .then((rows) => {
-        if (!signal.aborted) setCommits(Array.isArray(rows) ? rows : []);
+      .then((res) => {
+        if (!signal.aborted) {
+          setCommitLog({
+            commits: Array.isArray(res?.commits) ? res.commits : [],
+            supported: !!res?.supported,
+            sinceLast: !!res?.sinceLast,
+            baseCommit: res?.baseCommit || '',
+          });
+        }
       })
       .catch((e) => {
         if (!signal.aborted) setCommitsError(message(e));
@@ -245,7 +258,7 @@ export default function Catalog(props: {
     const pkg = install();
     if (!pkg) {
       commitCtrl?.abort();
-      setCommits(undefined);
+      setCommitLog(undefined);
       setCommitsLoading(false);
       setCommitsError('');
       return;
@@ -660,9 +673,14 @@ export default function Catalog(props: {
                 <div class="commit-box-head">
                   <span>
                     <GitCommitHorizontal />
-                    相关提交记录
+                    {p().installed && (commitsLoading() || commitLog()?.sinceLast)
+                      ? '上次更新后的提交'
+                      : '相关提交记录'}
                   </span>
                   <small>
+                    {commitLog()?.sinceLast && commitLog()?.baseCommit
+                      ? `自 ${commitLog()!.baseCommit} · `
+                      : ''}
                     {p().installed && p().installed !== p().version
                       ? `v${p().installed} → v${p().version}`
                       : `v${p().version}`}
@@ -688,18 +706,24 @@ export default function Catalog(props: {
                     </button>
                   </div>
                 </Show>
-                <Show when={!commitsLoading() && !commitsError() && commits()}>
-                  {(list) => (
+                <Show when={!commitsLoading() && !commitsError() && commitLog()}>
+                  {(log) => (
                     <Show
-                      when={list().length > 0}
+                      when={log().commits.length > 0}
                       fallback={
                         <div class="commit-state">
-                          <span>当前来源暂未提供提交记录</span>
+                          <span>
+                            {!log().supported
+                              ? '当前来源暂未提供提交记录'
+                              : log().sinceLast
+                                ? `上次更新${log().baseCommit ? `（${log().baseCommit}）` : ''}后插件代码无新提交（可能仅更新了清单或目录信息）`
+                                : '暂无相关提交记录'}
+                          </span>
                         </div>
                       }
                     >
                       <ul class="commit-list">
-                        <For each={list()}>
+                        <For each={log().commits}>
                           {(c) => (
                             <li class="commit-row">
                               <Show

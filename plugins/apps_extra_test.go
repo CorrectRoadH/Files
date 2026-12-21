@@ -174,27 +174,17 @@ func TestSelectionSizePlugin(t *testing.T) {
 	prog, _ := loadCatalogPackage(t, "selection-size")
 	ctx := t.Context()
 
+	if prog.Has("background") {
+		t.Fatal("selection-size should run directly in modal, not as a background job")
+	}
+
 	items := []sdk.Item{
 		{Entry: Entry{Name: "photos", Directory: true}},
 		{Entry: Entry{Name: "readme.md", Size: 500}},
 	}
-	r, err := prog.Call(ctx, sdk.Request{Hook: "background", Items: items}, nil)
-	if err != nil || !r.Background {
-		t.Fatalf("directory selection should background: %+v %v", r, err)
-	}
-	r, err = prog.Call(ctx, sdk.Request{Hook: "background", Items: items[1:]}, nil)
-	if err != nil || r.Background {
-		t.Fatalf("files-only selection should not background: %+v %v", r, err)
-	}
 
-	var reported []int
-	r, err = prog.Call(ctx, sdk.Request{Hook: "run", Action: "size", Items: items}, func(_ context.Context, method string, args []json.RawMessage) (any, error) {
+	r, err := prog.Call(ctx, sdk.Request{Hook: "run", Action: "size", Items: items}, func(_ context.Context, method string, args []json.RawMessage) (any, error) {
 		switch method {
-		case "jobs.report":
-			var pct int
-			_ = json.Unmarshal(args[0], &pct)
-			reported = append(reported, pct)
-			return nil, nil
 		case "files.stat":
 			return map[string]any{"size": 1500, "files": 3, "folders": 2, "modified": "2026-12-19T00:00:00Z"}, nil
 		}
@@ -202,9 +192,6 @@ func TestSelectionSizePlugin(t *testing.T) {
 	})
 	if err != nil || r.View == nil || r.View.Kind != "grid" || len(r.View.Grid.Items) != 4 {
 		t.Fatalf("selection-size grid: %+v %v", r, err)
-	}
-	if len(reported) < 3 || reported[len(reported)-1] != 100 {
-		t.Fatalf("expected jobs.report progress, got %v", reported)
 	}
 	if r.View.Grid.Items[1].Value != "4" || r.View.Grid.Items[2].Value != "3" || r.View.Grid.Items[3].Subtitle != "photos" || r.View.Grid.Items[3].Progress == nil || *r.View.Grid.Items[3].Progress != 75.0 {
 		t.Fatalf("unexpected grid metrics: %+v", r.View.Grid.Items)
@@ -370,6 +357,10 @@ func TestDiskUsagePlugin(t *testing.T) {
 	prog, _ := loadCatalogPackage(t, "disk-usage")
 	ctx := t.Context()
 
+	if prog.Has("background") {
+		t.Fatal("disk-usage should run directly in modal, not as a background job")
+	}
+
 	// Rank selected folder + file.
 	r, err := prog.Call(ctx, sdk.Request{
 		Hook:   "run",
@@ -380,8 +371,6 @@ func TestDiskUsagePlugin(t *testing.T) {
 		},
 	}, func(_ context.Context, method string, args []json.RawMessage) (any, error) {
 		switch method {
-		case "jobs.report":
-			return nil, nil
 		case "files.stat":
 			return map[string]any{"size": 1500, "files": 3, "folders": 1, "modified": "2026-12-19T00:00:00Z"}, nil
 		}

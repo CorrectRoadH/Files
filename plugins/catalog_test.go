@@ -122,6 +122,8 @@ func TestInstallLifecycle(t *testing.T) {
 		} else if strings.HasSuffix(r.URL.Path, "/"+p.File) && r.URL.RawQuery == "" {
 			hits++
 			b = script
+		} else if r.URL.Host == "api.github.com" && strings.Contains(r.URL.Path, "/commits") {
+			b = `[{"sha":"1111111222222233333334444444555555566666","commit":{"message":"init","author":{"name":"dev","date":"2026-12-20T01:00:00Z"}}}]`
 		} else {
 			t.Fatal("unexpected request", r.URL)
 		}

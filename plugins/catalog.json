@@ -275,7 +275,7 @@
       "icon": "folder-open",
       "version": "1.0.0",
       "file": "apps/selection-size/index.ts",
-      "sha256": "739e416c6d8359fce1c7adc7e9b66e1017a1820ba5c1fc3cc06034184c01071b",
+      "sha256": "82c9ebcac9bcaa399629ff0e35162e55a318534cf53886be42decc524b7fb48f",
       "permissions": [
         "files.metadata"
       ],
@@ -293,8 +293,7 @@
         }
       ],
       "tags": [
-        "analysis",
-        "automation"
+        "analysis"
       ],
       "i18n": {
         "en": {
@@ -765,7 +764,7 @@
       "icon": "hard-drive",
       "version": "1.0.0",
       "file": "apps/disk-usage/index.ts",
-      "sha256": "f1ee37d27e3aa8896fcfeb70bd7059e7a0efde21b38c69410956958e02f0803d",
+      "sha256": "3742f4d8ba495486e74d7b0038dcf6a0f334dd9250f08fe1929d70c5aeb71cde",
       "permissions": [
         "files.read",
         "files.metadata"
@@ -822,8 +821,7 @@
         }
       ],
       "tags": [
-        "analysis",
-        "automation"
+        "analysis"
       ],
       "i18n": {
         "en": {

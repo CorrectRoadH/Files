@@ -234,6 +234,38 @@ dialog.surface.reading {
   color: var(--muted-2);
 }
 
+.modal-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 120px;
+  padding: 24px 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.modal-loading svg {
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
+}
+
+.progress-hint-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.progress-hint-label svg {
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+}
+
 .surface img {
   max-height: 65dvh;
   margin: auto;

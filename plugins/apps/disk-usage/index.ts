@@ -32,11 +32,6 @@ export function matches(ctx: Files.Context) {
   return ctx.items.length > 0;
 }
 
-export function background(ctx: Files.Context) {
-  if (ctx.action === 'rank') return ctx.items.some((item) => item.directory);
-  return false;
-}
-
 export function run(ctx: Files.Context) {
   const top = Math.max(5, Math.min(40, Number(ctx.profile.top || 30)));
 
@@ -128,7 +123,6 @@ export function run(ctx: Files.Context) {
   for (let i = 0; i < ctx.items.length; i++) {
     if (ctx.jobs.cancelled()) break;
     const item = ctx.items[i];
-    ctx.jobs.report(Math.floor((100 * i) / ctx.items.length), item.name);
     const itemPath = item.path && item.path.length ? item.path : [item.name];
     if (item.directory) {
       const st = ctx.files.stat(i);
@@ -139,7 +133,6 @@ export function run(ctx: Files.Context) {
       grandTotal += item.size;
     }
   }
-  ctx.jobs.report(100, '分析完成');
 
   measured.sort((a, b) => b.size - a.size);
   const items: Files.ListItem[] = measured.slice(0, top).map((m, idx) => {

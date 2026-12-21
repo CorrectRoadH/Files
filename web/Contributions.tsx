@@ -665,7 +665,10 @@ export function contributions(
         </div>
         <Show when={pageBusy()}>
           <div class="progress-hint" role="status">
-            正在处理…
+            <span class="progress-hint-label">
+              <RefreshCw class="spin" />
+              正在处理…
+            </span>
           </div>
         </Show>
         <Show when={problem()}>
@@ -692,99 +695,126 @@ export function contributions(
   function Dialog() {
     return (
       <Show when={active()}>
-        {(v) => (
-          <Modal
-            title={v().title}
-            onClose={() => void close()}
-            class={
-              v().result.view?.kind === 'media'
-                ? 'pui-modal pui-media-modal'
-                : v().preview
-                  ? 'reading'
-                  : v().result.view
-                    ? 'pui-modal'
-                    : ''
-            }
-          >
-            <Show when={pending()}>
-              <div class="progress-hint" role="status">
-                正在处理…
-                <button onClick={() => void close()}>
-                  <X />
-                  取消
-                </button>
-              </div>
-            </Show>
-            <Show when={error()}>
-              <p role="alert">{error()}</p>
-            </Show>
-            <Show when={v().browse?.length}>
-              <button
-                onClick={() =>
-                  void present(v().target!, !!v().preview, '', v().browse!.slice(0, -1), v())
-                }
-              >
-                <ArrowLeft />
-                上一级
-              </button>
-            </Show>
-            <ResultContent
-              result={v().result}
-              busy={pending()}
-              notify={notify}
-              navigate={(dir) => {
-                clear();
-                onNavigate?.(dir);
-              }}
-              choose={
-                v().target
-                  ? (value) => void present(v().target!, !!v().preview, value, [], v())
-                  : undefined
-              }
-              visit={
-                v().target
-                  ? (entry) =>
-                      void present(
-                        v().target!,
-                        !!v().preview,
-                        '',
-                        [...(v().browse || []), entry.name],
-                        v(),
-                      )
-                  : undefined
-              }
-            />
-            <Show
-              when={
-                !pending() &&
-                !error() &&
-                !v().result.prompt &&
-                !v().result.choices?.length &&
-                v().selection
+        {(v) => {
+          const hasBody = () =>
+            Boolean(
+              v().result.view ||
+                v().result.text ||
+                v().result.copy ||
+                v().result.prompt ||
+                v().result.choices?.length ||
+                v().result.columns?.length ||
+                v().result.entries?.length,
+            );
+          return (
+            <Modal
+              title={v().title}
+              onClose={() => void close()}
+              class={
+                v().result.view?.kind === 'media'
+                  ? 'pui-modal pui-media-modal'
+                  : v().preview
+                    ? 'reading'
+                    : v().result.view
+                      ? 'pui-modal'
+                      : ''
               }
             >
-              {(selected) => (
-                <div class="actions result-actions">
+              <Show when={pending()}>
+                <Show
+                  when={hasBody()}
+                  fallback={
+                    <div class="modal-loading" role="status">
+                      <RefreshCw class="spin" />
+                      <span>正在加载…</span>
+                    </div>
+                  }
+                >
+                  <div class="progress-hint" role="status">
+                    <span class="progress-hint-label">
+                      <RefreshCw class="spin" />
+                      正在处理…
+                    </span>
+                    <button type="button" onClick={() => void close()}>
+                      <X />
+                      取消
+                    </button>
+                  </div>
+                </Show>
+              </Show>
+              <Show when={error()}>
+                <p role="alert">{error()}</p>
+              </Show>
+              <Show when={v().browse?.length}>
+                <button
+                  onClick={() =>
+                    void present(v().target!, !!v().preview, '', v().browse!.slice(0, -1), v())
+                  }
+                >
+                  <ArrowLeft />
+                  上一级
+                </button>
+              </Show>
+              <Show when={hasBody()}>
+                <ResultContent
+                  result={v().result}
+                  busy={pending()}
+                  notify={notify}
+                  navigate={(dir) => {
+                    clear();
+                    onNavigate?.(dir);
+                  }}
+                  choose={
+                    v().target
+                      ? (value) => void present(v().target!, !!v().preview, value, [], v())
+                      : undefined
+                  }
+                  visit={
+                    v().target
+                      ? (entry) =>
+                          void present(
+                            v().target!,
+                            !!v().preview,
+                            '',
+                            [...(v().browse || []), entry.name],
+                            v(),
+                          )
+                      : undefined
+                  }
+                />
+              </Show>
+              <Show
+                when={
+                  !pending() &&
+                  !error() &&
+                  !v().result.prompt &&
+                  !v().result.choices?.length &&
+                  v().selection
+                }
+              >
+                {(selected) => (
+                  <div class="actions result-actions">
+                    <Actions
+                      slot="result"
+                      items={selected().items}
+                      directory={selected().directory}
+                    />
+                  </div>
+                )}
+              </Show>
+              <Show when={v().target && v().preview}>
+                <div class="actions">
                   <Actions
-                    slot="result"
-                    items={selected().items}
-                    directory={selected().directory}
+                    slot="preview"
+                    items={v().target!.items}
+                    directory={v().target!.directory}
+                    location={v().target!.location}
                   />
                 </div>
-              )}
-            </Show>
-            <Show when={v().target && v().preview}>
-              <div class="actions">
-                <Actions
-                  slot="preview"
-                  items={v().target!.items}
-                  directory={v().target!.directory}
-                  location={v().target!.location}
-                />
-              </div>
-            </Show>
-          </Modal>
-        )}
+              </Show>
+            </Modal>
+          );
+        }}
       </Show>
     );
   }

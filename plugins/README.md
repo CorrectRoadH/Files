@@ -14,7 +14,7 @@ Files 宿主只内置本地文件系统与基础媒体/文档能力；远程存�
 | --- | --- | --- | --- |
 | **1. 远程网络存储**（`provider: true`） | `smb`、`webdav`、`s3` | 侧栏「设置」管理连接，连接成功后出现在「位置」；支持流式下载（无 32 MiB 上限）、在线编辑/上传/重命名/删除，以及**远程 ↔ 本地双向后台任务复制** | 不要搞「仅保存 / 临时密码 5 分钟过期」两套模式；宿主已统一 ONE WAY 加密保存凭据 |
 | **2. 文件挂载型容器**（`provider: true` + `storage.vault`） | `veracrypt` | **完全走文件上下文**：本地目录 `+ 新建` / 右键空白创建 `.hc`，点击或右键 `.hc` 弹密码挂载；挂载后动态出现在左侧「位置」，顶栏提供「锁定并卸载」与「移除」 | **不要**出现在左侧「设置」或放空的 `+ 占位按钮`（宿主对 `storage.vault` 自动隐藏全局设置页） |
-| **3. 文件动作 / 后台任务插件**（`actions`） | `checksum`、`duplicates`、`disk-usage`、`selection-size`、Restic、Reader | 右键菜单（`menu`）、多选工具栏（`selection`）或详情面板（`inspector`）；耗时操作通过 `background(ctx)` / `threshold` 自动入队到「后台任务」并上报进度 | 不要强占侧栏「位置」；无配置字段时不要显示空设置页 |
+| **3. 文件动作 / 后台任务插件**（`actions`） | `disk-usage`、`selection-size`、`checksum`、`duplicates`、Restic、Reader | 右键菜单（`menu`）、多选工具栏（`selection`）或详情面板（`inspector`）；即看即关的查询/统计直接在弹窗内 loading 展示，长耗时哈希或上传操作再通过 `background(ctx)` / `threshold` / `ctx.jobs.enqueue` 入队到「后台任务」 | 不要把即看即关的查询（如空间占用）做成后台任务；不要强占侧栏「位置」；无配置字段时不要显示空设置页 |
 | **4. 文件预览器 / 缩略图提供方**（`preview` / `thumbnails` / `fileTypes`） | `ebook`、`comic`、`adobe` | 按扩展名接管点击打开（`onOpen(ctx)`）并支持右键「打开方式」切换；可通过 `onThumbnail(ctx)` 提供列表/网格缩略图（自动复用宿主磁盘缓存），通过 `fileTypes` 注册统一 ZimaOS 风格文件徽章 | 不要占侧栏入口 |
 | **5. 工作区独立视图**（`page` + `events`） | `file-notes`、`inspector` | 注册到侧栏「工作区」作为独立页面，通过 `onEvent(ctx)` 在文件移动/删除时保持元数据同步 | 不要占「位置」 |
 

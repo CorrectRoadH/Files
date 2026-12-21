@@ -9,10 +9,6 @@ function clip(text: string, max: number): string {
   return text.length > max ? text.slice(0, max - 1) + '…' : text;
 }
 
-export function background(ctx: Files.Context) {
-  return ctx.items.some(item => item.directory);
-}
-
 export function run(ctx: Files.Context): Files.Result {
   let total = 0;
   let fileCount = 0;
@@ -25,7 +21,6 @@ export function run(ctx: Files.Context): Files.Result {
   for (let index = 0; index < ctx.items.length; index++) {
     if (ctx.jobs.cancelled()) break;
     const item = ctx.items[index];
-    ctx.jobs.report(Math.floor((100 * index) / ctx.items.length), item.name);
     let itemSize = 0;
     if (item.directory) {
       const stat = ctx.files.stat(index);
@@ -45,8 +40,6 @@ export function run(ctx: Files.Context): Files.Result {
       largestIsDir = item.directory;
     }
   }
-
-  ctx.jobs.report(100, '统计完成');
 
   const largestPct =
     total > 0 && largestSize >= 0
