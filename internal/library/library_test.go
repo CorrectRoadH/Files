@@ -332,7 +332,7 @@ type nopWriteCloser struct{ io.Writer }
 func (nopWriteCloser) Close() error { return nil }
 
 func TestTar(t *testing.T) {
-	for _, name := range []string{"ok.tar", "ok.tar.gz", "ok.tgz", "bad.tar", "link.tar", "large.tar", "bad.tgz"} {
+	for _, name := range []string{"ok.tar", "ok.tar.gz", "ok.tgz", "bad.tar", "corrupt.tar", "link.tar", "large.tar", "bad.tgz"} {
 		t.Run(name, func(t *testing.T) {
 			r := fixture(t)
 			var buf bytes.Buffer
@@ -369,8 +369,11 @@ func TestTar(t *testing.T) {
 				check(t, gz.Close())
 			}
 			data := buf.Bytes()
-			if name == "bad.tgz" {
+			switch name {
+			case "bad.tgz":
 				data[len(data)-1] ^= 1
+			case "corrupt.tar":
+				data[0] ^= 1
 			}
 			check(t, r.WriteFile(name, data, 0600))
 			p := []string{name}
@@ -549,4 +552,118 @@ func TestEncryptedArchiveRoundTrip(t *testing.T) {
 	if err := ExtractWithPassword(t.Context(), r, src, dst, password); !errors.Is(err, os.ErrExist) {
 		t.Fatal("overwrote output", err)
 	}
+}
+
+func TestCorruptArchiveSevenZipFallbackPolicy(t *testing.T) {
+	toolDir := t.TempDir()
+	marker := toolDir + "/invoked"
+	fake7z := toolDir + "/fake-7z"
+	script := fmt.Sprintf(`#!/bin/sh
+: > %q
+case "$1" in
+  l)
+    printf 'Path = rescued.txt\nFolder = -\nSize = 3\nEncrypted = -\n\n'
+    ;;
+  x)
+    printf 'abc'
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`, marker)
+	check(t, os.WriteFile(fake7z, []byte(script), 0700))
+
+	origFind := findSevenZip
+	findSevenZip = func() (string, error) { return fake7z, nil }
+	t.Cleanup(func() { findSevenZip = origFind })
+
+	buildTar := func(gzipped bool) []byte {
+		var buf bytes.Buffer
+		var out io.Writer = &buf
+		var gz *gzip.Writer
+		if gzipped {
+			gz = gzip.NewWriter(&buf)
+			out = gz
+		}
+		tw := tar.NewWriter(out)
+		check(t, tw.WriteHeader(&tar.Header{Name: "dir/hello", Typeflag: tar.TypeReg, Mode: 0600, Size: 3}))
+		_, err := tw.Write([]byte("abc"))
+		check(t, err)
+		check(t, tw.Close())
+		if gz != nil {
+			check(t, gz.Close())
+		}
+		return buf.Bytes()
+	}
+
+	t.Run("corrupt tar and gzip never fall back to 7z", func(t *testing.T) {
+		cases := []struct {
+			name string
+			data []byte
+		}{
+			{
+				name: "bad.tgz",
+				data: func() []byte {
+					d := buildTar(true)
+					d[len(d)-1] ^= 1
+					return d
+				}(),
+			},
+			{
+				name: "bad.tar.gz",
+				data: func() []byte {
+					d := buildTar(true)
+					d[len(d)-1] ^= 1
+					return d
+				}(),
+			},
+			{
+				name: "corrupt.tar",
+				data: func() []byte {
+					d := buildTar(false)
+					d[0] ^= 1
+					return d
+				}(),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_ = os.Remove(marker)
+				r := fixture(t)
+				check(t, r.WriteFile(tc.name, tc.data, 0600))
+				p := []string{tc.name}
+				if entries, err := Archive(t.Context(), r, p); !errors.Is(err, ErrCorruptArchive) {
+					t.Fatalf("Archive(%s) = (%+v, %v), want ErrCorruptArchive", tc.name, entries, err)
+				}
+				if err := Extract(t.Context(), r, p, []string{"out"}); !errors.Is(err, ErrCorruptArchive) {
+					t.Fatalf("Extract(%s) = %v, want ErrCorruptArchive", tc.name, err)
+				}
+				if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("7z fallback was invoked for %s", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("zip still falls back to 7z when native reader rejects it", func(t *testing.T) {
+		_ = os.Remove(marker)
+		r := fixture(t)
+		check(t, r.WriteFile("quirky.zip", []byte("not-a-standard-zip-header"), 0600))
+		p := []string{"quirky.zip"}
+		entries, err := Archive(t.Context(), r, p)
+		check(t, err)
+		if len(entries) != 1 || entries[0].Name != "rescued.txt" || entries[0].Size != 3 {
+			t.Fatalf("unexpected fallback entries: %+v", entries)
+		}
+		check(t, Extract(t.Context(), r, p, []string{"out"}))
+		got, err := r.ReadFile("out/rescued.txt")
+		check(t, err)
+		if string(got) != "abc" {
+			t.Fatalf("extracted fallback content = %q", got)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatalf("expected 7z fallback to be invoked for .zip: %v", err)
+		}
+	})
 }

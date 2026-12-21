@@ -36,6 +36,10 @@ func isSevenZipExt(name string) bool {
 	return strings.HasSuffix(lower, ".7z") || strings.HasSuffix(lower, ".rar")
 }
 
+func isZipExt(name string) bool {
+	return strings.HasSuffix(strings.ToLower(name), ".zip")
+}
+
 func validPassword(pw string) bool {
 	return len(pw) <= 256 && !strings.ContainsAny(pw, "\x00\r\n")
 }
@@ -48,7 +52,8 @@ func ArchiveWithPassword(ctx context.Context, root *os.Root, parts []string, pas
 	if len(parts) == 0 {
 		return nil, errUnsafe
 	}
-	if isSevenZipExt(parts[len(parts)-1]) {
+	name := parts[len(parts)-1]
+	if isSevenZipExt(name) {
 		return listWithSevenZip(ctx, root, parts, password)
 	}
 	entries := []ArchiveEntry{}
@@ -62,7 +67,10 @@ func ArchiveWithPassword(ctx context.Context, root *os.Root, parts []string, pas
 		}
 		return listWithSevenZip(ctx, root, parts, password)
 	}
-	if errors.Is(err, ErrCorruptArchive) {
+	// Only fall back to 7z for .zip (e.g. non-standard headers or containers rejected
+	// by archive/zip). Never fall back for .tar/.tar.gz/.tgz: 7z l only inspects the
+	// outer gzip container without verifying its checksum and would mask corrupt streams.
+	if errors.Is(err, ErrCorruptArchive) && isZipExt(name) {
 		if _, toolErr := findSevenZip(); toolErr == nil {
 			if fallback, fbErr := listWithSevenZip(ctx, root, parts, password); fbErr == nil || errors.Is(fbErr, ErrPasswordRequired) {
 				return fallback, fbErr
@@ -83,7 +91,8 @@ func ExtractWithPassword(ctx context.Context, root *os.Root, parts, destination 
 	if len(parts) == 0 || len(destination) == 0 || !fsroot.LocalPath(destination) {
 		return ErrUnsafePath
 	}
-	if isSevenZipExt(parts[len(parts)-1]) {
+	name := parts[len(parts)-1]
+	if isSevenZipExt(name) {
 		return extractWithSevenZip(ctx, root, parts, destination, password)
 	}
 	err := extractNative(ctx, root, parts, destination)
@@ -96,7 +105,7 @@ func ExtractWithPassword(ctx context.Context, root *os.Root, parts, destination 
 	if errors.Is(err, errNeedSevenZip) {
 		return extractWithSevenZip(ctx, root, parts, destination, password)
 	}
-	if errors.Is(err, ErrCorruptArchive) {
+	if errors.Is(err, ErrCorruptArchive) && isZipExt(name) {
 		if _, toolErr := findSevenZip(); toolErr == nil {
 			if fbErr := extractWithSevenZip(ctx, root, parts, destination, password); fbErr == nil || errors.Is(fbErr, ErrPasswordRequired) {
 				return fbErr
