@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CorrectRoadH/Files/internal/media"
 	"github.com/CorrectRoadH/Files/plugins"
 )
 
@@ -210,17 +211,23 @@ func TestThumbnailImmutableCacheControl(t *testing.T) {
 	t.Setenv("FILES_CACHE_DIR", t.TempDir())
 	db, _ := newTestDB(t)
 	l := testLocal(t)
-	if err := l.root.WriteFile("photo.png", makeTestPNG(t, 24, 24, color.RGBA{20, 140, 220, 255}), 0600); err != nil {
+	pngBytes := makeTestPNG(t, 24, 24, color.RGBA{20, 140, 220, 255})
+	if err := l.root.WriteFile("photo.png", pngBytes, 0600); err != nil {
 		t.Fatal(err)
 	}
 	app := testServer(t, db, l)
-	h := sessionHandler(t, app)
-	cookie := &http.Cookie{Name: "files_session", Value: "test"}
-
-	st, err := l.stat([]string{"photo.png"})
+	// Pre-seed the disk thumbnail cache so the test validates Cache-Control /
+	// ETag / 304 behavior without requiring ffmpeg on CI runners.
+	f, st, err := l.open([]string{"photo.png"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	media.WriteThumbCache(f, "photo.png", pngBytes)
+	f.Close()
+
+	h := sessionHandler(t, app)
+	cookie := &http.Cookie{Name: "files_session", Value: "test"}
+
 	pathQ := url.QueryEscape(`["photo.png"]`)
 
 	// Without ?v=: standard 1h cache.

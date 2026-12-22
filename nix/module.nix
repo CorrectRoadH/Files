@@ -76,7 +76,7 @@ in
       type = lib.types.nullOr lib.types.path;
       default = null;
       example = "/var/cache/files";
-      description = "缩略图磁盘缓存目录（FILES_CACHE_DIR），必须位于 dataDir 之外；留空则仅使用内存。";
+      description = "磁盘缓存目录（FILES_CACHE_DIR，存放缩略图、搜索索引快照与 PDF 文本缓存），必须位于 dataDir 之外；留空则仅使用内存。";
     };
 
     uploadStageDir = lib.mkOption {
