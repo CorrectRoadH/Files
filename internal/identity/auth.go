@@ -246,7 +246,7 @@ func (s *Service) Login(w http.ResponseWriter, r *http.Request) (string, bool) {
 		}
 	}
 	if userExists && len(in.User) <= 128 && !strings.ContainsRune(in.User, 0) {
-		s.db.ExecContext(ctx, "INSERT INTO files_activity VALUES($1,$2,$3,$4)", random(), in.User, "密码登录失败", time.Now().Unix())
+		_ = recordActivity(ctx, s.db, in.User, "密码登录失败")
 	}
 	fail(w, 401, denied)
 	return "", false

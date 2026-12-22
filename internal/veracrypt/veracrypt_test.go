@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -863,4 +865,317 @@ func TestInteropWithCryptsetupAndVeraCryptCLI(t *testing.T) {
 			}
 		})
 	}
+}
+
+type countingMemDev struct {
+	data       []byte
+	reads      int
+	writes     int
+	readBytes  int64
+	writeBytes int64
+}
+
+func (d *countingMemDev) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 || off >= int64(len(d.data)) {
+		return 0, io.EOF
+	}
+	d.reads++
+	n := copy(p, d.data[off:])
+	d.readBytes += int64(n)
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func (d *countingMemDev) WriteAt(p []byte, off int64) (int, error) {
+	if off < 0 || off+int64(len(p)) > int64(len(d.data)) {
+		return 0, io.ErrShortWrite
+	}
+	d.writes++
+	n := copy(d.data[off:], p)
+	d.writeBytes += int64(n)
+	return n, nil
+}
+
+func (d *countingMemDev) Size() int64    { return int64(len(d.data)) }
+func (d *countingMemDev) ReadOnly() bool { return false }
+func (d *countingMemDev) Sync() error    { return nil }
+
+func TestFATWindowCacheAndContiguousReadCoalescing(t *testing.T) {
+	// 8 MiB FAT16 volume (clusterSize = 512..2048 -> hundreds of clusters for a 256 KiB file).
+	dev := &countingMemDev{data: make([]byte, 8<<20)}
+	if err := FormatFAT32(dev, "FASTTEST"); err != nil {
+		t.Fatal(err)
+	}
+	fsys, err := OpenFS(dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Write a contiguous 256 KiB file.
+	payload := make([]byte, 256<<10)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsys.WriteFile(nil, "big.bin", bytes.NewReader(payload), true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Measure FAT ReadAt count during OpenFile (readClusterChain).
+	dev.reads = 0
+	fr, err := fsys.OpenFile([]string{"big.bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openReads := dev.reads
+	if len(fr.chain) < 32 {
+		t.Fatalf("expected multi-cluster chain, got %d clusters", len(fr.chain))
+	}
+	// With 64 KiB FAT window cache, opening a multi-cluster file should use <= 4 reads
+	// (directory + 1 FAT window), nowhere near len(fr.chain).
+	if openReads > 6 {
+		t.Fatalf("FAT window cache did not coalesce reads: openReads=%d clusters=%d", openReads, len(fr.chain))
+	}
+
+	// Measure coalesced FileReader.Read calls.
+	dev.reads = 0
+	buf := make([]byte, len(payload))
+	n, err := io.ReadFull(fr, buf)
+	if err != nil || n != len(payload) || !bytes.Equal(buf, payload) {
+		t.Fatalf("coalesced read mismatch: n=%d err=%v", n, err)
+	}
+	if dev.reads > 2 {
+		t.Fatalf("expected contiguous cluster runs coalesced into <=2 ReadAt calls, got %d (clusters=%d)", dev.reads, len(fr.chain))
+	}
+
+	// Verify fragmented chain + FAT cache invalidation after delete & rewrite.
+	if _, err := fsys.WriteFile(nil, "a.bin", bytes.NewReader(bytes.Repeat([]byte("A"), 16<<10)), true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsys.WriteFile(nil, "b.bin", bytes.NewReader(bytes.Repeat([]byte("B"), 16<<10)), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsys.Remove([]string{"a.bin"}); err != nil {
+		t.Fatal(err)
+	}
+	fragData := make([]byte, 48<<10)
+	if _, err := rand.Read(fragData); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsys.WriteFile(nil, "frag.bin", bytes.NewReader(fragData), true); err != nil {
+		t.Fatal(err)
+	}
+	fr2, err := fsys.OpenFile([]string{"frag.bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotFrag, err := io.ReadAll(fr2)
+	if err != nil || !bytes.Equal(gotFrag, fragData) {
+		t.Fatalf("fragmented read mismatch: len=%d err=%v", len(gotFrag), err)
+	}
+}
+
+type failingReader struct {
+	rem int64
+	err error
+}
+
+func (r *failingReader) Read(p []byte) (int, error) {
+	if r.rem <= 0 {
+		return 0, r.err
+	}
+	n := len(p)
+	if int64(n) > r.rem {
+		n = int(r.rem)
+	}
+	for i := 0; i < n; i++ {
+		p[i] = byte(i)
+	}
+	r.rem -= int64(n)
+	return n, nil
+}
+
+type repeatingZeroReader struct{}
+
+func (repeatingZeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+func assertFATParity(t *testing.T, dev *countingMemDev, fsys *FS) {
+	t.Helper()
+	if fsys.numFATs < 2 {
+		return
+	}
+	fat1 := dev.data[fsys.fatOffset : fsys.fatOffset+fsys.fatBytes]
+	for i := uint32(1); i < fsys.numFATs; i++ {
+		off := fsys.fatOffset + int64(i)*fsys.fatBytes
+		fati := dev.data[off : off+fsys.fatBytes]
+		if !bytes.Equal(fat1, fati) {
+			t.Fatalf("FAT1 and FAT%d diverged", i+1)
+		}
+	}
+}
+
+func TestBatchedFATWriteFilePerformanceAndRollback(t *testing.T) {
+	// 40 MiB FAT32 volume (clusterSize=512 -> 4 MiB file = 8,192 clusters).
+	dev := &countingMemDev{data: make([]byte, 40<<20)}
+	if err := FormatFAT32(dev, "BATCH32"); err != nil {
+		t.Fatal(err)
+	}
+	fsys, err := OpenFS(dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fsys.Type() != "FAT32" {
+		t.Fatalf("expected FAT32, got %s", fsys.Type())
+	}
+
+	// 1. Measure ReadAt/WriteAt reduction on a 4 MiB + 333 byte write (~8,193 clusters).
+	payload := make([]byte, (4<<20)+333)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatal(err)
+	}
+	dev.reads, dev.writes, dev.readBytes, dev.writeBytes = 0, 0, 0, 0
+	ent, err := fsys.WriteFile(nil, "large-video.bin", bytes.NewReader(payload), false)
+	if err != nil {
+		t.Fatalf("WriteFile 4MiB failed: %v", err)
+	}
+	if ent.Size != int64(len(payload)) {
+		t.Fatalf("entry size = %d, want %d", ent.Size, len(payload))
+	}
+	// Previously: ~24,579 ReadAt (~512 MiB) + ~40,965 WriteAt for 8,193 clusters.
+	// With batched FAT window scan + coalesced writes + single dirty sector flush:
+	// < 20 ReadAt (< 256 KiB) and < 40 WriteAt!
+	if dev.reads >= 20 {
+		t.Fatalf("expected batched FAT ReadAt < 20, got %d (readBytes=%d)", dev.reads, dev.readBytes)
+	}
+	if dev.writes >= 40 {
+		t.Fatalf("expected batched WriteAt < 40, got %d (writeBytes=%d)", dev.writes, dev.writeBytes)
+	}
+	if dev.readBytes >= 256<<10 {
+		t.Fatalf("expected FAT readBytes < 256 KiB, got %d", dev.readBytes)
+	}
+
+	// Verify byte-for-byte integrity and FAT1/FAT2 parity.
+	got, _, err := fsys.Read([]string{"large-video.bin"}, 0)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("4MiB readback mismatch: err=%v len=%d want=%d", err, len(got), len(payload))
+	}
+	assertFATParity(t, dev, fsys)
+
+	// 2. Fragmented + wrap-around allocation integrity.
+	chunkA := make([]byte, 128<<10)
+	chunkB := make([]byte, 128<<10)
+	chunkC := make([]byte, 128<<10)
+	_, _ = rand.Read(chunkA)
+	_, _ = rand.Read(chunkB)
+	_, _ = rand.Read(chunkC)
+	if _, err := fsys.WriteFile(nil, "a.dat", bytes.NewReader(chunkA), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsys.WriteFile(nil, "b.dat", bytes.NewReader(chunkB), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsys.WriteFile(nil, "c.dat", bytes.NewReader(chunkC), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsys.Remove([]string{"a.dat"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsys.Remove([]string{"c.dat"}); err != nil {
+		t.Fatal(err)
+	}
+	// Force nextFreeHint near the end of the FAT so allocation must wrap around
+	// and bridge across fragmented holes cleanly.
+	fsys.mu.Lock()
+	fsys.nextFreeHint = fsys.totalClusters - 10
+	fsys.mu.Unlock()
+
+	wrapPayload := make([]byte, 320<<10+19)
+	_, _ = rand.Read(wrapPayload)
+	if _, err := fsys.WriteFile(nil, "wrapped.bin", bytes.NewReader(wrapPayload), false); err != nil {
+		t.Fatalf("wrap-around WriteFile failed: %v", err)
+	}
+	gotWrap, _, err := fsys.Read([]string{"wrapped.bin"}, 0)
+	if err != nil || !bytes.Equal(gotWrap, wrapPayload) {
+		t.Fatalf("wrap-around readback mismatch: err=%v len=%d", err, len(gotWrap))
+	}
+	// Verify empty (0-byte) file write works cleanly too.
+	if _, err := fsys.WriteFile(nil, "empty.txt", bytes.NewReader(nil), false); err != nil {
+		t.Fatalf("empty WriteFile failed: %v", err)
+	}
+	gotEmpty, _, err := fsys.Read([]string{"empty.txt"}, 0)
+	if err != nil || len(gotEmpty) != 0 {
+		t.Fatalf("empty readback mismatch: err=%v len=%d", err, len(gotEmpty))
+	}
+	assertFATParity(t, dev, fsys)
+
+	// 3. ErrNoSpace rollback: FAT1/FAT2 and free space must remain untouched.
+	freeBefore, _ := fsys.FreeSpace()
+	fatSnap := append([]byte(nil), dev.data[fsys.fatOffset:fsys.fatOffset+fsys.fatBytes*int64(fsys.numFATs)]...)
+	oversize := io.LimitReader(repeatingZeroReader{}, freeBefore+(1<<20))
+	if _, err := fsys.WriteFile(nil, "too-big.bin", oversize, false); !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("expected ErrNoSpace, got %v", err)
+	}
+	freeAfter, _ := fsys.FreeSpace()
+	if freeAfter != freeBefore {
+		t.Fatalf("free space leaked on ErrNoSpace: before=%d after=%d", freeBefore, freeAfter)
+	}
+	if !bytes.Equal(dev.data[fsys.fatOffset:fsys.fatOffset+fsys.fatBytes*int64(fsys.numFATs)], fatSnap) {
+		t.Fatal("FAT tables modified after ErrNoSpace rollback")
+	}
+	if _, err := fsys.Stat([]string{"too-big.bin"}); err == nil {
+		t.Fatal("failed file entry exists after ErrNoSpace")
+	}
+
+	// 4. Reader error rollback with overwrite=true preserves existing file & FAT.
+	errBoom := errors.New("simulated stream error")
+	if _, err := fsys.WriteFile(nil, "b.dat", &failingReader{rem: 300 << 10, err: errBoom}, true); !errors.Is(err, errBoom) {
+		t.Fatalf("expected errBoom, got %v", err)
+	}
+	freeAfterErr, _ := fsys.FreeSpace()
+	if freeAfterErr != freeBefore {
+		t.Fatalf("free space leaked on reader error: before=%d after=%d", freeBefore, freeAfterErr)
+	}
+	if !bytes.Equal(dev.data[fsys.fatOffset:fsys.fatOffset+fsys.fatBytes*int64(fsys.numFATs)], fatSnap) {
+		t.Fatal("FAT tables modified after reader error rollback")
+	}
+	gotB, _, err := fsys.Read([]string{"b.dat"}, 0)
+	if err != nil || !bytes.Equal(gotB, chunkB) {
+		t.Fatalf("existing file clobbered after failed overwrite: err=%v", err)
+	}
+
+	// 5. Post-flush rollback on FAT16 when fixed root directory runs out of slots.
+	dev16 := &countingMemDev{data: make([]byte, 4<<20)}
+	if err := FormatFAT32(dev16, "ROOT16"); err != nil {
+		t.Fatal(err)
+	}
+	fs16, err := OpenFS(dev16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fs16.Type() != "FAT16" {
+		t.Fatalf("expected FAT16, got %s", fs16.Type())
+	}
+	// Fill fixed 512-slot root directory with 0-byte files (each uses 2 slots: 1 LFN + 1 8.3).
+	for i := 0; i < 300; i++ {
+		_, err := fs16.WriteFile(nil, fmt.Sprintf("f%03d.txt", i), bytes.NewReader(nil), false)
+		if errors.Is(err, ErrNoSpace) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("fill root dir %d: %v", i, err)
+		}
+	}
+	free16Before, _ := fs16.FreeSpace()
+	if _, err := fs16.WriteFile(nil, "overflow-root-dir.bin", bytes.NewReader(make([]byte, 16<<10)), false); !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("expected ErrNoSpace when FAT16 root dir full, got %v", err)
+	}
+	free16After, _ := fs16.FreeSpace()
+	if free16After != free16Before {
+		t.Fatalf("FAT16 post-flush rollback leaked clusters: before=%d after=%d", free16Before, free16After)
+	}
+	assertFATParity(t, dev16, fs16)
 }

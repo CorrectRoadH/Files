@@ -1,6 +1,8 @@
 package uploads
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -200,4 +202,98 @@ func TestSameVolumeStagingAndCleanStale(t *testing.T) {
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Fatalf("expected stale upload temp file to be removed, err=%v", err)
 	}
+}
+
+type sizingReader struct {
+	r       io.Reader
+	maxRead int
+	reads   int
+}
+
+func (s *sizingReader) Read(p []byte) (int, error) {
+	s.reads++
+	if len(p) > s.maxRead {
+		s.maxRead = len(p)
+	}
+	return s.r.Read(p)
+}
+
+func TestPooledOneMiBCopyBufferAndCancellation(t *testing.T) {
+	ctx := t.Context()
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	// External stageDir forces Complete's copy path (rather than same-volume rename).
+	mgr, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	const size = 2*copyBufSize + 12345 // ~2.01 MiB
+	payload := make([]byte, size)
+	for i := range payload {
+		payload[i] = byte((i*31 + 7) & 0xff)
+	}
+
+	s, err := mgr.Create("alice", nil, nil, []string{"big.bin"}, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr := &sizingReader{r: bytes.NewReader(payload)}
+	s, err = mgr.Append(ctx, "alice", nil, s.ID, 0, sr)
+	if err != nil {
+		t.Fatalf("Append 2MiB: %v", err)
+	}
+	if s.Offset != size {
+		t.Fatalf("Offset=%d, want %d", s.Offset, size)
+	}
+	// Verify io.CopyBuffer used our 1 MiB pooled buffer (not 32 KiB via *os.File.ReadFrom).
+	if sr.maxRead != copyBufSize {
+		t.Fatalf("max Read buffer size = %d, want %d (1 MiB)", sr.maxRead, copyBufSize)
+	}
+	if sr.reads > 4 {
+		t.Fatalf("expected <= 4 Read calls for 2.01 MiB with 1 MiB buffer, got %d", sr.reads)
+	}
+
+	published, err := mgr.Complete(ctx, "alice", nil, root, s.ID, nil)
+	if err != nil || len(published) != 1 || published[0] != "big.bin" {
+		t.Fatalf("Complete 2MiB: published=%v err=%v", published, err)
+	}
+	got, err := root.ReadFile("big.bin")
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("published 2MiB content mismatch: err=%v len=%d", err, len(got))
+	}
+
+	// Verify ctx cancellation mid-Append truncates back to prior offset cleanly.
+	s2, err := mgr.Create("alice", nil, nil, []string{"canceled.bin"}, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancelAfterOne := &cancelingReader{r: bytes.NewReader(payload), cancel: cancel}
+	if _, err := mgr.Append(cancelCtx, "alice", nil, s2.ID, 0, cancelAfterOne); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on Append, got %v", err)
+	}
+	st, err := os.Stat(s2.tempFile)
+	if err != nil || st.Size() != 0 {
+		t.Fatalf("expected tempFile truncated to 0 after canceled Append, err=%v size=%d", err, st.Size())
+	}
+}
+
+type cancelingReader struct {
+	r      io.Reader
+	cancel context.CancelFunc
+	done   bool
+}
+
+func (c *cancelingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if !c.done {
+		c.done = true
+		c.cancel()
+	}
+	return n, err
 }

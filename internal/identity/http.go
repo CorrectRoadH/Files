@@ -8,6 +8,7 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/CorrectRoadH/Files/internal/httpx"
@@ -108,6 +109,94 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			fail(w, 401, nil)
 			return
 		}
+		if op == "list" {
+			tx, e := s.db.BeginTx(ctx, nil)
+			if e != nil {
+				fail(w, 500, e)
+				return
+			}
+			defer tx.Rollback()
+			p, e := s.authenticate(r, tx)
+			if e != nil {
+				err = sql.ErrNoRows
+			} else if p.Token || admin && !p.Admin {
+				err = forbidden
+			} else if admin {
+				out, err = s.adminList(ctx, tx)
+			} else {
+				var sec security
+				sec, err = loadSecurity(ctx, tx, p.Username)
+				if err == nil {
+					out, err = overview(ctx, tx, p.Username, sec)
+				}
+			}
+			break
+		}
+
+		// Authenticate and run any cost-12 bcrypt compare/hash OUTSIDE s.write
+		// so password/user mutations never hold the sole SQLite write tx across
+		// 250-1000ms CPU work.
+		pPre, e := s.authenticate(r, s.db)
+		if e != nil {
+			err = sql.ErrNoRows
+			break
+		}
+		if pPre.Token || admin && !pPre.Admin {
+			err = forbidden
+			break
+		}
+
+		var verifiedHash, newHash string
+		if !admin {
+			switch op {
+			case "password", "totp-start", "totp-disable", "register", "token":
+				if !s.limit(pPre.Username) || s.db.QueryRowContext(ctx, "SELECT password_hash FROM files_accounts WHERE username=$1", pPre.Username).Scan(&verifiedHash) != nil || len(in.Current) > 72 || bcrypt.CompareHashAndPassword([]byte(verifiedHash), []byte(in.Current)) != nil {
+					err = denied
+				}
+			}
+			if err != nil {
+				break
+			}
+			if op == "password" {
+				newHash, err = passwordHash(in.Password)
+				if err != nil {
+					break
+				}
+			}
+		} else {
+			switch op {
+			case "reset-password":
+				var exists int
+				if !validName(in.User) || s.db.QueryRowContext(ctx, "SELECT 1 FROM files_identity WHERE username=$1", in.User).Scan(&exists) != nil {
+					err = invalid
+					break
+				}
+				newHash, err = passwordHash(in.Password)
+			case "create":
+				a := in.Account
+				var exists int
+				if !validName(a.User) || len(a.Subject) > 255 || s.db.QueryRowContext(ctx, "SELECT 1 FROM files_identity WHERE username=$1", a.User).Scan(&exists) == nil {
+					err = invalid
+					break
+				}
+				a.Issuer = ""
+				if a.Subject != "" {
+					a.Issuer = os.Getenv("FILES_OIDC_ISSUER")
+					if a.Issuer == "" || in.Account.Issuer != "" && in.Account.Issuer != a.Issuer {
+						err = invalid
+						break
+					}
+				}
+				if _, err = s.principal(ctx, s.db, a); err != nil {
+					break
+				}
+				newHash, err = passwordHash(in.Password)
+			}
+			if err != nil {
+				break
+			}
+		}
+
 		err = s.write(ctx, func(tx *sql.Tx) error {
 			p, e := s.authenticate(r, tx)
 			if e != nil {
@@ -116,10 +205,22 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			if p.Token || admin && !p.Admin {
 				return forbidden
 			}
+			if p.Username != pPre.Username {
+				return denied
+			}
+			if verifiedHash != "" {
+				var currentHash string
+				if tx.QueryRowContext(ctx, "SELECT password_hash FROM files_accounts WHERE username=$1", p.Username).Scan(&currentHash) != nil || currentHash != verifiedHash {
+					return denied
+				}
+				s.mu.Lock()
+				delete(s.failures, p.Username)
+				s.mu.Unlock()
+			}
 			if admin {
-				out, e = s.admin(ctx, tx, p.Username, op, in)
+				out, e = s.admin(ctx, tx, p.Username, op, in, newHash)
 			} else {
-				out, e = s.account(w, r, tx, p.Username, op, in)
+				out, e = s.account(w, r, tx, p.Username, op, in, newHash)
 			}
 			return e
 		})
@@ -155,7 +256,7 @@ func overview(ctx context.Context, tx *sql.Tx, user string, sec security) (any, 
 	return object{"keys": keys, "tokens": tokens, "totp": sec.Secret != "", "configured": keyErr == nil, "remaining": len(sec.Recovery)}, err
 }
 
-func (s *Service) account(w http.ResponseWriter, r *http.Request, tx *sql.Tx, user, op string, in input) (any, error) {
+func (s *Service) account(w http.ResponseWriter, r *http.Request, tx *sql.Tx, user, op string, in input, newHash string) (any, error) {
 	ctx := r.Context()
 	sec, err := loadSecurity(ctx, tx, user)
 	if err != nil {
@@ -165,16 +266,6 @@ func (s *Service) account(w http.ResponseWriter, r *http.Request, tx *sql.Tx, us
 	switch op {
 	case "list":
 		return overview(ctx, tx, user, sec)
-	case "password", "totp-start", "totp-disable", "register", "token":
-		var hash string
-		if !s.limit(user) || tx.QueryRowContext(ctx, "SELECT password_hash FROM files_accounts WHERE username=$1", user).Scan(&hash) != nil || len(in.Current) > 72 || bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Current)) != nil {
-			return nil, denied
-		}
-		s.mu.Lock()
-		delete(s.failures, user)
-		s.mu.Unlock()
-	}
-	switch op {
 	case "password":
 		if err = sec.verify(user, in.Code); err != nil {
 			return nil, err
@@ -182,12 +273,10 @@ func (s *Service) account(w http.ResponseWriter, r *http.Request, tx *sql.Tx, us
 		if err = sec.save(ctx, tx, user); err != nil {
 			return nil, err
 		}
-		var h string
-		h, err = passwordHash(in.Password)
-		if err != nil {
-			return nil, err
+		if newHash == "" {
+			return nil, invalid
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE files_accounts SET password_hash=$1 WHERE username=$2", h, user)
+		_, err = tx.ExecContext(ctx, "UPDATE files_accounts SET password_hash=$1 WHERE username=$2", newHash, user)
 	case "totp-start":
 		if _, err = master(); err != nil {
 			return nil, err

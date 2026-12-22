@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"strings"
 	"syscall"
 	"time"
@@ -21,8 +22,9 @@ import (
 )
 
 var (
-	errUnsafe = errors.New("路径或文件类型不受支持")
-	errLimit  = errors.New("超出文件数量、路径深度或大小限制")
+	errUnsafe       = errors.New("路径或文件类型不受支持")
+	errLimit        = errors.New("超出文件数量、路径深度或大小限制")
+	errInvalidQuery = errors.New("请输入有效的搜索词")
 
 	ErrLimit             = errLimit
 	ErrUnsafePath        = errors.New("压缩包包含不安全的路径")
@@ -36,6 +38,12 @@ var (
 // library validation or archive error.
 func UserMessage(err error) (string, bool) {
 	switch {
+	case errors.Is(err, errInvalidQuery):
+		return errInvalidQuery.Error(), true
+	case errors.Is(err, path.ErrBadPattern):
+		return "通配符格式无效", true
+	case errors.Is(err, errUnsafe):
+		return errUnsafe.Error(), true
 	case errors.Is(err, ErrPasswordRequired):
 		return ErrPasswordRequired.Error(), true
 	case errors.Is(err, ErrSevenZipMissing):
@@ -57,16 +65,41 @@ func UserMessage(err error) (string, bool) {
 	}
 }
 
+func validSegment(s string) bool {
+	return s != "" && len(s) <= 255 && s[0] != '.' && utf8.ValidString(s) && !strings.ContainsAny(s, "/\\") && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
 func valid(parts []string) bool {
 	if len(parts) > 64 {
 		return false
 	}
 	for _, s := range parts {
-		if s == "" || len(s) > 255 || !utf8.ValidString(s) || s[0] == '.' || strings.ContainsAny(s, "/\\") || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		if !validSegment(s) {
 			return false
 		}
 	}
 	return true
+}
+
+// openDirVerified opens a child directory without following symlinks and
+// verifies its identity against an earlier Fstatat result, skipping 0000-mode
+// entries (such as systemd InaccessiblePaths masks).
+func openDirVerified(parentFD int, name string, expected *unix.Stat_t) (*os.File, unix.Stat_t, error) {
+	fd, err := unix.Openat(parentFD, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
+	if err != nil {
+		return nil, unix.Stat_t{}, err
+	}
+	var actual unix.Stat_t
+	if err := unix.Fstat(fd, &actual); err != nil {
+		unix.Close(fd)
+		return nil, unix.Stat_t{}, err
+	}
+	if actual.Dev != expected.Dev || actual.Ino != expected.Ino ||
+		actual.Mode&unix.S_IFMT != unix.S_IFDIR || actual.Mode&0777 == 0 {
+		unix.Close(fd)
+		return nil, unix.Stat_t{}, errUnsafe
+	}
+	return os.NewFile(uintptr(fd), name), actual, nil
 }
 
 // Resolve one component at a time. O_NOFOLLOW must apply to ancestors too.
@@ -216,17 +249,73 @@ func Stat(ctx context.Context, root *os.Root, path []string, recursive bool) (De
 	}
 	if recursive {
 		remaining := 100000
-		err = walk(ctx, f, path, &remaining, nil, func(_ []string, _ *os.File, i os.FileInfo) error {
-			if i.IsDir() {
-				d.Folders++
-			} else {
-				d.Files++
-				d.Size += i.Size()
-			}
-			return nil
-		})
+		err = walkStat(ctx, f, len(path), &remaining, &d)
 	}
 	return d, err
+}
+
+// walkStat counts files, folders, and sizes using Fstatat without opening
+// regular files, gracefully skipping mode 0000 (InaccessiblePaths) and
+// EACCES/ENOENT entries while enforcing depth and entry count limits.
+func walkStat(ctx context.Context, dir *os.File, depth int, remaining *int, d *Details) error {
+	fd := int(dir.Fd())
+	for {
+		entries, err := dir.ReadDir(128)
+		if err == io.EOF {
+			return ctx.Err()
+		}
+		if err != nil {
+			if errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrNotExist) {
+				return ctx.Err()
+			}
+			return err
+		}
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			(*remaining)--
+			if *remaining < 0 {
+				return errLimit
+			}
+			if depth+1 > 64 {
+				return errLimit
+			}
+			name := entry.Name()
+			if !validSegment(name) {
+				continue
+			}
+			var st unix.Stat_t
+			if err := unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+				if isSkippableWalkErr(err) {
+					continue
+				}
+				return err
+			}
+			if st.Mode&0777 == 0 {
+				continue
+			}
+			switch st.Mode & unix.S_IFMT {
+			case unix.S_IFREG:
+				d.Files++
+				d.Size += st.Size
+			case unix.S_IFDIR:
+				sub, _, err := openDirVerified(fd, name, &st)
+				if err != nil {
+					if isSkippableWalkErr(err) || errors.Is(err, errUnsafe) {
+						continue
+					}
+					return err
+				}
+				d.Folders++
+				err = walkStat(ctx, sub, depth+1, remaining, d)
+				sub.Close()
+				if err != nil {
+					return err
+				}
+			}
+		}
+	}
 }
 
 type checkedReader struct {

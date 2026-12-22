@@ -1,4 +1,14 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSelector,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+  untrack,
+  type JSX,
+} from 'solid-js';
 import {
   Archive,
   ArrowDown,
@@ -244,6 +254,42 @@ function FileIcon(props: {
   );
 }
 
+const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+const formatDate = (ms?: number) => (ms ? dateFormatter.format(ms) : '');
+
+const MAX_CONCURRENT_THUMBS = 4;
+let activeThumbs = 0;
+const thumbQueue: (() => void)[] = [];
+const thumbCallbacks = new WeakMap<Element, (visible: boolean) => void>();
+let thumbObserver: IntersectionObserver | undefined;
+
+function getThumbObserver(): IntersectionObserver | undefined {
+  if (typeof IntersectionObserver === 'undefined') return undefined;
+  if (!thumbObserver) {
+    thumbObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          thumbCallbacks.get(entry.target)?.(entry.isIntersecting);
+        }
+      },
+      { rootMargin: '200px 0px' },
+    );
+  }
+  return thumbObserver;
+}
+
+function pumpThumbQueue() {
+  while (activeThumbs < MAX_CONCURRENT_THUMBS && thumbQueue.length > 0) {
+    const start = thumbQueue.shift()!;
+    activeThumbs++;
+    start();
+  }
+}
+
 export function EntryIcon(props: {
   entry: Entry;
   path: string[];
@@ -252,8 +298,10 @@ export function EntryIcon(props: {
   extraThumbExts?: Set<string>;
   fileTypes?: Map<string, FileTypeBadge>;
 }) {
+  let hostRef: HTMLDivElement | undefined;
   const [loaded, setLoaded] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
+  const [activeSrc, setActiveSrc] = createSignal<string | undefined>();
   const name = () => props.entry.name;
   const extLower = () => (name().includes('.') ? name().split('.').pop()!.toLowerCase() : '');
   const cover = () =>
@@ -262,9 +310,94 @@ export function EntryIcon(props: {
       name(),
     ) ||
       !!props.extraThumbExts?.has(extLower()));
-  const showThumb = () => props.thumbnails && cover() && !failed();
+  const targetUrl = createMemo(() => {
+    if (!props.thumbnails || !cover()) return '';
+    return mediaURL('thumbnail', [...props.path, name()], { v: props.entry.version });
+  });
+  const showThumb = () => !!targetUrl() && !failed();
+
+  let releaseSlot: (() => void) | undefined;
+
+  createEffect(() => {
+    const url = targetUrl();
+    setLoaded(false);
+    setFailed(false);
+    setActiveSrc(undefined);
+    if (!url) return;
+
+    let cancelled = false;
+    let started = false;
+    let queuedTask: (() => void) | undefined;
+    let holdsSlot = false;
+
+    const release = () => {
+      if (queuedTask) {
+        const idx = thumbQueue.indexOf(queuedTask);
+        if (idx >= 0) thumbQueue.splice(idx, 1);
+        queuedTask = undefined;
+      }
+      if (holdsSlot) {
+        holdsSlot = false;
+        activeThumbs = Math.max(0, activeThumbs - 1);
+        pumpThumbQueue();
+      }
+    };
+    releaseSlot = release;
+
+    const enqueue = () => {
+      if (cancelled || started || holdsSlot || queuedTask) return;
+      queuedTask = () => {
+        queuedTask = undefined;
+        if (cancelled) {
+          activeThumbs = Math.max(0, activeThumbs - 1);
+          pumpThumbQueue();
+          return;
+        }
+        started = true;
+        holdsSlot = true;
+        setActiveSrc(url);
+      };
+      thumbQueue.push(queuedTask);
+      pumpThumbQueue();
+    };
+
+    const el = hostRef;
+    const io = getThumbObserver();
+    if (el && io) {
+      thumbCallbacks.set(el, (visible) => {
+        if (visible) {
+          enqueue();
+        } else if (queuedTask) {
+          const idx = thumbQueue.indexOf(queuedTask);
+          if (idx >= 0) thumbQueue.splice(idx, 1);
+          queuedTask = undefined;
+        }
+      });
+      io.observe(el);
+    } else {
+      enqueue();
+    }
+
+    onCleanup(() => {
+      cancelled = true;
+      if (el && io) {
+        io.unobserve(el);
+        thumbCallbacks.delete(el);
+      }
+      release();
+      if (releaseSlot === release) releaseSlot = undefined;
+    });
+  });
+
+  function settleThumb(ok: boolean) {
+    if (ok) setLoaded(true);
+    else setFailed(true);
+    releaseSlot?.();
+  }
+
   return (
     <div
+      ref={hostRef}
       class="entry-icon"
       classList={{ folder: props.entry.directory, thumb: showThumb() && loaded() }}
     >
@@ -275,15 +408,17 @@ export function EntryIcon(props: {
           <FileIcon name={name()} large={props.large} fileTypes={props.fileTypes} />
         )}
       </Show>
-      <Show when={showThumb()}>
-        <img
-          loading="lazy"
-          alt=""
-          classList={{ ready: loaded() }}
-          src={mediaURL('thumbnail', [...props.path, name()])}
-          onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
-        />
+      <Show when={showThumb() && activeSrc()}>
+        {(src) => (
+          <img
+            decoding="async"
+            alt=""
+            classList={{ ready: loaded() }}
+            src={src()}
+            onLoad={() => settleThumb(true)}
+            onError={() => settleThumb(false)}
+          />
+        )}
       </Show>
     </div>
   );
@@ -291,6 +426,32 @@ export function EntryIcon(props: {
 
 type Menu = { x: number; y: number; items: Entry[] };
 type Column = { dir: string[]; entries: Entry[] };
+type VirtualRange = { start: number; end: number; topPad: number; bottomPad: number };
+
+const VIRTUAL_THRESHOLD = 150;
+const LIST_ROW_HEIGHT_DEFAULT = 39;
+const GRID_ROW_HEIGHT_DEFAULT = 148;
+const GRID_ROW_GAP_DEFAULT = 8;
+const LIST_OVERSCAN = 12;
+const GRID_OVERSCAN_ROWS = 3;
+
+function measureGridColumns(body: HTMLElement, style: CSSStyleDeclaration): number {
+  const raw = style.gridTemplateColumns?.trim();
+  if (raw && raw !== 'none' && !raw.includes('(')) {
+    const tracks = raw.split(/\s+/).filter(Boolean);
+    if (tracks.length > 0 && tracks.every((t) => /^[0-9.]+px$/.test(t))) {
+      return tracks.length;
+    }
+  }
+  const padL = parseFloat(style.paddingLeft) || 0;
+  const padR = parseFloat(style.paddingRight) || 0;
+  const colGap = parseFloat(style.columnGap);
+  const gap = Number.isFinite(colGap) ? colGap : GRID_ROW_GAP_DEFAULT;
+  const minTile = typeof window !== 'undefined' && window.innerWidth <= 820 ? 112 : 136;
+  const inner = Math.max(0, body.clientWidth - padL - padR);
+  return Math.max(1, Math.floor((inner + gap) / (minTile + gap)));
+}
+
 export function Browser(props: {
   rows: Entry[];
   all: Entry[];
@@ -336,17 +497,78 @@ export function Browser(props: {
   const [displayOpen, setDisplayOpen] = createSignal(false);
   const [filterBarOpen, setFilterBarOpen] = createSignal(false);
   const [collapsedKinds, setCollapsedKinds] = createSignal<Record<string, boolean>>({});
+  const [draftFilter, setDraftFilter] = createSignal(props.query);
   let dragDepth = 0;
+  let filterComposing = false;
+  let filterTimer: number | undefined;
+  let fileAreaRef: HTMLDivElement | undefined;
+  let fileHeadRef: HTMLDivElement | undefined;
+  let fileBodyRef: HTMLDivElement | undefined;
+  let suppressScrollToSelected = false;
 
-  const selected = (entry: Entry) => props.selected.some((s) => s.name === entry.name);
+  const [scrollTop, setScrollTop] = createSignal(0);
+  const [viewportHeight, setViewportHeight] = createSignal(
+    typeof window !== 'undefined' ? window.innerHeight || 800 : 800,
+  );
+  const [headHeight, setHeadHeight] = createSignal(32);
+  const [bodyOffsetTop, setBodyOffsetTop] = createSignal(32);
+  const [listRowHeight, setListRowHeight] = createSignal(LIST_ROW_HEIGHT_DEFAULT);
+  const [gridRowHeight, setGridRowHeight] = createSignal(GRID_ROW_HEIGHT_DEFAULT);
+  const [gridRowGap, setGridRowGap] = createSignal(GRID_ROW_GAP_DEFAULT);
+  const [gridBasePadTop, setGridBasePadTop] = createSignal(
+    typeof window !== 'undefined' && window.innerWidth <= 820 ? 10 : 14,
+  );
+  const [gridCols, setGridCols] = createSignal(4);
+
+  const viewMode = createMemo(() => props.prefs.view);
+  const showHidden = createMemo(() => props.prefs.hidden);
+  const sortKey = createMemo(() => props.prefs.sort);
+  const descending = createMemo(() => props.prefs.descending);
+  const hideVersions = createMemo(() => props.prefs.hideVersions);
+
+  const selectedNames = createMemo(() => {
+    const set = new Set<string>();
+    for (const s of props.selected) set.add(s.name);
+    return set;
+  });
+  const isSelectedName = createSelector<Set<string>, string>(selectedNames, (name, set) =>
+    set.has(name),
+  );
   const download = (entry: Entry) =>
     !entry.directory && (props.local ? entry.rights?.includes('download') : true);
 
+  function scheduleFilter(value: string) {
+    clearTimeout(filterTimer);
+    if (!value) {
+      props.filter('');
+      return;
+    }
+    filterTimer = window.setTimeout(() => {
+      props.filter(value);
+    }, 100);
+  }
+
+  function clearQuickFilter() {
+    clearTimeout(filterTimer);
+    setDraftFilter('');
+    props.filter('');
+  }
+
+  createEffect(() => {
+    const external = props.query;
+    clearTimeout(filterTimer);
+    setDraftFilter(external);
+  });
+
+  onCleanup(() => {
+    clearTimeout(filterTimer);
+  });
+
   const kindCounts = createMemo(() => {
     const counts = new Map<EntryKind, number>();
-    const p = props.prefs;
+    const hidden = showHidden();
     for (const e of props.all) {
-      if (!p.hidden && e.name.startsWith('.')) continue;
+      if (!hidden && e.name.startsWith('.')) continue;
       const k = entryKind(e);
       counts.set(k, (counts.get(k) || 0) + 1);
     }
@@ -370,6 +592,256 @@ export function Browser(props: {
       label: ENTRY_KIND_META[k].label,
       items: buckets.get(k)!,
     }));
+  });
+
+  const virtualized = createMemo(() => !groupedRows() && props.rows.length > VIRTUAL_THRESHOLD);
+
+  function measureLayout() {
+    const area = fileAreaRef;
+    const body = fileBodyRef;
+    if (!area) return;
+
+    const ch = area.clientHeight;
+    if (ch > 0) setViewportHeight(ch);
+    setScrollTop(area.scrollTop);
+
+    const isGrid = viewMode() === 'grid';
+    const hh = isGrid
+      ? 0
+      : fileHeadRef?.isConnected && fileHeadRef.offsetHeight > 0
+        ? fileHeadRef.offsetHeight
+        : 32;
+    setHeadHeight(hh);
+
+    if (!body) return;
+    const areaRect = area.getBoundingClientRect();
+    const bodyRect = body.getBoundingClientRect();
+    if (areaRect.height > 0) {
+      const offset = Math.max(
+        0,
+        Math.round(bodyRect.top - areaRect.top - area.clientTop + area.scrollTop),
+      );
+      setBodyOffsetTop(offset);
+    }
+
+    if (isGrid) {
+      const style = getComputedStyle(body);
+      setGridCols(measureGridColumns(body, style));
+      const parsedGap = parseFloat(style.rowGap);
+      if (Number.isFinite(parsedGap) && parsedGap >= 0) setGridRowGap(parsedGap);
+      const baseTop = parseFloat(style.getPropertyValue('--virt-base-pad-top'));
+      if (Number.isFinite(baseTop) && baseTop >= 0) setGridBasePadTop(baseTop);
+      const firstRow = body.querySelector<HTMLElement>('.file-row');
+      if (firstRow) {
+        const h = firstRow.getBoundingClientRect().height;
+        if (h >= 60) setGridRowHeight(h);
+      }
+    } else {
+      const firstRow = body.querySelector<HTMLElement>('.file-row');
+      if (firstRow) {
+        const h = firstRow.getBoundingClientRect().height;
+        if (h >= 16 && h <= 100) setListRowHeight(h);
+      }
+    }
+  }
+
+  const virtualRange = createMemo<VirtualRange>(
+    () => {
+      const total = props.rows.length;
+      if (!virtualized() || total === 0) {
+        return { start: 0, end: total, topPad: 0, bottomPad: 0 };
+      }
+
+      const isGrid = viewMode() === 'grid';
+      const cols = isGrid ? Math.max(1, gridCols()) : 1;
+      const totalRows = Math.ceil(total / cols);
+      const rowH = isGrid ? gridRowHeight() : listRowHeight();
+      const gap = isGrid ? gridRowGap() : 0;
+      const stride = Math.max(1, rowH + gap);
+      const overscan = isGrid ? GRID_OVERSCAN_ROWS : LIST_OVERSCAN;
+      const vh = Math.max(1, viewportHeight());
+      const sticky = isGrid ? 0 : headHeight();
+      const contentStart = bodyOffsetTop() + (isGrid ? gridBasePadTop() : 0);
+      const visibleHeight = Math.max(1, vh - sticky);
+      const totalContentHeight = totalRows * rowH + Math.max(0, totalRows - 1) * gap;
+      const maxRelTop = Math.max(0, totalContentHeight - visibleHeight);
+      const relTop = Math.min(Math.max(0, scrollTop() + sticky - contentStart), maxRelTop);
+      const relBottom = relTop + visibleHeight;
+
+      const firstVisibleRow = Math.floor(relTop / stride);
+      const lastVisibleRow = Math.max(firstVisibleRow + 1, Math.ceil(relBottom / stride));
+      const startRow = Math.max(0, firstVisibleRow - overscan);
+      const endRow = Math.min(totalRows, Math.max(startRow + 1, lastVisibleRow + overscan));
+
+      const start = startRow * cols;
+      const end = Math.min(total, endRow * cols);
+      const topPad = Math.round(startRow * stride * 100) / 100;
+      const bottomPad = Math.round(Math.max(0, totalRows - endRow) * stride * 100) / 100;
+      return { start, end, topPad, bottomPad };
+    },
+    { start: 0, end: 0, topPad: 0, bottomPad: 0 },
+    {
+      equals: (a, b) =>
+        a.start === b.start &&
+        a.end === b.end &&
+        a.topPad === b.topPad &&
+        a.bottomPad === b.bottomPad,
+    },
+  );
+
+  const renderedRows = createMemo(() => {
+    if (!virtualized()) return props.rows;
+    const { start, end } = virtualRange();
+    return props.rows.slice(start, end);
+  });
+
+  createEffect(() => {
+    if (!virtualized()) return;
+    const area = fileAreaRef;
+    const body = fileBodyRef;
+    if (!area) return;
+
+    void viewMode();
+
+    const onScroll = () => {
+      setScrollTop(area.scrollTop);
+    };
+    area.addEventListener('scroll', onScroll, { passive: true });
+
+    let ro: ResizeObserver | undefined;
+    let resizeRaf = 0;
+    if (typeof ResizeObserver !== 'undefined') {
+      const scheduleMeasure = () => {
+        if (resizeRaf) return;
+        resizeRaf = requestAnimationFrame(() => {
+          resizeRaf = 0;
+          measureLayout();
+        });
+      };
+      ro = new ResizeObserver(scheduleMeasure);
+      ro.observe(area);
+      if (body) ro.observe(body);
+    }
+
+    measureLayout();
+    const initRaf = requestAnimationFrame(() => measureLayout());
+
+    onCleanup(() => {
+      cancelAnimationFrame(initRaf);
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
+      ro?.disconnect();
+      area.removeEventListener('scroll', onScroll);
+    });
+  });
+
+  let prevLocationKey = '';
+  let prevFilterKey = '';
+  createEffect(() => {
+    const locKey = `${props.local ? '1' : '0'}\0${props.rootLabel}\0${props.path.join('\0')}`;
+    const filterKey = `${props.query}\0${props.kindFilter ?? ''}`;
+    const locationChanged = prevLocationKey !== '' && prevLocationKey !== locKey;
+    const filterChanged = prevFilterKey !== '' && prevFilterKey !== filterKey;
+    prevLocationKey = locKey;
+    prevFilterKey = filterKey;
+    if ((locationChanged || filterChanged) && fileAreaRef) {
+      fileAreaRef.scrollTop = 0;
+      setScrollTop(0);
+    }
+  });
+
+  createEffect(() => {
+    void props.rows;
+    if (!virtualized()) return;
+    const raf = requestAnimationFrame(() => {
+      if (fileAreaRef) setScrollTop(fileAreaRef.scrollTop);
+    });
+    onCleanup(() => cancelAnimationFrame(raf));
+  });
+
+  function selectFromPointer(e: Entry, ev: MouseEvent) {
+    suppressScrollToSelected = true;
+    try {
+      props.select(e, ev);
+    } finally {
+      queueMicrotask(() => {
+        suppressScrollToSelected = false;
+      });
+    }
+  }
+
+  let prevSelected: Entry[] = [];
+  createEffect(() => {
+    const selected = props.selected;
+    const rows = props.rows;
+    const isVirt = virtualized();
+    const mode = viewMode();
+    const prev = prevSelected;
+    prevSelected = selected;
+
+    if (!isVirt || !selected.length || !rows.length || suppressScrollToSelected) return;
+    if (selected.length > 1 && selected.length === rows.length) return;
+
+    let target: Entry | undefined;
+    if (selected.length === 1) {
+      target = selected[0];
+    } else if (prev.length > 0) {
+      const nextLast = selected[selected.length - 1];
+      const prevLast = prev[prev.length - 1];
+      const nextFirst = selected[0];
+      const prevFirst = prev[0];
+      if (nextLast !== prevLast) target = nextLast;
+      else if (nextFirst !== prevFirst) target = nextFirst;
+    }
+    if (!target) return;
+
+    const idx = rows.indexOf(target);
+    if (idx < 0) return;
+
+    const targetName = target.name;
+    untrack(() => {
+      const area = fileAreaRef;
+      if (!area) return;
+
+      const isGrid = mode === 'grid';
+      const cols = isGrid ? Math.max(1, gridCols()) : 1;
+      const rowH = isGrid ? gridRowHeight() : listRowHeight();
+      const gap = isGrid ? gridRowGap() : 0;
+      const stride = Math.max(1, rowH + gap);
+      const sticky = isGrid ? 0 : headHeight();
+      const contentStart = bodyOffsetTop() + (isGrid ? gridBasePadTop() : 0);
+      const rowIdx = isGrid ? Math.floor(idx / cols) : idx;
+
+      const itemTop = contentStart + rowIdx * stride;
+      const itemBottom = itemTop + rowH;
+      const curScroll = area.scrollTop;
+      const vh = area.clientHeight || viewportHeight();
+
+      let nextScroll: number | null = null;
+      if (itemTop < curScroll + sticky) {
+        nextScroll = Math.max(0, itemTop - sticky);
+      } else if (itemBottom > curScroll + vh) {
+        nextScroll = Math.max(0, itemBottom - vh);
+      }
+
+      if (nextScroll !== null && Math.abs(nextScroll - curScroll) >= 1) {
+        area.scrollTop = nextScroll;
+        setScrollTop(area.scrollTop);
+      } else if (curScroll !== scrollTop()) {
+        setScrollTop(curScroll);
+      }
+
+      queueMicrotask(() => {
+        const body = fileBodyRef;
+        if (!body) return;
+        const active = document.activeElement;
+        if (active && active !== document.body && !area.contains(active)) return;
+        const rowEl = body.querySelector<HTMLElement>(`[data-entry="${CSS.escape(targetName)}"]`);
+        const checkBtn = rowEl?.querySelector<HTMLButtonElement>('button.check');
+        if (checkBtn && document.activeElement !== checkBtn) {
+          checkBtn.focus({ preventScroll: true });
+        }
+      });
+    });
   });
 
   function toggleKindCollapse(kind: EntryKind) {
@@ -402,7 +874,7 @@ export function Browser(props: {
     });
   });
   createEffect(() => {
-    if (props.prefs.view !== 'columns' || !props.local || !props.path.length) {
+    if (viewMode() !== 'columns' || !props.local || !props.path.length) {
       setColumns([]);
       return;
     }
@@ -429,42 +901,34 @@ export function Browser(props: {
   function menu(e: MouseEvent, item?: Entry) {
     e.stopPropagation();
     e.preventDefault();
-    const items = item ? (selected(item) ? props.selected : [item]) : [];
+    const items = item ? (selectedNames().has(item.name) ? props.selected : [item]) : [];
     props.context({ x: e.clientX, y: e.clientY, items });
   }
   function sort(key: Preferences['sort']) {
     props.save({
       sort: key,
-      descending: key === props.prefs.sort ? !props.prefs.descending : false,
+      descending: key === sortKey() ? !descending() : false,
     });
   }
   function Sort(props2: { label: string; type: Preferences['sort'] }) {
     return (
       <button
         class="sort"
-        classList={{ active: props.prefs.sort === props2.type }}
+        classList={{ active: sortKey() === props2.type }}
         onClick={() => sort(props2.type)}
       >
         {props2.label}
-        <Show when={props.prefs.sort === props2.type}>
-          {props.prefs.descending ? <ArrowDown /> : <ArrowUp />}
+        <Show when={sortKey() === props2.type}>
+          {descending() ? <ArrowDown /> : <ArrowUp />}
         </Show>
       </button>
     );
   }
-  const formatDate = (ms?: number) =>
-    ms
-      ? new Date(ms).toLocaleDateString('zh-CN', {
-          year: 'numeric',
-          month: '2-digit',
-          day: '2-digit',
-        })
-      : '';
   const fileExt = (e: Entry) =>
     e.directory ? '—' : e.name.includes('.') ? e.name.split('.').pop()!.toLowerCase() : 'file';
   function row(e: Entry) {
-    const visible = () => selected(e);
-    const isGrid = () => props.prefs.view === 'grid';
+    const visible = () => isSelectedName(e.name);
+    const isGrid = () => viewMode() === 'grid';
     return (
       <div
         class="file-row"
@@ -489,7 +953,7 @@ export function Browser(props: {
         onContextMenu={(ev) => menu(ev, e)}
         onClick={(ev) => {
           ev.stopPropagation();
-          props.select(e, ev);
+          selectFromPointer(e, ev);
         }}
         onDblClick={(ev) => {
           if (!(ev.target as Element).closest('button')) props.open(e);
@@ -502,7 +966,7 @@ export function Browser(props: {
           aria-checked={visible()}
           onClick={(ev) => {
             ev.stopPropagation();
-            props.select(e, ev);
+            selectFromPointer(e, ev);
           }}
         >
           <i>
@@ -516,7 +980,7 @@ export function Browser(props: {
           title={e.name}
           onClick={(ev) => {
             ev.stopPropagation();
-            if (ev.shiftKey || ev.ctrlKey || ev.metaKey) props.select(e, ev);
+            if (ev.shiftKey || ev.ctrlKey || ev.metaKey) selectFromPointer(e, ev);
             else props.open(e);
           }}
         >
@@ -532,7 +996,7 @@ export function Browser(props: {
         </button>
         <small class="file-type">{fileExt(e)}</small>
         <div class="file-size">
-          <Show when={props.local && e.versions && !props.prefs.hideVersions}>
+          <Show when={props.local && e.versions && !hideVersions()}>
             <button
               title={'历史版本 ' + e.versions}
               onClick={(ev) => {
@@ -616,7 +1080,7 @@ export function Browser(props: {
         <button class="square" title="刷新" onClick={() => props.go(props.path)}>
           <RefreshCw classList={{ spin: props.busy }} />
         </button>
-        <label class="search quick-filter" classList={{ active: props.query.length > 0 }}>
+        <label class="search quick-filter" classList={{ active: draftFilter().length > 0 }}>
           <Search />
           <input
             type="search"
@@ -626,17 +1090,35 @@ export function Browser(props: {
             data-1p-ignore="true"
             data-lpignore="true"
             data-bwignore="true"
-            value={props.query}
-            onInput={(e) => props.filter(e.currentTarget.value)}
+            value={draftFilter()}
+            onCompositionStart={() => {
+              filterComposing = true;
+              clearTimeout(filterTimer);
+            }}
+            onCompositionEnd={(e) => {
+              filterComposing = false;
+              const value = e.currentTarget.value;
+              setDraftFilter(value);
+              scheduleFilter(value);
+            }}
+            onInput={(e) => {
+              const value = e.currentTarget.value;
+              setDraftFilter(value);
+              if (filterComposing || e.isComposing) {
+                clearTimeout(filterTimer);
+                return;
+              }
+              scheduleFilter(value);
+            }}
           />
-          <Show when={props.query}>
+          <Show when={draftFilter()}>
             <button
               type="button"
               class="filter-clear"
               aria-label="清除筛选"
               onClick={(e) => {
                 e.preventDefault();
-                props.filter('');
+                clearQuickFilter();
               }}
             >
               <X />
@@ -689,7 +1171,7 @@ export function Browser(props: {
                     {([view, label]) => (
                       <button
                         type="button"
-                        classList={{ active: props.prefs.view === view }}
+                        classList={{ active: viewMode() === view }}
                         title={{ list: '列表视图', grid: '网格视图', columns: '分栏视图' }[view]}
                         onClick={() => props.save({ view })}
                       >
@@ -731,7 +1213,7 @@ export function Browser(props: {
                 <div class="dp-sort-controls">
                   <select
                     aria-label="排序字段"
-                    value={props.prefs.sort}
+                    value={sortKey()}
                     onChange={(e) =>
                       props.save({ sort: e.currentTarget.value as Preferences['sort'] })
                     }
@@ -743,11 +1225,11 @@ export function Browser(props: {
                   <button
                     type="button"
                     class="dp-dir-btn"
-                    title={props.prefs.descending ? '降序（点击切换升序）' : '升序（点击切换降序）'}
+                    title={descending() ? '降序（点击切换升序）' : '升序（点击切换降序）'}
                     aria-label="切换排序方向"
-                    onClick={() => props.save({ descending: !props.prefs.descending })}
+                    onClick={() => props.save({ descending: !descending() })}
                   >
-                    {props.prefs.descending ? <ArrowDown /> : <ArrowUp />}
+                    {descending() ? <ArrowDown /> : <ArrowUp />}
                   </button>
                 </div>
               </div>
@@ -758,7 +1240,7 @@ export function Browser(props: {
                   <input
                     type="checkbox"
                     role="switch"
-                    checked={props.prefs.hidden}
+                    checked={showHidden()}
                     onChange={(e) => props.save({ hidden: e.currentTarget.checked })}
                   />
                 </label>
@@ -767,7 +1249,7 @@ export function Browser(props: {
                   <input
                     type="checkbox"
                     role="switch"
-                    checked={props.prefs.hideVersions}
+                    checked={hideVersions()}
                     onChange={(e) => props.save({ hideVersions: e.currentTarget.checked })}
                   />
                 </label>
@@ -817,13 +1299,13 @@ export function Browser(props: {
               )}
             </For>
           </div>
-          <Show when={props.kindFilter || props.query}>
+          <Show when={props.kindFilter || draftFilter()}>
             <button
               type="button"
               class="filter-reset-btn"
               onClick={() => {
                 props.onKindFilter(null);
-                props.filter('');
+                clearQuickFilter();
               }}
             >
               <X />
@@ -835,11 +1317,13 @@ export function Browser(props: {
       {props.toolbar}
       <div class="browser-workspace">
         <div
-          class={'file-area mode-' + props.prefs.view}
+          ref={fileAreaRef}
+          class={'file-area mode-' + viewMode()}
           classList={{
             'has-selection': props.selected.length > 0,
             'drag-active': areaDrag(),
             'is-grouped': props.groupBy === 'kind',
+            'is-virtualized': virtualized(),
           }}
           onDragEnter={(e) => {
             if (props.local && e.dataTransfer?.types.includes('Files')) {
@@ -867,7 +1351,7 @@ export function Browser(props: {
             {(col) => (
               <div class="path-column">
                 <div class="file-label">{col.dir.at(-1) || props.rootLabel}</div>
-                <For each={col.entries.filter((e) => props.prefs.hidden || !e.name.startsWith('.'))}>
+                <For each={col.entries.filter((e) => showHidden() || !e.name.startsWith('.'))}>
                   {(entry) => (
                     <button
                       classList={{ active: props.path[col.dir.length] === entry.name }}
@@ -883,8 +1367,8 @@ export function Browser(props: {
             )}
           </For>
           <div class="file-table">
-            <Show when={props.prefs.view !== 'grid'}>
-              <div class="file-head">
+            <Show when={viewMode() !== 'grid'}>
+              <div class="file-head" ref={fileHeadRef}>
                 <button
                   class="check"
                   title="全选"
@@ -906,7 +1390,21 @@ export function Browser(props: {
                 <span class="head-count">{props.rows.length} 项</span>
               </div>
             </Show>
-            <div class="file-body" classList={{ 'grouped-body': !!groupedRows() }}>
+            <div
+              ref={fileBodyRef}
+              class="file-body"
+              classList={{ 'grouped-body': !!groupedRows() }}
+              data-virtualized={virtualized() ? 'true' : undefined}
+              aria-rowcount={virtualized() ? props.rows.length : undefined}
+              style={
+                virtualized()
+                  ? {
+                      '--virt-pad-top': `${virtualRange().topPad}px`,
+                      '--virt-pad-bottom': `${virtualRange().bottomPad}px`,
+                    }
+                  : undefined
+              }
+            >
               <Show
                 when={!props.busy || props.rows.length > 0}
                 fallback={
@@ -925,7 +1423,7 @@ export function Browser(props: {
                   when={groupedRows()}
                   fallback={
                     <For
-                      each={props.rows}
+                      each={renderedRows()}
                       fallback={
                         <div class="empty">
                           <FolderOpen />
@@ -938,7 +1436,7 @@ export function Browser(props: {
                               class="secondary"
                               onClick={() => {
                                 props.onKindFilter(null);
-                                props.filter('');
+                                clearQuickFilter();
                               }}
                             >
                               清除当前筛选
@@ -1030,7 +1528,7 @@ export function Browser(props: {
           </div>
         </Show>
       </div>
-      <Show when={props.prefs.view === 'grid'}>
+      <Show when={viewMode() === 'grid'}>
         <footer class="path-footer">
           <div class="footer-sorts">
             <Sort type="name" label="名称" />

@@ -222,9 +222,17 @@ func TestHeavySlotsIsolatedFromFastSlots(t *testing.T) {
 		return rec
 	}
 
-	// Heavy search must return 429 while heavySlots are saturated.
-	if rec := post("/api/library/search", `{"path":[],"query":"a"}`); rec.Code != 429 {
-		t.Fatalf("expected 429 for saturated heavy search, got %d: %s", rec.Code, rec.Body.String())
+	// Fast indexed filename search must still succeed with 200 even while heavySlots are saturated.
+	if rec := post("/api/library/search", `{"path":[],"query":"a"}`); rec.Code != 200 {
+		t.Fatalf("expected 200 for fast indexed search while heavySlots full, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// Heavy content search must return 429 while heavySlots are saturated.
+	if rec := post("/api/library/search", `{"path":[],"query":"a","content":true}`); rec.Code != 429 {
+		t.Fatalf("expected 429 for saturated heavy content search, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// Heavy content search-stream must also return 429 JSON before streaming headers.
+	if rec := post("/api/library/search-stream", `{"path":[],"query":"a","content":true}`); rec.Code != 429 {
+		t.Fatalf("expected 429 for saturated heavy content search-stream, got %d: %s", rec.Code, rec.Body.String())
 	}
 	// Fast list must still succeed with 200.
 	if rec := post("/api/providers/local/list", `{"path":[]}`); rec.Code != 200 {

@@ -6,6 +6,7 @@ import {
   createSignal,
   onCleanup,
   onMount,
+  untrack,
   type JSX,
 } from 'solid-js';
 import {
@@ -186,6 +187,35 @@ export default function Editor(props: Props) {
   const content = createMemo(() => (preview() ? normalize(preview()!.text) : draft()));
   const readonly = () => !props.writable || !!preview() || !current() || busy();
   const showEditorPane = () => !md || viewMode() !== 'preview';
+  const [previewText, setPreviewText] = createSignal('');
+  let previewTimer: number | undefined;
+  let lastPreviewSource: DocumentData | undefined;
+  let lastPreviewMode: EditorViewMode | undefined;
+  createEffect(() => {
+    if (!md) return;
+    const mode = viewMode();
+    if (mode === 'code') {
+      clearTimeout(previewTimer);
+      lastPreviewMode = mode;
+      return;
+    }
+    const next = content();
+    const docSource = preview() ?? current();
+    const modeChanged = lastPreviewMode !== mode;
+    const sourceChanged = lastPreviewSource !== docSource;
+    lastPreviewMode = mode;
+    lastPreviewSource = docSource;
+    clearTimeout(previewTimer);
+    if (modeChanged || sourceChanged || mode === 'preview') {
+      setPreviewText(next);
+      return;
+    }
+    if (next === untrack(previewText)) return;
+    previewTimer = window.setTimeout(() => {
+      setPreviewText(next);
+    }, 120);
+  });
+  onCleanup(() => clearTimeout(previewTimer));
   let dialog!: HTMLDialogElement;
   const api = <T,>(action: string, body: object = {}) =>
     json<T>('documents/' + action, { path, ...body }, controller.signal);
@@ -394,7 +424,10 @@ export default function Editor(props: Props) {
       /^(\s*[-*+]\s+)\[[ xX]\]/,
       `$1[${checked ? 'x' : ' '}]`,
     );
-    setDraft(lines.join('\n'));
+    const nextText = lines.join('\n');
+    setDraft(nextText);
+    clearTimeout(previewTimer);
+    setPreviewText(nextText);
   }
 
   createHotkeyScope('editor', () => true, { exclusive: true });
@@ -793,7 +826,7 @@ export default function Editor(props: Props) {
         <Show when={md && viewMode() !== 'code'}>
           <div class="doc-md-pane">
             <MarkdownPreview
-              text={content()}
+              text={previewText()}
               onToggleTask={!readonly() ? toggleTaskLine : undefined}
               onRequestEdit={viewMode() === 'preview' && props.writable ? enterEditMode : undefined}
             />

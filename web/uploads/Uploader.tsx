@@ -1,4 +1,5 @@
-import { createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { batch, createEffect, For, onCleanup, onMount, Show } from 'solid-js';
+import { createStore, produce } from 'solid-js/store';
 import { FolderUp, Pause, Play, Upload, X } from 'lucide-solid';
 import { json, request } from '../api';
 import './uploads.css';
@@ -66,6 +67,9 @@ function parseRelPath(file: File): string[] {
   return [file.name];
 }
 
+const isBusyStatus = (status: UploadTask['status']) =>
+  status === 'uploading' || status === 'queued' || status === 'paused';
+
 export default function Uploader(props: {
   dir: string[];
   disabled?: boolean;
@@ -75,16 +79,25 @@ export default function Uploader(props: {
 }) {
   let filePicker!: HTMLInputElement;
   let folderPicker!: HTMLInputElement;
-  const [tasks, setTasks] = createSignal<UploadTask[]>([]);
+  const [state, setState] = createStore<{
+    tasks: UploadTask[];
+    doneCount: number;
+    activeCount: number;
+  }>({
+    tasks: [],
+    doneCount: 0,
+    activeCount: 0,
+  });
+  const indexByKey = new Map<string, number>();
+  const queuedKeys: string[] = [];
+  let queuedHead = 0;
   const controllers = new Map<string, AbortController>();
 
   let disposed = false;
   let sequence = 0;
   let refreshTimer: number | undefined;
   createEffect(() => {
-    props.onBusyChange?.(
-      tasks().some((t) => t.status === 'uploading' || t.status === 'queued' || t.status === 'paused'),
-    );
+    props.onBusyChange?.(state.activeCount > 0);
   });
   onMount(() => {
     if (props.initial?.length) enqueue(props.initial);
@@ -96,7 +109,7 @@ export default function Uploader(props: {
       clearTimeout(refreshTimer);
       props.onComplete();
     }
-    for (const task of tasks())
+    for (const task of state.tasks)
       if (task.sessionId && task.status !== 'done')
         void json('uploads/cancel', { id: task.sessionId }).catch(() => {});
     for (const c of controllers.values()) c.abort();
@@ -104,17 +117,44 @@ export default function Uploader(props: {
   });
 
   function updateTask(key: string, patch: Partial<UploadTask>) {
-    setTasks((prev) => prev.map((t) => (t.key === key ? { ...t, ...patch } : t)));
+    const idx = indexByKey.get(key);
+    if (idx === undefined) return;
+    const prevStatus = state.tasks[idx].status;
+    const nextStatus = patch.status;
+    if (nextStatus !== undefined && nextStatus !== prevStatus) {
+      const doneDelta = (nextStatus === 'done' ? 1 : 0) - (prevStatus === 'done' ? 1 : 0);
+      const activeDelta =
+        (isBusyStatus(nextStatus) ? 1 : 0) - (isBusyStatus(prevStatus) ? 1 : 0);
+      batch(() => {
+        setState('tasks', idx, patch);
+        if (doneDelta !== 0) setState('doneCount', (n) => n + doneDelta);
+        if (activeDelta !== 0) setState('activeCount', (n) => n + activeDelta);
+      });
+    } else {
+      setState('tasks', idx, patch);
+    }
   }
 
   function enqueue(files: Upload[]) {
-    const incoming: UploadTask[] = files.map((f) => ({
-      ...f,
-      key: String(++sequence),
-      offset: 0,
-      status: 'queued',
-    }));
-    setTasks((prev) => [...prev, ...incoming]);
+    if (!files.length) return;
+    const base = state.tasks.length;
+    const incoming: UploadTask[] = files.map((f, i) => {
+      const key = String(++sequence);
+      indexByKey.set(key, base + i);
+      queuedKeys.push(key);
+      return {
+        ...f,
+        key,
+        offset: 0,
+        status: 'queued',
+      };
+    });
+    setState(
+      produce((draft) => {
+        for (let i = 0; i < incoming.length; i++) draft.tasks.push(incoming[i]);
+        draft.activeCount += incoming.length;
+      }),
+    );
     pump();
   }
   function pick(list: FileList | null) {
@@ -122,27 +162,42 @@ export default function Uploader(props: {
   }
   function pump() {
     if (disposed) return;
-    for (const task of tasks()) {
-      if (controllers.size >= 3) return;
-      if (task.status === 'queued' && !controllers.has(task.key)) void uploadTask(task.key);
+    while (controllers.size < 3 && queuedHead < queuedKeys.length) {
+      const key = queuedKeys[queuedHead++];
+      if (controllers.has(key)) continue;
+      const idx = indexByKey.get(key);
+      if (idx === undefined) continue;
+      if (state.tasks[idx].status !== 'queued') continue;
+      void uploadTask(key);
+    }
+    if (queuedHead > 0 && (queuedHead === queuedKeys.length || queuedHead > 1024)) {
+      queuedKeys.splice(0, queuedHead);
+      queuedHead = 0;
     }
   }
   function resumeTask(key: string) {
+    const idx = indexByKey.get(key);
+    if (idx === undefined) return;
     updateTask(key, { status: 'queued', error: undefined });
+    queuedKeys.push(key);
     pump();
   }
   async function uploadTask(key: string) {
-    const current = tasks().find((t) => t.key === key);
+    const idx = indexByKey.get(key);
+    if (idx === undefined) return;
+    const current = state.tasks[idx];
     if (!current || current.status === 'uploading' || current.status === 'done') return;
+
+    const file = current.file;
+    const relPath = [...current.relPath];
+    let sessionId = current.sessionId;
+    let offset = current.offset;
 
     const controller = new AbortController();
     controllers.set(key, controller);
     updateTask(key, { status: 'uploading', error: undefined });
 
     try {
-      let sessionId = current.sessionId;
-      let offset = current.offset;
-
       if (sessionId) {
         try {
           const status = await json<SessionState>(
@@ -169,8 +224,8 @@ export default function Uploader(props: {
           'uploads/create',
           {
             dir: props.dir,
-            relPath: current.relPath,
-            size: current.file.size,
+            relPath,
+            size: file.size,
           },
           controller.signal,
         );
@@ -179,10 +234,10 @@ export default function Uploader(props: {
         updateTask(key, { sessionId, offset });
       }
 
-      while (offset < current.file.size) {
+      while (offset < file.size) {
         if (controller.signal.aborted) return;
-        const end = Math.min(offset + CHUNK_BYTES, current.file.size);
-        const chunk = current.file.slice(offset, end);
+        const end = Math.min(offset + CHUNK_BYTES, file.size);
+        const chunk = file.slice(offset, end);
         const params = new URLSearchParams({ id: sessionId, offset: String(offset) });
         const resp = await request('uploads/chunk?' + params, chunk, controller.signal);
         const next = (await resp.json()) as SessionState;
@@ -191,7 +246,7 @@ export default function Uploader(props: {
       }
 
       await json('uploads/complete', { id: sessionId }, controller.signal);
-      updateTask(key, { offset: current.file.size, status: 'done' });
+      updateTask(key, { offset: file.size, status: 'done' });
       clearTimeout(refreshTimer);
       refreshTimer = window.setTimeout(() => {
         refreshTimer = undefined;
@@ -210,16 +265,40 @@ export default function Uploader(props: {
   }
 
   function pauseTask(key: string) {
-    controllers.get(key)?.abort();
+    const controller = controllers.get(key);
+    controllers.delete(key);
+    controller?.abort();
     updateTask(key, { status: 'paused' });
+    if (!disposed) pump();
   }
 
-  async function cancelTask(task: UploadTask) {
-    controllers.get(task.key)?.abort();
-    if (task.sessionId && task.status !== 'done') {
-      await json('uploads/cancel', { id: task.sessionId }).catch(() => {});
+  async function cancelTask(key: string) {
+    const initialIdx = indexByKey.get(key);
+    if (initialIdx === undefined) return;
+    const { sessionId, status } = state.tasks[initialIdx];
+    const controller = controllers.get(key);
+    controllers.delete(key);
+    controller?.abort();
+    if (sessionId && status !== 'done') {
+      await json('uploads/cancel', { id: sessionId }).catch(() => {});
     }
-    setTasks((prev) => prev.filter((t) => t.key !== task.key));
+    const idx = indexByKey.get(key);
+    if (idx === undefined) return;
+    const finalStatus = state.tasks[idx].status;
+    const doneDelta = finalStatus === 'done' ? -1 : 0;
+    const activeDelta = isBusyStatus(finalStatus) ? -1 : 0;
+    setState(
+      produce((draft) => {
+        draft.tasks.splice(idx, 1);
+        draft.doneCount += doneDelta;
+        draft.activeCount += activeDelta;
+      }),
+    );
+    indexByKey.delete(key);
+    for (let i = idx; i < state.tasks.length; i++) {
+      indexByKey.set(state.tasks[i].key, i);
+    }
+    if (!disposed) pump();
   }
 
   return (
@@ -259,13 +338,13 @@ export default function Uploader(props: {
         </button>
       </div>
 
-      <Show when={tasks().length > 0}>
+      <Show when={state.tasks.length > 0}>
         <small>
-          {tasks().filter((t) => t.status === 'done').length} / {tasks().length}{' '}
+          {state.doneCount} / {state.tasks.length}{' '}
           已完成。关闭窗口会取消尚未完成的上传。
         </small>
         <div class="up-queue" aria-live="polite">
-          <For each={tasks()}>
+          <For each={state.tasks}>
             {(task) => {
               const pct = () =>
                 task.file.size === 0
@@ -299,7 +378,7 @@ export default function Uploader(props: {
                           <Play size={14} />
                         </button>
                       </Show>
-                      <button aria-label="移除" onClick={() => void cancelTask(task)}>
+                      <button aria-label="移除" onClick={() => void cancelTask(task.key)}>
                         <X size={14} />
                       </button>
                     </div>

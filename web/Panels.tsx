@@ -201,7 +201,7 @@ export function Tasks(props: {
                   </small>
                 </div>
                 <div class="actions">
-                  <Show when={j.result}>
+                  <Show when={j.hasResult || j.result}>
                     <button class="secondary" disabled={busy()} onClick={() => void show(j)}>
                       查看结果
                     </button>

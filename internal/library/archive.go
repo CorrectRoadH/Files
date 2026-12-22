@@ -427,6 +427,23 @@ func publishArchive(ctx context.Context, root *os.Root, destination []string, so
 	return fsroot.RenameNoReplace(fd, tmp, fd, target)
 }
 
+var precompressedZipExts = map[string]struct{}{
+	"jpg": {}, "jpeg": {}, "png": {}, "webp": {}, "avif": {}, "heic": {},
+	"mp4": {}, "mkv": {}, "mov": {}, "webm": {},
+	"mp3": {}, "flac": {}, "aac": {}, "m4a": {}, "ogg": {}, "opus": {},
+	"zip": {}, "gz": {}, "tgz": {}, "bz2": {}, "xz": {}, "zst": {}, "7z": {}, "rar": {},
+	"pdf": {}, "woff2": {}, "deb": {}, "apk": {}, "epub": {},
+}
+
+func isPrecompressedZipExt(name string) bool {
+	ext := FileExt(name)
+	if ext == "" {
+		return false
+	}
+	_, ok := precompressedZipExts[ext]
+	return ok
+}
+
 func Zip(ctx context.Context, root *os.Root, paths [][]string, out io.Writer) error {
 	if len(paths) == 0 || len(paths) > maxEntries {
 		return errUnsafe
@@ -457,6 +474,8 @@ func Zip(ctx context.Context, root *os.Root, paths [][]string, out io.Writer) er
 			}
 			if info.IsDir() {
 				h.Name += "/"
+			} else if isPrecompressedZipExt(info.Name()) {
+				h.Method = zip.Store
 			} else {
 				h.Method = zip.Deflate
 			}

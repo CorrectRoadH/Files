@@ -354,17 +354,32 @@ func (a account) selection(in invocation) ([]sdk.Item, error) {
 	if e != nil {
 		return nil, e
 	}
-	dir.Close()
-	items := []sdk.Item{}
+	defer dir.Close()
+	adminFast := a.Admin && !a.Conservative()
+	items := make([]sdk.Item, 0, len(in.Paths))
 	for i, path := range in.Paths {
-		if len(path) == 0 || !a.allow(path, "download") || !slices.Equal(path[:len(path)-1], in.Directory) {
+		if len(path) != len(in.Directory)+1 || !slices.Equal(path[:len(path)-1], in.Directory) {
 			return nil, plugins.ErrDenied
 		}
-		entry, e := a.local.stat(path)
-		if e != nil || len(in.Versions) > 0 && in.Versions[i] != "" && in.Versions[i] != entry.Version {
+		if !adminFast && !a.allow(path, "download") {
+			return nil, plugins.ErrDenied
+		}
+		if !fsroot.LocalPath(path) {
+			return nil, plugins.ErrDenied
+		}
+		st, e := dir.Lstat(path[len(path)-1])
+		if e != nil || (!st.IsDir() && !st.Mode().IsRegular()) {
 			return nil, plugins.ErrStale
 		}
-		entry.Rights = a.rights(path)
+		entry := fileInfo(st)
+		if len(in.Versions) > 0 && in.Versions[i] != "" && in.Versions[i] != entry.Version {
+			return nil, plugins.ErrStale
+		}
+		if adminFast {
+			entry.Rights = allRights
+		} else {
+			entry.Rights = a.rights(path)
+		}
 		items = append(items, sdk.Item{Entry: entry, Path: path, Ext: itemExt(entry.Name, entry.Directory)})
 	}
 	return items, nil
@@ -444,7 +459,7 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 		locale = "zh-CN"
 	}
 	req := sdk.Request{User: a.Username, Locale: locale, Location: locCtx, Items: items, Directory: in.Directory, Action: in.Action, Input: in.Input, Browse: in.Browse}
-	if !p.Provider {
+	if !p.Provider && len(p.Fields) > 0 {
 		locs, e := data.Locations(ctx)
 		if e != nil {
 			return out, e
@@ -585,7 +600,40 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 	return out, e
 }
 
+func parentDirPath(root, rel []string) []string {
+	n := len(root)
+	if len(rel) > 1 {
+		n += len(rel) - 1
+	}
+	if n == 0 {
+		return nil
+	}
+	out := make([]string, 0, n)
+	out = append(out, root...)
+	if len(rel) > 1 {
+		out = append(out, rel[:len(rel)-1]...)
+	}
+	return out
+}
+
 func (s *server) fileEvent(a account, kind string, path, to []string) {
+	if s.searchIndex != nil {
+		var dirs [][]string
+		if len(path) > 0 {
+			dirs = append(dirs, parentDirPath(a.Root, path))
+		} else if len(a.Root) > 0 {
+			dirs = append(dirs, slices.Clone(a.Root))
+		} else {
+			dirs = append(dirs, nil)
+		}
+		if len(to) > 0 {
+			toParent := parentDirPath(a.Root, to)
+			if len(dirs) == 0 || !slices.Equal(dirs[0], toParent) {
+				dirs = append(dirs, toParent)
+			}
+		}
+		s.searchIndex.Notify(dirs...)
+	}
 	if !a.adminBrowser() {
 		return
 	}
@@ -699,7 +747,7 @@ func (s *server) searchPlugins(w http.ResponseWriter, r *http.Request, a account
 			defer release()
 			data := s.apps.Data(a.Username, app.ID, app.Revision)
 			var profile map[string]string
-			if !app.Provider {
+			if !app.Provider && len(app.Fields) > 0 {
 				if locs, err := data.Locations(life); err == nil {
 					for _, l := range locs {
 						if l.ID == "settings" {

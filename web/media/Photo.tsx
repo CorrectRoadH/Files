@@ -6,7 +6,12 @@ const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 const center = (a: Point, b: Point) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 const clamp = (value: number, max: number) => Math.max(-max, Math.min(value, max));
 
-export default function Photo(props: { src: string; name: string; move: (delta: number) => void }) {
+export default function Photo(props: {
+  src: string;
+  name: string;
+  move: (delta: number) => void;
+  onDimensions?: (width: number, height: number) => void;
+}) {
   let canvas!: HTMLDivElement;
   let image: HTMLImageElement | undefined;
   const [failed, setFailed] = createSignal(false);
@@ -104,6 +109,12 @@ export default function Photo(props: { src: string; name: string; move: (delta: 
             src={props.src}
             alt={props.name}
             draggable={false}
+            onLoad={(e) => {
+              const img = e.currentTarget;
+              if (img.naturalWidth && img.naturalHeight) {
+                props.onDimensions?.(img.naturalWidth, img.naturalHeight);
+              }
+            }}
             onError={() => setFailed(true)}
             style={{
               transform:

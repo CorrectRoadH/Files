@@ -130,6 +130,7 @@ const translated: Record<Page, string> = {
 };
 const scoped = (path: string[]) => path.map(encodeURIComponent).join('/');
 const can = (entry: Entry, right: Right) => !!entry.rights?.includes(right);
+const nameCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
 export default function Workspace(props: {
   session: Session;
@@ -219,6 +220,19 @@ export default function Workspace(props: {
   const vaultProvider = () =>
     props.session.providers.find((p) => p.id === 'veracrypt' && p.enabled && p.manifest?.provider);
   const vaultEnabled = () => !!vaultProvider();
+  const mountedVaults = createMemo<{ provider: Provider; location: Connection }[]>(() => {
+    const vc = vaultProvider();
+    if (!vc?.locations?.length) return [];
+    return vc.locations
+      .filter((loc) => !!loc.mounted)
+      .map((loc) => ({ provider: vc, location: loc }));
+  });
+  const activeVault = () => {
+    if (view() !== 'remote') return undefined;
+    const r = remote();
+    if (!r || r.provider.id !== 'veracrypt') return undefined;
+    return { provider: r.provider, location: r.location };
+  };
   const isWritableRemote = () => {
     const r = remote();
     if (view() !== 'remote' || !r || !r.provider.writable) return false;
@@ -273,26 +287,31 @@ export default function Workspace(props: {
     }
     return map;
   });
+  const sortKey = createMemo(() => prefs().sort);
+  const descending = createMemo(() => prefs().descending);
+  const showHidden = createMemo(() => prefs().hidden);
   const visible = createMemo(() => {
     const q = filter().toLowerCase().trim();
     const kf = kindFilter();
-    const p = prefs();
+    const hidden = showHidden();
+    const sort = sortKey();
+    const desc = descending();
     return entries()
       .filter(
         (e) =>
-          (p.hidden || !e.name.startsWith('.')) &&
+          (hidden || !e.name.startsWith('.')) &&
           (!kf || entryKind(e) === kf) &&
-          e.name.toLowerCase().includes(q),
+          (!q || e.name.toLowerCase().includes(q)),
       )
       .sort(
         (a, b) =>
           Number(b.directory) - Number(a.directory) ||
-          (p.descending ? -1 : 1) *
-            (p.sort === 'size'
+          (desc ? -1 : 1) *
+            (sort === 'size'
               ? a.size - b.size
-              : p.sort === 'modified'
+              : sort === 'modified'
                 ? (a.modified || 0) - (b.modified || 0)
-                : a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' })),
+                : nameCollator.compare(a.name, b.name)),
       );
   });
 
@@ -654,6 +673,30 @@ export default function Workspace(props: {
     if (directory) selectLocal(parts);
     else void list(parts.slice(0, -1), true, parts.at(-1));
   }
+  function showVaultPath(
+    provider: Provider,
+    loc: Connection,
+    parts: string[],
+    directory: boolean,
+  ) {
+    const alreadyThere =
+      view() === 'remote' &&
+      remote()?.provider.id === provider.id &&
+      remote()?.location.id === loc.id;
+    if (alreadyThere) {
+      closeDialog();
+    } else {
+      clearView();
+      setRemote({ provider, location: loc, secrets: {} });
+      setPlugin(provider.id);
+      setView('remote');
+    }
+    void list(
+      directory ? parts : parts.slice(0, -1),
+      false,
+      directory ? '' : parts.at(-1) || '',
+    );
+  }
   function download(entry: Entry) {
     if (local()) {
       const a = document.createElement('a');
@@ -911,8 +954,9 @@ export default function Workspace(props: {
     }
     loadingJobs = true;
     clearTimeout(jobTimer);
+    jobTimer = undefined;
     try {
-      const next = await json<Job[]>('jobs/list', {}, life.signal);
+      const next = await json<Job[]>('jobs/list', { summary: true }, life.signal);
       if (life.signal.aborted) return;
       const completed = next.filter(
         (j) =>
@@ -931,7 +975,10 @@ export default function Workspace(props: {
       if (view() === 'jobs' && !life.signal.aborted) alert(e);
     } finally {
       loadingJobs = false;
-      if (!life.signal.aborted && (refreshJobsAgain || activeJobs().length || view() === 'jobs')) {
+      if (
+        !life.signal.aborted &&
+        (refreshJobsAgain || (!document.hidden && (activeJobs().length || view() === 'jobs')))
+      ) {
         jobTimer = window.setTimeout(
           () => void loadJobs(),
           refreshJobsAgain ? 20 : activeJobs().length ? 850 : 5000,
@@ -1308,12 +1355,24 @@ export default function Workspace(props: {
     void list([], true, '', false);
   }
 
+  function onVisibilityChange() {
+    if (document.hidden) {
+      clearTimeout(jobTimer);
+      jobTimer = undefined;
+      return;
+    }
+    void checkSession();
+    if (!life.signal.aborted && (activeJobs().length || view() === 'jobs')) {
+      void loadJobs();
+    }
+  }
+
   let interval: number | undefined;
   onMount(async () => {
     window.addEventListener('pagehide', hide);
     window.addEventListener('popstate', applyHash);
     document.addEventListener('pointerdown', externalClick);
-    document.addEventListener('visibilitychange', checkSession);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     interval = window.setInterval(checkSession, 45000);
     try {
       const loaded = await json<Preferences>('workspace/preferences', {}, life.signal);
@@ -1336,7 +1395,7 @@ export default function Workspace(props: {
     window.removeEventListener('pagehide', hide);
     window.removeEventListener('popstate', applyHash);
     document.removeEventListener('pointerdown', externalClick);
-    document.removeEventListener('visibilitychange', checkSession);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
     if (preview()?.url) URL.revokeObjectURL(preview()!.url!);
   });
 
@@ -1709,12 +1768,16 @@ export default function Workspace(props: {
         ];
         return (
           <SearchDialog
-            currentPath={local() ? path() : []}
+            currentPath={local() || remote()?.provider.id === 'veracrypt' ? path() : []}
             fileTypes={pluginFileTypes()}
             commands={[...ext.commands(local() ? path() : [], currentLocation()), ...builtinCommands]}
             hasPluginSearch={ext.hasSearchPlugins()}
+            isAdmin={props.session.admin}
+            activeVault={activeVault()}
+            mountedVaults={mountedVaults()}
             onClose={() => closeDialog()}
             onOpen={showPath}
+            onOpenVault={showVaultPath}
             onPluginHit={(hit) => {
               if (hit.path?.length) {
                 showPath(hit.path, !!hit.directory);

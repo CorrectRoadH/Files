@@ -229,3 +229,38 @@ func TestIndexFailureAndCancellation(t *testing.T) {
 		t.Fatalf("expected 400 for unknown field, got %d", w.Code)
 	}
 }
+
+func TestCountsBatchedReadDir(t *testing.T) {
+	f := setup(t)
+	names := []string{"a.txt"}
+	for i := range 50 {
+		name := fmt.Sprintf("plain_%02d.txt", i)
+		if err := f.root.WriteFile(name, []byte("plain"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name)
+	}
+
+	// No .files-versions yet -> nil
+	if got := Counts(f.root, nil, names); got != nil {
+		t.Fatalf("expected nil without .files-versions, got %v", got)
+	}
+
+	// Empty .files-versions directory -> short-circuits to nil
+	if err := f.root.Mkdir(".files-versions", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := Counts(f.root, nil, names); got != nil {
+		t.Fatalf("expected nil for empty .files-versions, got %v", got)
+	}
+
+	// Create and save a.txt twice -> only a.txt reported with count 2.
+	d := f.doc(t, "create", "v1", "", "")
+	d = f.doc(t, "save", "v2", d.Version, "")
+	_ = f.doc(t, "save", "v3", d.Version, "")
+
+	got := Counts(f.root, nil, names)
+	if len(got) != 1 || got["a.txt"] != 2 {
+		t.Fatalf("unexpected batched Counts: %v", got)
+	}
+}

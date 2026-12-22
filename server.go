@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -8,10 +9,12 @@ import (
 	"embed"
 	"encoding/hex"
 	"errors"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +23,7 @@ import (
 	"github.com/CorrectRoadH/Files/internal/fsroot"
 	"github.com/CorrectRoadH/Files/internal/httpx"
 	"github.com/CorrectRoadH/Files/internal/identity"
+	"github.com/CorrectRoadH/Files/internal/library"
 	"github.com/CorrectRoadH/Files/internal/uploads"
 	"github.com/CorrectRoadH/Files/plugins"
 )
@@ -28,23 +32,25 @@ import (
 var assets embed.FS
 
 type server struct {
-	uploads    *uploads.Manager
-	stage      string
-	db         *sql.DB
-	local      Local
-	auth       *identity.Service
-	docs       documents.Service
-	apps       *plugins.Manager
-	adapters   map[string]adapter
-	transport  plugins.Transport
-	vaults     *vaultManager
-	jobs       *jobQueue
-	slots      chan struct{}
-	heavySlots chan struct{}
-	mutations  sync.Mutex
-	ctx        context.Context
-	cancel     context.CancelFunc
-	workers    sync.WaitGroup
+	uploads     *uploads.Manager
+	stage       string
+	db          *sql.DB
+	local       Local
+	searchIndex *library.SearchIndex
+	auth        *identity.Service
+	docs        documents.Service
+	apps        *plugins.Manager
+	adapters    map[string]adapter
+	transport   plugins.Transport
+	vaults      *vaultManager
+	vaultPurged sync.Map
+	jobs        *jobQueue
+	slots       chan struct{}
+	heavySlots  chan struct{}
+	mutations   sync.Mutex
+	ctx         context.Context
+	cancel      context.CancelFunc
+	workers     sync.WaitGroup
 }
 
 func newServer(db *sql.DB, l Local) (*server, error) {
@@ -62,30 +68,45 @@ func newServer(db *sql.DB, l Local) (*server, error) {
 		return nil, e
 	}
 	uploader.CleanStale(l.root)
+	searchIndex := library.NewSearchIndex(l.root)
+	searchIndex.Start()
 	ctx, cancel := context.WithCancel(context.Background())
 	return &server{
-		adapters:   adapters,
-		uploads:    uploader,
-		stage:      stage,
-		db:         db,
-		local:      l,
-		auth:       auth,
-		apps:       plugins.NewManager(db, os.Getenv("FILES_PLUGIN_ORIGINS")),
-		transport:  plugins.Transport{Binary: os.Getenv("RCLONE_BIN")},
-		vaults:     newVaultManager(),
-		jobs:       newJobQueue(db),
-		slots:      make(chan struct{}, 16),
-		heavySlots: make(chan struct{}, 4),
-		ctx:        ctx,
-		cancel:     cancel,
+		adapters:    adapters,
+		uploads:     uploader,
+		stage:       stage,
+		db:          db,
+		local:       l,
+		searchIndex: searchIndex,
+		auth:        auth,
+		apps:        plugins.NewManager(db, os.Getenv("FILES_PLUGIN_ORIGINS")),
+		transport:   plugins.Transport{Binary: os.Getenv("RCLONE_BIN")},
+		vaults:      newVaultManager(),
+		jobs:        newJobQueue(db),
+		slots:       make(chan struct{}, 16),
+		heavySlots:  make(chan struct{}, 4),
+		ctx:         ctx,
+		cancel:      cancel,
 	}, nil
 }
 func (s *server) close() {
 	s.cancel()
+	if s.searchIndex != nil {
+		s.searchIndex.Close()
+	}
 	s.vaults.Close()
 	s.apps.Close()
 	s.workers.Wait()
 	s.uploads.Close()
+}
+
+func (s *server) acquireHeavySlot() (func(), bool) {
+	select {
+	case s.heavySlots <- struct{}{}:
+		return func() { <-s.heavySlots }, true
+	default:
+		return nil, false
+	}
 }
 
 func randomID() string            { var b [32]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
@@ -127,8 +148,245 @@ func (s *server) handler() http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		applyRouteDeadlines(w, r)
+		if shouldGzipRequest(r) {
+			gzw := newGzipResponseWriter(w)
+			defer gzw.Close()
+			mux.ServeHTTP(gzw, r)
+			return
+		}
 		mux.ServeHTTP(w, r)
 	}))
+}
+
+const gzipMinBytes = 1024
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+func shouldGzipRequest(r *http.Request) bool {
+	if r.Method == http.MethodHead || r.Header.Get("Range") != "" {
+		return false
+	}
+	p := r.URL.Path
+	if strings.HasPrefix(p, "/api/media/") ||
+		p == "/api/library/zip" ||
+		p == "/api/library/search-stream" ||
+		p == "/api/providers/local/read" ||
+		(strings.HasPrefix(p, "/api/providers/") && strings.HasSuffix(p, "/read")) {
+		return false
+	}
+	return acceptsGzip(r.Header.Get("Accept-Encoding"))
+}
+
+func acceptsGzip(header string) bool {
+	if header == "" {
+		return false
+	}
+	for _, part := range strings.Split(header, ",") {
+		coding, params, hasParams := strings.Cut(part, ";")
+		if !strings.EqualFold(strings.TrimSpace(coding), "gzip") {
+			continue
+		}
+		if !hasParams {
+			return true
+		}
+		q := 1.0
+		for _, param := range strings.Split(params, ";") {
+			k, v, ok := strings.Cut(param, "=")
+			if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+				if parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+					q = parsed
+				}
+			}
+		}
+		return q > 0
+	}
+	return false
+}
+
+func isCompressibleMIME(contentType string) bool {
+	if contentType == "" {
+		return false
+	}
+	mt, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		mt = strings.TrimSpace(strings.Split(contentType, ";")[0])
+	}
+	switch strings.ToLower(mt) {
+	case "application/json",
+		"text/html",
+		"text/css",
+		"text/javascript",
+		"application/javascript",
+		"text/plain",
+		"image/svg+xml",
+		"application/xml",
+		"text/xml":
+		return true
+	default:
+		return false
+	}
+}
+
+func addVaryAcceptEncoding(h http.Header) {
+	for _, v := range h.Values("Vary") {
+		for _, tok := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(tok), "Accept-Encoding") {
+				return
+			}
+		}
+	}
+	h.Add("Vary", "Accept-Encoding")
+}
+
+type gzipMode uint8
+
+const (
+	gzipUndecided gzipMode = iota
+	gzipEnabled
+	gzipPlain
+)
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	mode        gzipMode
+	status      int
+	wroteHeader bool
+	buf         []byte
+	gz          *gzip.Writer
+}
+
+func newGzipResponseWriter(w http.ResponseWriter) *gzipResponseWriter {
+	return &gzipResponseWriter{ResponseWriter: w}
+}
+
+func (g *gzipResponseWriter) Unwrap() http.ResponseWriter {
+	return g.ResponseWriter
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.status = code
+	g.wroteHeader = true
+	if code < 200 || code == http.StatusNoContent || code == http.StatusNotModified || g.Header().Get("Content-Encoding") != "" {
+		g.mode = gzipPlain
+		g.ResponseWriter.WriteHeader(code)
+		return
+	}
+	ct := g.Header().Get("Content-Type")
+	if ct != "" && !isCompressibleMIME(ct) {
+		g.mode = gzipPlain
+		g.ResponseWriter.WriteHeader(code)
+		return
+	}
+}
+
+func (g *gzipResponseWriter) startPlain() {
+	g.mode = gzipPlain
+	if g.wroteHeader {
+		g.ResponseWriter.WriteHeader(g.status)
+	}
+	if len(g.buf) > 0 {
+		_, _ = g.ResponseWriter.Write(g.buf)
+		g.buf = nil
+	}
+}
+
+func (g *gzipResponseWriter) startGzip() error {
+	g.mode = gzipEnabled
+	h := g.Header()
+	h.Del("Content-Length")
+	h.Set("Content-Encoding", "gzip")
+	addVaryAcceptEncoding(h)
+	status := g.status
+	if !g.wroteHeader {
+		status = http.StatusOK
+		g.wroteHeader = true
+	}
+	g.ResponseWriter.WriteHeader(status)
+	gw := gzipWriterPool.Get().(*gzip.Writer)
+	gw.Reset(g.ResponseWriter)
+	g.gz = gw
+	if len(g.buf) > 0 {
+		_, err := g.gz.Write(g.buf)
+		g.buf = nil
+		return err
+	}
+	return nil
+}
+
+func (g *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !g.wroteHeader {
+		g.status = http.StatusOK
+		g.wroteHeader = true
+	}
+	switch g.mode {
+	case gzipEnabled:
+		return g.gz.Write(p)
+	case gzipPlain:
+		return g.ResponseWriter.Write(p)
+	}
+	if g.Header().Get("Content-Encoding") != "" {
+		g.startPlain()
+		return g.ResponseWriter.Write(p)
+	}
+	ct := g.Header().Get("Content-Type")
+	if ct == "" && len(p) > 0 {
+		ct = http.DetectContentType(p)
+		g.Header().Set("Content-Type", ct)
+	}
+	if !isCompressibleMIME(ct) {
+		g.startPlain()
+		return g.ResponseWriter.Write(p)
+	}
+	if len(g.buf)+len(p) < gzipMinBytes {
+		g.buf = append(g.buf, p...)
+		return len(p), nil
+	}
+	if err := g.startGzip(); err != nil {
+		return 0, err
+	}
+	return g.gz.Write(p)
+}
+
+func (g *gzipResponseWriter) Flush() {
+	switch g.mode {
+	case gzipUndecided:
+		g.startPlain()
+	case gzipEnabled:
+		_ = g.gz.Flush()
+	}
+	if fl, ok := g.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (g *gzipResponseWriter) Close() {
+	switch g.mode {
+	case gzipEnabled:
+		if g.gz != nil {
+			_ = g.gz.Close()
+			g.gz.Reset(io.Discard)
+			gzipWriterPool.Put(g.gz)
+			g.gz = nil
+		}
+	case gzipUndecided:
+		if g.wroteHeader || len(g.buf) > 0 {
+			if g.status != 0 {
+				g.ResponseWriter.WriteHeader(g.status)
+			}
+			if len(g.buf) > 0 {
+				_, _ = g.ResponseWriter.Write(g.buf)
+				g.buf = nil
+			}
+		}
+	}
 }
 
 func applyRouteDeadlines(w http.ResponseWriter, r *http.Request) {
@@ -143,6 +401,9 @@ func applyRouteDeadlines(w http.ResponseWriter, r *http.Request) {
 		// Long streaming responses are bounded by request context and media timeouts.
 		_ = rc.SetReadDeadline(time.Now().Add(2 * time.Minute))
 		_ = rc.SetWriteDeadline(time.Time{})
+	case p == "/api/library/search-stream":
+		_ = rc.SetReadDeadline(time.Now().Add(2 * time.Minute))
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
 	case p == "/api/uploads/chunk",
 		(strings.HasPrefix(p, "/api/providers/") && strings.HasSuffix(p, "/upload")):
 		_ = rc.SetReadDeadline(time.Now().Add(30 * time.Minute))
@@ -257,7 +518,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	pool := s.slots
 	if r.Pattern == "POST /api/library/{action}" {
 		switch action {
-		case "search", "zip", "extract", "archive":
+		case "zip", "extract", "archive":
 			pool = s.heavySlots
 		}
 	}
@@ -354,12 +615,22 @@ func (s *server) session(ctx context.Context, w http.ResponseWriter, r *http.Req
 			isVault := plugins.TransportKind(app.Manifest) == "vault"
 			var locations []plugins.Location
 			if isVault {
-				// Purge any legacy persisted VeraCrypt location/secret rows so vault
-				// credentials never remain on disk; active mounts live solely in RAM.
-				data := s.apps.Data(p.Username, app.ID, app.Revision)
-				if legacy, lerr := data.Locations(ctx); lerr == nil {
-					for _, old := range legacy {
-						_ = data.Forget(ctx, old.ID)
+				// Purge any legacy persisted VeraCrypt location/secret rows once per
+				// (user, revision) so vault credentials never remain on disk while
+				// avoiding redundant DB queries on every 45s session poll.
+				purgeKey := p.Username + "\x00" + app.Revision
+				if _, done := s.vaultPurged.Load(purgeKey); !done {
+					data := s.apps.Data(p.Username, app.ID, app.Revision)
+					if legacy, lerr := data.Locations(ctx); lerr == nil {
+						allCleared := true
+						for _, old := range legacy {
+							if data.Forget(ctx, old.ID) != nil {
+								allCleared = false
+							}
+						}
+						if allCleared {
+							s.vaultPurged.Store(purgeKey, struct{}{})
+						}
 					}
 				}
 				locations = s.vaults.Locations(p.Username)

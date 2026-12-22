@@ -4,13 +4,11 @@ import (
 	"container/list"
 	"context"
 	"errors"
-	"io"
 	"os"
-	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -19,25 +17,12 @@ import (
 const (
 	indexTTL        = 20 * time.Second
 	maxCachedTrees  = 32
-	maxIndexEntries = 100000
+	maxIndexEntries = defaultMaxIndexEntries
 )
-
-var errSnapshotTooLarge = errors.New("snapshot exceeds cache limit")
 
 type indexKey struct {
 	rootPath string
 	dirKey   string
-}
-
-type indexEntry struct {
-	name      string
-	lowerName string
-	relPath   []string
-	directory bool
-	size      int64
-	// skipTo holds the index immediately following this directory's subtree
-	// in pre-order traversal so denied subtrees can be pruned in O(1).
-	skipTo int
 }
 
 type indexSnapshot struct {
@@ -45,17 +30,30 @@ type indexSnapshot struct {
 	dev     uint64
 	ino     uint64
 	modTime time.Time
+	mtimeNs int64
+	ctimeNs int64
 	builtAt time.Time
-	entries []indexEntry
+	snap    *compactSnapshot
+}
+
+type inflightCacheBuild struct {
+	mu      sync.Mutex
+	waiters int
+	cancel  context.CancelFunc
+	done    chan struct{}
+	snap    *compactSnapshot
+	err     error
 }
 
 type searchIndexCache struct {
-	mu      sync.Mutex
-	lru     *list.List
-	items   map[indexKey]*list.Element
-	maxSize int
-	ttl     time.Duration
-	now     func() time.Time
+	mu         sync.Mutex
+	lru        *list.List
+	items      map[indexKey]*list.Element
+	inflight   map[indexKey]*inflightCacheBuild
+	maxSize    int
+	maxEntries int
+	ttl        time.Duration
+	now        func() time.Time
 
 	hits   atomic.Int64
 	misses atomic.Int64
@@ -64,15 +62,23 @@ type searchIndexCache struct {
 
 func newSearchIndexCache(maxSize int, ttl time.Duration) *searchIndexCache {
 	return &searchIndexCache{
-		lru:     list.New(),
-		items:   make(map[indexKey]*list.Element, maxSize),
-		maxSize: maxSize,
-		ttl:     ttl,
-		now:     time.Now,
+		lru:      list.New(),
+		items:    make(map[indexKey]*list.Element, maxSize),
+		inflight: make(map[indexKey]*inflightCacheBuild),
+		maxSize:  maxSize,
+		ttl:      ttl,
+		now:      time.Now,
 	}
 }
 
 var defaultSearchIndex = newSearchIndexCache(maxCachedTrees, indexTTL)
+
+func (c *searchIndexCache) effectiveMaxEntries() int {
+	if c.maxEntries > 0 {
+		return c.maxEntries
+	}
+	return configuredMaxIndexEntries()
+}
 
 func (c *searchIndexCache) get(key indexKey, dev, ino uint64, modTime time.Time) *indexSnapshot {
 	now := c.now()
@@ -84,8 +90,8 @@ func (c *searchIndexCache) get(key indexKey, dev, ino uint64, modTime time.Time)
 		c.misses.Add(1)
 		return nil
 	}
-	snap := el.Value.(*indexSnapshot)
-	if now.Sub(snap.builtAt) >= c.ttl || snap.dev != dev || snap.ino != ino || !snap.modTime.Equal(modTime) {
+	entry := el.Value.(*indexSnapshot)
+	if now.Sub(entry.builtAt) >= c.ttl || entry.dev != dev || entry.ino != ino || !entry.modTime.Equal(modTime) {
 		c.lru.Remove(el)
 		delete(c.items, key)
 		c.misses.Add(1)
@@ -93,20 +99,94 @@ func (c *searchIndexCache) get(key indexKey, dev, ino uint64, modTime time.Time)
 	}
 	c.lru.MoveToFront(el)
 	c.hits.Add(1)
-	return snap
+	return entry
 }
 
-func (c *searchIndexCache) put(snap *indexSnapshot) {
+// getAncestorSubtree looks for an unexpired, non-truncated ancestor snapshot
+// whose recorded (dev, ino, mtimeNs, ctimeNs) for dirKey still match disk.
+func (c *searchIndexCache) getAncestorSubtree(rootPath string, dir []string, dev, ino uint64, mtimeNs, ctimeNs int64) (*compactSnapshot, int32, bool) {
+	if len(dir) == 0 {
+		return nil, -1, false
+	}
+	dirKey := strings.Join(dir, "/")
+	now := c.now()
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if el, ok := c.items[snap.key]; ok {
-		el.Value = snap
+	for prefixLen := len(dir) - 1; prefixLen >= 0; prefixLen-- {
+		ancKey := indexKey{
+			rootPath: rootPath,
+			dirKey:   strings.Join(dir[:prefixLen], "/"),
+		}
+		el, ok := c.items[ancKey]
+		if !ok {
+			continue
+		}
+		entry := el.Value.(*indexSnapshot)
+		if now.Sub(entry.builtAt) >= c.ttl {
+			c.lru.Remove(el)
+			delete(c.items, ancKey)
+			continue
+		}
+		if entry.snap == nil || entry.snap.truncated {
+			continue
+		}
+		scopeIdx, exists := entry.snap.dirMap[dirKey]
+		if !exists {
+			continue
+		}
+		sd := entry.snap.dirs[scopeIdx]
+		if sd.dev != dev || sd.ino != ino || sd.mtimeNs != mtimeNs || sd.ctimeNs != ctimeNs || !sd.complete {
+			continue
+		}
+		c.lru.MoveToFront(el)
+		c.hits.Add(1)
+		return entry.snap, scopeIdx, true
+	}
+	return nil, -1, false
+}
+
+// peek checks whether an unexpired cached snapshot (exact or ancestor) already
+// covers (root, dir) without triggering a build.
+func (c *searchIndexCache) peek(ctx context.Context, root *os.Root, dir []string) (*compactSnapshot, int32, bool) {
+	if root == nil {
+		return nil, -1, false
+	}
+	f, err := open(ctx, root, dir)
+	if err != nil {
+		return nil, -1, false
+	}
+	var st unix.Stat_t
+	statErr := unix.Fstat(int(f.Fd()), &st)
+	f.Close()
+	if statErr != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return nil, -1, false
+	}
+	dev := uint64(st.Dev)
+	ino := uint64(st.Ino)
+	mtimeNs, ctimeNs := statTimesNs(&st)
+	modTime := time.Unix(st.Mtim.Sec, st.Mtim.Nsec)
+	rootPath := filepath.Clean(root.Name())
+	key := indexKey{rootPath: rootPath, dirKey: strings.Join(dir, "/")}
+
+	if entry := c.get(key, dev, ino, modTime); entry != nil && entry.snap != nil {
+		return entry.snap, 0, true
+	}
+	return c.getAncestorSubtree(rootPath, dir, dev, ino, mtimeNs, ctimeNs)
+}
+
+func (c *searchIndexCache) put(entry *indexSnapshot) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if el, ok := c.items[entry.key]; ok {
+		el.Value = entry
 		c.lru.MoveToFront(el)
 		return
 	}
-	el := c.lru.PushFront(snap)
-	c.items[snap.key] = el
+	el := c.lru.PushFront(entry)
+	c.items[entry.key] = el
 	for c.lru.Len() > c.maxSize {
 		back := c.lru.Back()
 		if back == nil {
@@ -118,191 +198,165 @@ func (c *searchIndexCache) put(snap *indexSnapshot) {
 	}
 }
 
-func (c *searchIndexCache) search(ctx context.Context, root *os.Root, dir []string, q string, wildcard bool, allow func([]string) bool) ([]Hit, bool, error) {
+func (c *searchIndexCache) getOrBuild(ctx context.Context, root *os.Root, dir []string) (*compactSnapshot, int32, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, -1, false, err
+	}
 	f, err := open(ctx, root, dir)
 	if err != nil {
-		return nil, false, err
+		return nil, -1, false, err
 	}
-	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		f.Close()
+		return nil, -1, false, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		f.Close()
+		return nil, -1, false, nil
+	}
 
-	info, err := f.Stat()
-	if err != nil || !info.IsDir() {
-		return nil, false, nil
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return nil, false, nil
-	}
 	dev := uint64(st.Dev)
 	ino := uint64(st.Ino)
-	modTime := info.ModTime()
+	mtimeNs, ctimeNs := statTimesNs(&st)
+	modTime := time.Unix(st.Mtim.Sec, st.Mtim.Nsec)
+	rootPath := filepath.Clean(root.Name())
 	key := indexKey{
-		rootPath: root.Name(),
+		rootPath: rootPath,
 		dirKey:   strings.Join(dir, "/"),
 	}
 
-	snap := c.get(key, dev, ino, modTime)
-	if snap == nil {
-		entries, cacheable, buildErr := buildIndexSnapshot(ctx, f, dir)
-		if buildErr != nil {
-			return nil, false, buildErr
-		}
-		if !cacheable {
-			return nil, false, nil
-		}
-		snap = &indexSnapshot{
-			key:     key,
-			dev:     dev,
-			ino:     ino,
-			modTime: modTime,
-			builtAt: c.now(),
-			entries: entries,
-		}
-		c.builds.Add(1)
-		c.put(snap)
+	if entry := c.get(key, dev, ino, modTime); entry != nil && entry.snap != nil {
+		f.Close()
+		return entry.snap, 0, true, nil
+	}
+	if snap, scopeIdx, ok := c.getAncestorSubtree(rootPath, dir, dev, ino, mtimeNs, ctimeNs); ok {
+		f.Close()
+		return snap, scopeIdx, true, nil
 	}
 
-	hits := []Hit{}
-	entries := snap.entries
-	for i := 0; i < len(entries); {
-		if i&255 == 0 {
-			if err := ctx.Err(); err != nil {
-				return nil, false, err
-			}
+	// Ref-counted singleflight build so concurrent requests share one walk and
+	// cancelling one waiter does not abort the walk for other active waiters.
+	c.mu.Lock()
+	if el, ok := c.items[key]; ok {
+		entry := el.Value.(*indexSnapshot)
+		if c.now().Sub(entry.builtAt) < c.ttl && entry.dev == dev && entry.ino == ino && entry.modTime.Equal(modTime) && entry.snap != nil {
+			c.lru.MoveToFront(el)
+			c.hits.Add(1)
+			c.mu.Unlock()
+			f.Close()
+			return entry.snap, 0, true, nil
 		}
-		e := entries[i]
-		if !allow(e.relPath) {
-			if e.directory {
-				i = e.skipTo
-			} else {
-				i++
-			}
-			continue
-		}
-		match := strings.Contains(e.lowerName, q)
-		if wildcard {
-			match, _ = path.Match(q, e.lowerName)
-		}
-		if match {
-			p := make([]string, len(e.relPath))
-			copy(p, e.relPath)
-			hits = append(hits, Hit{
-				Path:      p,
-				Name:      e.name,
-				Directory: e.directory,
-				Size:      e.size,
-			})
-			if len(hits) >= maxHits {
-				break
-			}
-		}
-		i++
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, false, err
+	call, joining := c.inflight[key]
+	if joining {
+		call.mu.Lock()
+		call.waiters++
+		call.mu.Unlock()
+		c.mu.Unlock()
+		f.Close()
+	} else {
+		buildCtx, cancel := context.WithCancel(context.Background())
+		call = &inflightCacheBuild{
+			waiters: 1,
+			cancel:  cancel,
+			done:    make(chan struct{}),
+		}
+		c.inflight[key] = call
+		maxEntries := c.effectiveMaxEntries()
+		nowFn := c.now
+		dirCopy := append([]string(nil), dir...)
+		c.mu.Unlock()
+
+		// Ownership of f transfers to the singleflight goroutine.
+		go func() {
+			defer f.Close()
+			defer cancel()
+			snap, _, _, buildErr := buildCompactSnapshot(buildCtx, f, rootPath, dirCopy, maxEntries, nowFn, nil, false, nil)
+			if buildErr == nil && snap != nil {
+				builtAt := nowFn()
+				snap.builtAt = builtAt
+				snap.updatedAt = builtAt
+				c.builds.Add(1)
+				c.put(&indexSnapshot{
+					key:     key,
+					dev:     dev,
+					ino:     ino,
+					modTime: modTime,
+					mtimeNs: mtimeNs,
+					ctimeNs: ctimeNs,
+					builtAt: builtAt,
+					snap:    snap,
+				})
+			}
+			call.snap = snap
+			call.err = buildErr
+			c.mu.Lock()
+			if c.inflight[key] == call {
+				delete(c.inflight, key)
+			}
+			c.mu.Unlock()
+			close(call.done)
+		}()
 	}
-	return hits, true, nil
+
+	select {
+	case <-call.done:
+		if call.err != nil {
+			if errors.Is(call.err, context.Canceled) && ctx.Err() != nil {
+				return nil, -1, false, ctx.Err()
+			}
+			return nil, -1, false, call.err
+		}
+		if call.snap == nil {
+			return nil, -1, false, nil
+		}
+		return call.snap, 0, true, nil
+	case <-ctx.Done():
+		call.mu.Lock()
+		call.waiters--
+		shouldCancel := call.waiters == 0
+		call.mu.Unlock()
+		if shouldCancel {
+			call.cancel()
+		}
+		return nil, -1, false, ctx.Err()
+	}
 }
 
-func buildIndexSnapshot(ctx context.Context, dir *os.File, parts []string) ([]indexEntry, bool, error) {
-	remaining := maxIndexEntries
-	entries := make([]indexEntry, 0, 64)
-	err := buildIndexSnapshotWalk(ctx, dir, parts, &remaining, &entries)
-	if errors.Is(err, errSnapshotTooLarge) {
-		return nil, false, nil
+func (c *searchIndexCache) searchDetailed(ctx context.Context, root *os.Root, opts SearchOptions, pq ParsedQuery) (SearchResult, bool, error) {
+	start := time.Now()
+	snap, scopeIdx, ok, err := c.getOrBuild(ctx, root, opts.Dir)
+	if err != nil {
+		return SearchResult{}, false, err
 	}
+	if !ok || snap == nil {
+		return SearchResult{Hits: []Hit{}, ElapsedMs: time.Since(start).Milliseconds()}, true, nil
+	}
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = maxHits
+	}
+	res, err := executeIndexedSearch(ctx, root, 0, snap, scopeIdx, opts, pq, limit, false, start)
+	if err != nil {
+		return SearchResult{}, false, err
+	}
+	return res, true, nil
+}
+
+// search is retained for internal callers and existing index_test.go tests.
+func (c *searchIndexCache) search(ctx context.Context, root *os.Root, dir []string, q string, _ bool, allow func([]string) bool) ([]Hit, bool, error) {
+	pq, err := ParseQuery(q)
 	if err != nil {
 		return nil, false, err
 	}
-	return entries, true, nil
-}
-
-func buildIndexSnapshotWalk(ctx context.Context, dir *os.File, parts []string, remaining *int, entries *[]indexEntry) error {
-	fd := int(dir.Fd())
-	for {
-		dirEntries, err := dir.ReadDir(128)
-		if err == io.EOF {
-			return ctx.Err()
-		}
-		if err != nil {
-			if errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrNotExist) {
-				return ctx.Err()
-			}
-			return err
-		}
-		for _, de := range dirEntries {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			(*remaining)--
-			if *remaining < 0 {
-				return errSnapshotTooLarge
-			}
-			name := de.Name()
-			p := append(parts[:len(parts):len(parts)], name)
-			if len(p) > 64 {
-				return errSnapshotTooLarge
-			}
-			if !valid(p) {
-				continue
-			}
-			var st unix.Stat_t
-			if err := unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-				if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
-					continue
-				}
-				return err
-			}
-			if os.FileMode(st.Mode).Perm() == 0 {
-				continue
-			}
-			switch st.Mode & unix.S_IFMT {
-			case unix.S_IFREG:
-				if len(*entries) >= maxIndexEntries {
-					return errSnapshotTooLarge
-				}
-				*entries = append(*entries, indexEntry{
-					name:      name,
-					lowerName: strings.ToLower(name),
-					relPath:   p,
-					directory: false,
-					size:      st.Size,
-				})
-			case unix.S_IFDIR:
-				sub, err := child(dir, name)
-				if err != nil {
-					if errors.Is(err, errUnsafe) || errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
-						continue
-					}
-					return err
-				}
-				subInfo, statErr := sub.Stat()
-				if statErr != nil || !subInfo.IsDir() || subInfo.Mode().Perm() == 0 {
-					sub.Close()
-					continue
-				}
-				if len(*entries) >= maxIndexEntries {
-					sub.Close()
-					return errSnapshotTooLarge
-				}
-				dirIdx := len(*entries)
-				*entries = append(*entries, indexEntry{
-					name:      name,
-					lowerName: strings.ToLower(name),
-					relPath:   p,
-					directory: true,
-					size:      subInfo.Size(),
-				})
-				walkErr := buildIndexSnapshotWalk(ctx, sub, p, remaining, entries)
-				sub.Close()
-				if walkErr != nil {
-					return walkErr
-				}
-				(*entries)[dirIdx].skipTo = len(*entries)
-			default:
-				// Safely skip symlinks, named pipes, sockets, and devices.
-				continue
-			}
-		}
+	res, ok, err := c.searchDetailed(ctx, root, SearchOptions{
+		Dir:   dir,
+		Query: q,
+		Allow: allow,
+	}, pq)
+	if err != nil || !ok {
+		return nil, ok, err
 	}
+	return res.Hits, true, nil
 }

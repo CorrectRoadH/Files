@@ -43,7 +43,7 @@ func openDB(ctx context.Context, driver, dsn string) (*sql.DB, error) {
 			return nil, err
 		}
 		f.Close()
-		u := url.URL{Scheme: "file", Path: dsn, RawQuery: "_foreign_keys=on&_busy_timeout=5000&_journal_mode=WAL&_txlock=immediate"}
+		u := url.URL{Scheme: "file", Path: dsn, RawQuery: "_foreign_keys=on&_busy_timeout=5000&_journal_mode=WAL&_synchronous=NORMAL&_txlock=immediate"}
 		dsn = u.String()
 	case "postgresql":
 		if !strings.HasPrefix(dsn, "postgres://") && !strings.HasPrefix(dsn, "postgresql://") {
@@ -60,6 +60,10 @@ func openDB(ctx context.Context, driver, dsn string) (*sql.DB, error) {
 	db.SetMaxOpenConns(8)
 	if driver == "sqlite3" {
 		db.SetMaxOpenConns(1)
+		if _, err := db.ExecContext(ctx, "PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;"); err != nil {
+			db.Close()
+			return nil, errors.New("cannot initialize Files database, check connection and schema privileges")
+		}
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err == nil {

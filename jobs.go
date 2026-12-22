@@ -25,16 +25,17 @@ CREATE INDEX IF NOT EXISTS files_jobs_owner ON files_jobs(username,created);`
 
 type report func(int, string)
 type job struct {
-	ID       string      `json:"id"`
-	Label    string      `json:"label"`
-	Status   string      `json:"status"`
-	Created  int64       `json:"created"`
-	Progress int         `json:"progress"`
-	Message  string      `json:"message"`
-	Result   *sdk.Result `json:"result,omitempty"`
-	Output   []string    `json:"output,omitempty"`
-	Retry    bool        `json:"retry"`
-	Plugin   string      `json:"plugin,omitempty"`
+	ID        string      `json:"id"`
+	Label     string      `json:"label"`
+	Status    string      `json:"status"`
+	Created   int64       `json:"created"`
+	Progress  int         `json:"progress"`
+	Message   string      `json:"message"`
+	Result    *sdk.Result `json:"result,omitempty"`
+	HasResult bool        `json:"hasResult,omitempty"`
+	Output    []string    `json:"output,omitempty"`
+	Retry     bool        `json:"retry"`
+	Plugin    string      `json:"plugin,omitempty"`
 }
 type jobRequest struct {
 	Invocation    *invocation     `json:"invocation,omitempty"`
@@ -89,13 +90,19 @@ func (q *jobQueue) save(ctx context.Context, user string, rec jobRecord, create 
 
 func (q *jobQueue) records(ctx context.Context, a account) ([]jobRecord, error) {
 	q.mu.Lock()
-	defer q.mu.Unlock()
+	liveBefore := make(map[string]struct{}, len(q.running))
+	for id := range q.running {
+		liveBefore[id] = struct{}{}
+	}
+	q.mu.Unlock()
+
 	rows, e := q.db.QueryContext(ctx, "SELECT data FROM files_jobs WHERE username=$1 ORDER BY created DESC,id DESC LIMIT 80", a.Username)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
 	out := []jobRecord{}
+	var suspectLive []int
 	for rows.Next() {
 		var raw string
 		var r jobRecord
@@ -118,16 +125,28 @@ func (q *jobQueue) records(ctx context.Context, a account) ([]jobRecord, error) 
 		} else if !a.allow(r.Request.Destination, "read") || !a.allow(r.Job.Output, "read") || slices.ContainsFunc(r.Request.Paths, func(path []string) bool { return !a.allow(path, "read") }) {
 			continue
 		}
-		if _, live := q.running[r.Job.ID]; !live && (r.Job.Status == "queued" || r.Job.Status == "running") {
-			// Replaying a partially committed mutation after an unclean shutdown
-			// could target a new file. Let the owner inspect and retry explicitly.
-			r.Job.Status = "interrupted"
-			r.Job.Message = "服务中断，请核对已完成的项目"
-			r.Job.Retry = true
+		if _, live := liveBefore[r.Job.ID]; !live && (r.Job.Status == "queued" || r.Job.Status == "running") {
+			suspectLive = append(suspectLive, len(out))
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(suspectLive) > 0 {
+		q.mu.Lock()
+		for _, idx := range suspectLive {
+			if _, live := q.running[out[idx].Job.ID]; !live {
+				// Replaying a partially committed mutation after an unclean shutdown
+				// could target a new file. Let the owner inspect and retry explicitly.
+				out[idx].Job.Status = "interrupted"
+				out[idx].Job.Message = "服务中断，请核对已完成的项目"
+				out[idx].Job.Retry = true
+			}
+		}
+		q.mu.Unlock()
+	}
+	return out, nil
 }
 func (s *server) queuePlugin(a account, in invocation, label string) (string, error) {
 	return s.enqueue(a, label, jobRequest{Invocation: &in, Root: a.Root})
@@ -397,6 +416,7 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 		Provider    string
 		LocationID  string
 		Revision    string
+		Summary     bool
 	}
 	if !decode(r, &in) {
 		badInput(w)
@@ -539,6 +559,10 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 		j := rec.Job
 		if op == "list" {
 			if len(list) < 40 || j.Status == "running" || j.Status == "queued" {
+				j.HasResult = j.Result != nil
+				if in.Summary {
+					j.Result = nil
+				}
 				list = append(list, j)
 			}
 			continue

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -73,6 +74,11 @@ type FS struct {
 	rootDirOffset int64 // FAT12/FAT16 only
 	fsInfoSec     uint32
 	nextFreeHint  uint32
+
+	// 64 KiB sector-aligned FAT window cache protected by f.mu.
+	fatWin    []byte
+	fatWinOff int64
+	fatWinLen int
 }
 
 // FormatFAT32 formats dev with a standard FAT16 (< 36 MiB) or FAT32 (>= 36 MiB)
@@ -439,41 +445,73 @@ func (f *FS) eocVal() uint32 {
 	}
 }
 
-func (f *FS) getFAT(c uint32) (uint32, error) {
+const fatWindowSize = 64 << 10
+
+func (f *FS) readFATWindow(off, size int64) ([]byte, error) {
+	if off < 0 || off+size > f.fatBytes {
+		return nil, ErrUnsupportedFS
+	}
+	if f.fatWinLen == 0 || off < f.fatWinOff || off+size > f.fatWinOff+int64(f.fatWinLen) {
+		winOff := (off / SectorSize) * SectorSize
+		winSize := min(int64(fatWindowSize), f.fatBytes-winOff)
+		if winSize < size {
+			return nil, ErrUnsupportedFS
+		}
+		if cap(f.fatWin) < int(winSize) {
+			f.fatWin = make([]byte, winSize)
+		} else {
+			f.fatWin = f.fatWin[:winSize]
+		}
+		if _, err := f.dev.ReadAt(f.fatWin, f.fatOffset+winOff); err != nil {
+			f.fatWinLen = 0
+			return nil, err
+		}
+		f.fatWinOff = winOff
+		f.fatWinLen = int(winSize)
+	}
+	rel := off - f.fatWinOff
+	return f.fatWin[rel : rel+size], nil
+}
+
+func (f *FS) getFATCached(c uint32) (uint32, error) {
 	if c < 2 || c >= f.totalClusters+2 {
 		return 0, ErrUnsupportedFS
 	}
 	switch f.fatBits {
 	case 32:
-		var b [4]byte
-		if _, err := f.dev.ReadAt(b[:], f.fatOffset+int64(c)*4); err != nil {
+		b, err := f.readFATWindow(int64(c)*4, 4)
+		if err != nil {
 			return 0, err
 		}
-		return binary.LittleEndian.Uint32(b[:]) & fat32Mask, nil
+		return binary.LittleEndian.Uint32(b) & fat32Mask, nil
 	case 12:
-		off := int64(c + c/2)
-		var b [2]byte
-		if _, err := f.dev.ReadAt(b[:], f.fatOffset+off); err != nil {
+		b, err := f.readFATWindow(int64(c+c/2), 2)
+		if err != nil {
 			return 0, err
 		}
-		v := uint32(binary.LittleEndian.Uint16(b[:]))
+		v := uint32(binary.LittleEndian.Uint16(b))
 		if c&1 == 1 {
 			return v >> 4, nil
 		}
 		return v & 0x0FFF, nil
 	default:
-		var b [2]byte
-		if _, err := f.dev.ReadAt(b[:], f.fatOffset+int64(c)*2); err != nil {
+		b, err := f.readFATWindow(int64(c)*2, 2)
+		if err != nil {
 			return 0, err
 		}
-		return uint32(binary.LittleEndian.Uint16(b[:])), nil
+		return uint32(binary.LittleEndian.Uint16(b)), nil
 	}
+}
+
+func (f *FS) getFAT(c uint32) (uint32, error) {
+	return f.getFATCached(c)
 }
 
 func (f *FS) setFAT(c, val uint32) error {
 	if c < 2 || c >= f.totalClusters+2 {
 		return ErrUnsupportedFS
 	}
+	f.fatWinLen = 0
 	switch f.fatBits {
 	case 32:
 		var cur [4]byte
@@ -633,15 +671,19 @@ func (f *FS) freeChain(start uint32) error {
 	if err != nil {
 		return err
 	}
+	if len(chain) == 0 {
+		return nil
+	}
+	batch := newFATBatch(f)
 	for _, c := range chain {
-		if err := f.setFAT(c, 0); err != nil {
+		if err := batch.setEntry(c, 0); err != nil {
 			return err
 		}
 		if c < f.nextFreeHint {
 			f.nextFreeHint = c
 		}
 	}
-	return nil
+	return batch.flush(false)
 }
 
 // FreeSpace scans the FAT table and returns (freeBytes, totalBytes).
@@ -1070,6 +1112,7 @@ func (r *FileReader) Read(p []byte) (int, error) {
 	if r.offset+want > r.size {
 		want = r.size - r.offset
 	}
+	const maxCoalesceBytes = int64(1 << 20)
 	cs := int64(r.fs.clusterSize)
 	written := 0
 	for want > 0 {
@@ -1078,7 +1121,14 @@ func (r *FileReader) Read(p []byte) (int, error) {
 			break
 		}
 		inClus := r.offset % cs
-		n := min(want, cs-inClus)
+		runCap := min(want, maxCoalesceBytes)
+		runLen := cs - inClus
+		endCi := ci
+		for runLen < runCap && endCi+1 < len(r.chain) && r.chain[endCi+1] == r.chain[endCi]+1 {
+			endCi++
+			runLen += cs
+		}
+		n := min(runCap, runLen)
 		got, err := r.fs.dev.ReadAt(p[written:written+int(n)], r.fs.clusterOffset(r.chain[ci])+inClus)
 		written += got
 		r.offset += int64(got)
@@ -1088,6 +1138,9 @@ func (r *FileReader) Read(p []byte) (int, error) {
 				return written, nil
 			}
 			return written, err
+		}
+		if got == 0 {
+			break
 		}
 	}
 	if written == 0 {
@@ -1343,6 +1396,293 @@ func (f *FS) markDeleted(d dirRef, e rawDirEntry) error {
 	return nil
 }
 
+const (
+	fatWriteMinBatchBytes = 64 << 10
+	fatWriteMaxBatchBytes = 1 << 20
+	fatFlushMaxRunBytes   = 256 << 10
+)
+
+type fatBatch struct {
+	f         *FS
+	dirty     map[uint32][]byte // FAT sector index (0..fatSz-1) -> 512B buffer
+	scanBuf   []byte            // 64 KiB sector-aligned FAT scan window
+	winSec    uint32            // first FAT sector loaded in scanBuf
+	winSecs   uint32            // number of FAT sectors loaded in scanBuf
+	cursor    uint32            // next cluster candidate to inspect
+	startHint uint32            // cluster where scan started
+	wrapped   bool              // true after cursor wraps to cluster 2
+	origHint  uint32            // saved f.nextFreeHint for rollback
+}
+
+func newFATBatch(f *FS) *fatBatch {
+	hint := f.nextFreeHint
+	if hint < 2 || hint >= f.totalClusters+2 {
+		hint = 2
+	}
+	return &fatBatch{
+		f:         f,
+		dirty:     make(map[uint32][]byte),
+		cursor:    hint,
+		startHint: hint,
+		origHint:  f.nextFreeHint,
+	}
+}
+
+func (b *fatBatch) loadScanWindow(secIdx uint32) error {
+	if secIdx >= b.f.fatSz {
+		return ErrUnsupportedFS
+	}
+	if b.winSecs > 0 && secIdx >= b.winSec && secIdx < b.winSec+b.winSecs {
+		return nil
+	}
+	const sectorsPerWindow = uint32(fatWindowSize / SectorSize)
+	secs := min(sectorsPerWindow, b.f.fatSz-secIdx)
+	if b.scanBuf == nil {
+		b.scanBuf = make([]byte, fatWindowSize)
+	}
+	nBytes := int64(secs) * SectorSize
+	if _, err := b.f.dev.ReadAt(b.scanBuf[:nBytes], b.f.fatOffset+int64(secIdx)*SectorSize); err != nil {
+		b.winSecs = 0
+		return err
+	}
+	b.winSec = secIdx
+	b.winSecs = secs
+	return nil
+}
+
+func (b *fatBatch) getDirtySector(secIdx uint32) ([]byte, error) {
+	if secIdx >= b.f.fatSz {
+		return nil, ErrUnsupportedFS
+	}
+	if sec, ok := b.dirty[secIdx]; ok {
+		return sec, nil
+	}
+	sec := make([]byte, SectorSize)
+	if b.winSecs > 0 && secIdx >= b.winSec && secIdx < b.winSec+b.winSecs {
+		off := int(secIdx-b.winSec) * SectorSize
+		copy(sec, b.scanBuf[off:off+SectorSize])
+	} else {
+		if _, err := b.f.dev.ReadAt(sec, b.f.fatOffset+int64(secIdx)*SectorSize); err != nil {
+			return nil, err
+		}
+	}
+	b.dirty[secIdx] = sec
+	return sec, nil
+}
+
+func (b *fatBatch) setEntry(c, val uint32) error {
+	if c < 2 || c >= b.f.totalClusters+2 {
+		return ErrUnsupportedFS
+	}
+	switch b.f.fatBits {
+	case 32:
+		byteOff := int64(c) * 4
+		secIdx := uint32(byteOff / SectorSize)
+		inSec := int(byteOff % SectorSize)
+		sec, err := b.getDirtySector(secIdx)
+		if err != nil {
+			return err
+		}
+		top := binary.LittleEndian.Uint32(sec[inSec:inSec+4]) & 0xF0000000
+		binary.LittleEndian.PutUint32(sec[inSec:inSec+4], top|(val&fat32Mask))
+		return nil
+	case 12:
+		pos := int64(c + c/2)
+		sec0Idx := uint32(pos / SectorSize)
+		in0 := int(pos % SectorSize)
+		sec0, err := b.getDirtySector(sec0Idx)
+		if err != nil {
+			return err
+		}
+		var lo, hi byte
+		lo = sec0[in0]
+		var sec1 []byte
+		if in0+1 < SectorSize {
+			hi = sec0[in0+1]
+		} else {
+			sec1, err = b.getDirtySector(sec0Idx + 1)
+			if err != nil {
+				return err
+			}
+			hi = sec1[0]
+		}
+		v := uint16(lo) | (uint16(hi) << 8)
+		if c&1 == 1 {
+			v = (v & 0x000F) | uint16((val&0x0FFF)<<4)
+		} else {
+			v = (v & 0xF000) | uint16(val&0x0FFF)
+		}
+		sec0[in0] = byte(v)
+		if in0+1 < SectorSize {
+			sec0[in0+1] = byte(v >> 8)
+		} else {
+			sec1[0] = byte(v >> 8)
+		}
+		return nil
+	default:
+		byteOff := int64(c) * 2
+		secIdx := uint32(byteOff / SectorSize)
+		inSec := int(byteOff % SectorSize)
+		sec, err := b.getDirtySector(secIdx)
+		if err != nil {
+			return err
+		}
+		binary.LittleEndian.PutUint16(sec[inSec:inSec+2], uint16(val))
+		return nil
+	}
+}
+
+func (b *fatBatch) allocN(need int) ([]uint32, error) {
+	if need <= 0 {
+		return nil, nil
+	}
+	out := make([]uint32, 0, need)
+	limit := b.f.totalClusters + 2
+
+	if b.f.fatBits == 12 {
+		for len(out) < need {
+			passEnd := limit
+			if b.wrapped {
+				passEnd = b.startHint
+			}
+			if b.cursor >= passEnd {
+				if !b.wrapped {
+					b.wrapped = true
+					b.cursor = 2
+					continue
+				}
+				return nil, ErrNoSpace
+			}
+			c := b.cursor
+			b.cursor++
+			v, err := b.f.getFAT(c)
+			if err != nil {
+				return nil, err
+			}
+			if v == 0 {
+				out = append(out, c)
+			}
+		}
+		return out, nil
+	}
+
+	entrySz := uint32(2)
+	if b.f.fatBits == 32 {
+		entrySz = 4
+	}
+	entriesPerSec := uint32(SectorSize) / entrySz
+
+	for len(out) < need {
+		passEnd := limit
+		if b.wrapped {
+			passEnd = b.startHint
+		}
+		if b.cursor >= passEnd {
+			if !b.wrapped {
+				b.wrapped = true
+				b.cursor = 2
+				continue
+			}
+			return nil, ErrNoSpace
+		}
+		secIdx := b.cursor / entriesPerSec
+		if err := b.loadScanWindow(secIdx); err != nil {
+			return nil, err
+		}
+		winBase := b.winSec * entriesPerSec
+		scanEnd := min(passEnd, (b.winSec+b.winSecs)*entriesPerSec)
+		c := b.cursor
+		for c < scanEnd && len(out) < need {
+			bufOff := (c - winBase) * entrySz
+			var v uint32
+			if b.f.fatBits == 32 {
+				v = binary.LittleEndian.Uint32(b.scanBuf[bufOff:bufOff+4]) & fat32Mask
+			} else {
+				v = uint32(binary.LittleEndian.Uint16(b.scanBuf[bufOff : bufOff+2]))
+			}
+			if v == 0 {
+				out = append(out, c)
+			}
+			c++
+		}
+		b.cursor = c
+	}
+	return out, nil
+}
+
+func (b *fatBatch) flush(updateHint bool) error {
+	if len(b.dirty) == 0 {
+		return nil
+	}
+	b.f.fatWinLen = 0
+	secs := make([]uint32, 0, len(b.dirty))
+	for secIdx := range b.dirty {
+		secs = append(secs, secIdx)
+	}
+	slices.Sort(secs)
+
+	const maxRunSecs = fatFlushMaxRunBytes / SectorSize
+	var runBuf []byte
+	for i := 0; i < len(secs); {
+		startSec := secs[i]
+		runLen := 1
+		for i+runLen < len(secs) && runLen < maxRunSecs && secs[i+runLen] == startSec+uint32(runLen) {
+			runLen++
+		}
+		var runData []byte
+		if runLen == 1 {
+			runData = b.dirty[startSec]
+		} else {
+			needBytes := runLen * SectorSize
+			if cap(runBuf) < needBytes {
+				runBuf = make([]byte, needBytes)
+			}
+			runData = runBuf[:needBytes]
+			for k := 0; k < runLen; k++ {
+				copy(runData[k*SectorSize:(k+1)*SectorSize], b.dirty[startSec+uint32(k)])
+			}
+		}
+		for fatIdx := uint32(0); fatIdx < b.f.numFATs; fatIdx++ {
+			off := b.f.fatOffset + int64(fatIdx)*b.f.fatBytes + int64(startSec)*SectorSize
+			if _, err := b.f.dev.WriteAt(runData, off); err != nil {
+				return err
+			}
+		}
+		i += runLen
+	}
+	if updateHint {
+		next := b.cursor
+		if next < 2 || next >= b.f.totalClusters+2 {
+			next = 2
+		}
+		b.f.nextFreeHint = next
+	}
+	return nil
+}
+
+func (b *fatBatch) rollbackFlushed(chain []uint32) {
+	if len(chain) == 0 {
+		return
+	}
+	rb := newFATBatch(b.f)
+	for _, c := range chain {
+		_ = rb.setEntry(c, 0)
+	}
+	_ = rb.flush(false)
+	b.f.nextFreeHint = b.origHint
+}
+
+func alignedBatchSize(clusterSize uint32, target int) int {
+	cs := int(clusterSize)
+	if cs <= 0 {
+		return target
+	}
+	if target <= cs {
+		return cs
+	}
+	return (target / cs) * cs
+}
+
 // WriteFile creates or overwrites a file inside dir with contents from r.
 func (f *FS) WriteFile(dirPath []string, name string, r io.Reader, overwrite bool) (Entry, error) {
 	f.mu.Lock()
@@ -1373,74 +1713,104 @@ func (f *FS) WriteFile(dirPath []string, name string, r io.Reader, overwrite boo
 		}
 	}
 
-	// Stream reader into freshly allocated cluster chain.
-	buf := make([]byte, f.clusterSize)
-	var chain []uint32
+	// Stream reader into batched cluster allocations with coalesced contiguous
+	// data writes and single-pass dirty FAT sector flush. On any read/space/I/O
+	// error before flush, the on-disk FAT remains completely unmodified.
+	cs := int(f.clusterSize)
+	maxBatch := alignedBatchSize(f.clusterSize, fatWriteMaxBatchBytes)
+	bufSize := alignedBatchSize(f.clusterSize, fatWriteMinBatchBytes)
+	buf := make([]byte, bufSize)
+
+	batch := newFATBatch(f)
+	var allClusters []uint32
+	var lastCluster uint32
 	var totalWritten int64
+
 	for {
 		n, rerr := io.ReadFull(r, buf)
+		if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
+			return Entry{}, rerr
+		}
 		if n > 0 {
 			if totalWritten+int64(n) > 0xFFFFFFFF {
-				_ = f.freeChainSlice(chain)
 				return Entry{}, ErrNoSpace
 			}
-			c, err := f.allocCluster()
+			needClusters := (n + cs - 1) / cs
+			paddedLen := needClusters * cs
+			if n < paddedLen {
+				clear(buf[n:paddedLen])
+			}
+			clusters, err := batch.allocN(needClusters)
 			if err != nil {
-				_ = f.freeChainSlice(chain)
 				return Entry{}, err
 			}
-			if n < len(buf) {
-				clear(buf[n:])
+			// Coalesce contiguous runs of clusters into single WriteAt calls.
+			for i := 0; i < len(clusters); {
+				runStart := i
+				for i+1 < len(clusters) && clusters[i+1] == clusters[i]+1 {
+					i++
+				}
+				runLen := i - runStart + 1
+				dataSlice := buf[runStart*cs : (runStart+runLen)*cs]
+				if _, err := f.dev.WriteAt(dataSlice, f.clusterOffset(clusters[runStart])); err != nil {
+					return Entry{}, err
+				}
+				i++
 			}
-			if _, err := f.dev.WriteAt(buf, f.clusterOffset(c)); err != nil {
-				_ = f.setFAT(c, 0)
-				_ = f.freeChainSlice(chain)
-				return Entry{}, err
-			}
-			if len(chain) > 0 {
-				if err := f.setFAT(chain[len(chain)-1], c); err != nil {
-					_ = f.setFAT(c, 0)
-					_ = f.freeChainSlice(chain)
+			// Record cluster chain links in memory (dirty FAT sector map).
+			if lastCluster != 0 {
+				if err := batch.setEntry(lastCluster, clusters[0]); err != nil {
 					return Entry{}, err
 				}
 			}
-			chain = append(chain, c)
+			for i := 0; i < len(clusters)-1; i++ {
+				if err := batch.setEntry(clusters[i], clusters[i+1]); err != nil {
+					return Entry{}, err
+				}
+			}
+			if err := batch.setEntry(clusters[len(clusters)-1], f.eocVal()); err != nil {
+				return Entry{}, err
+			}
+			lastCluster = clusters[len(clusters)-1]
+			allClusters = append(allClusters, clusters...)
 			totalWritten += int64(n)
 		}
 		if errors.Is(rerr, io.EOF) || errors.Is(rerr, io.ErrUnexpectedEOF) {
 			break
 		}
-		if rerr != nil {
-			_ = f.freeChainSlice(chain)
-			return Entry{}, rerr
+		// Ramp batch buffer up to 1 MiB for larger streams.
+		if len(buf) < maxBatch {
+			nextSize := min(maxBatch, len(buf)*4)
+			nextSize = alignedBatchSize(f.clusterSize, nextSize)
+			if nextSize > len(buf) {
+				buf = make([]byte, nextSize)
+			}
 		}
 	}
 
+	if err := batch.flush(len(allClusters) > 0); err != nil {
+		batch.rollbackFlushed(allClusters)
+		return Entry{}, err
+	}
+
 	firstClus := uint32(0)
-	if len(chain) > 0 {
-		firstClus = chain[0]
+	if len(allClusters) > 0 {
+		firstClus = allClusters[0]
 	}
 	now := time.Now().UTC()
 	if old != nil {
 		if err := f.markDeleted(dir, *old); err != nil {
-			_ = f.freeChainSlice(chain)
+			batch.rollbackFlushed(allClusters)
 			return Entry{}, err
 		}
 		_ = f.freeChain(old.cluster)
 	}
 	if err := f.insertDirEntries(dir, name, attrArchive, firstClus, uint32(totalWritten), now); err != nil {
-		_ = f.freeChainSlice(chain)
+		batch.rollbackFlushed(allClusters)
 		return Entry{}, err
 	}
 	_ = f.dev.Sync()
 	return Entry{Name: name, Size: totalWritten, Modified: now}, nil
-}
-
-func (f *FS) freeChainSlice(chain []uint32) error {
-	for _, c := range chain {
-		_ = f.setFAT(c, 0)
-	}
-	return nil
 }
 
 // Mkdir creates a new directory at path.

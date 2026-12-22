@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -49,9 +50,13 @@ func rawThumbnail(ctx context.Context, file *os.File) ([]byte, error) {
 	}
 	buf = buf[:n]
 
-	var best image.Image
-	var bestArea int
-	// Scan for JPEG SOI markers (0xFF 0xD8 0xFF) and decode embedded previews safely.
+	type rawCandidate struct {
+		off  int
+		area int
+	}
+	var candidates []rawCandidate
+	// Scan for JPEG SOI markers (0xFF 0xD8 0xFF) via DecodeConfig first so tiny
+	// EXIF thumbnails are never decoded when a larger embedded preview exists.
 	for i := 0; i+3 < len(buf); i++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -63,18 +68,21 @@ func rawThumbnail(ctx context.Context, file *os.File) ([]byte, error) {
 		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageDim || cfg.Height > maxImageDim || int64(cfg.Width)*int64(cfg.Height) > maxImagePixel {
 			continue
 		}
-		area := cfg.Width * cfg.Height
-		if area <= bestArea {
-			continue
-		}
-		img, err := jpeg.Decode(bytes.NewReader(buf[i:]))
-		if err != nil {
-			continue
-		}
-		best = img
-		bestArea = area
+		candidates = append(candidates, rawCandidate{off: i, area: cfg.Width * cfg.Height})
 		// A preview >= 1024px wide is already plenty for a 384px thumbnail.
 		if cfg.Width >= 1024 || cfg.Height >= 1024 {
+			break
+		}
+	}
+	slices.SortFunc(candidates, func(a, b rawCandidate) int { return b.area - a.area })
+	var best image.Image
+	for _, c := range candidates {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		img, err := jpeg.Decode(bytes.NewReader(buf[c.off:]))
+		if err == nil {
+			best = img
 			break
 		}
 	}

@@ -73,12 +73,30 @@ func Counts(root *os.Root, dirPath []string, names []string) map[string]int {
 		return nil
 	}
 	defer base.Close()
-	out := make(map[string]int)
+	dirEntries, err := base.ReadDir(-1)
+	if err != nil || len(dirEntries) == 0 {
+		return nil
+	}
+	existing := make(map[string]struct{}, len(dirEntries))
+	for _, e := range dirEntries {
+		// Accept DT_UNKNOWN (Type()==0) as well as directories for FUSE mounts.
+		if e.IsDir() || e.Type() == 0 {
+			existing[e.Name()] = struct{}{}
+		}
+	}
+	if len(existing) == 0 {
+		return nil
+	}
+	out := make(map[string]int, min(len(existing), len(names)))
 	for _, name := range names {
 		if !fsroot.Segment(name) || strings.HasPrefix(name, ".files-") {
 			continue
 		}
-		sub, err := historyDir(base, digest(name), false)
+		key := digest(name)
+		if _, ok := existing[key]; !ok {
+			continue
+		}
+		sub, err := historyDir(base, key, false)
 		if err != nil {
 			continue
 		}

@@ -403,3 +403,40 @@ func TestAdminResetPasswordAndTOTP(t *testing.T) {
 	f.post("login", object{"user": "alice", "password": password}, 401)
 	f.post("login", object{"user": "alice", "password": nextPass}, 200)
 }
+
+func TestActivityPruningAndReadOnlyList(t *testing.T) {
+	f := setup(t)
+	origMax := maxActivityRows
+	maxActivityRows = 10
+	t.Cleanup(func() { maxActivityRows = origMax })
+
+	admin := f.login("admin")
+	tx, err := f.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 25 {
+		if err := audit(t.Context(), tx, "admin", "action-"+string(rune('a'+(i%26)))); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	var count int
+	if err := f.db.QueryRow("SELECT count(*) FROM files_activity").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 10 {
+		t.Fatalf("expected files_activity pruned to 10 rows, got %d", count)
+	}
+
+	// Read-only account/list and admin/list succeed cleanly without s.write.
+	f.post("account/list", object{}, 200, admin)
+	w := f.post("admin/list", object{}, 200, admin)
+	if !strings.Contains(w.Body.String(), `"users"`) || !strings.Contains(w.Body.String(), `"events"`) {
+		t.Fatalf("unexpected admin/list payload: %s", w.Body.String())
+	}
+}

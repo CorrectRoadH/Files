@@ -1,9 +1,14 @@
 package media
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -100,5 +105,72 @@ func TestThumbCacheKeyTracksRewrites(t *testing.T) {
 	}
 	if after, ok := cacheKey(f, "image.png"); !ok || after == before {
 		t.Fatal("stale cache key")
+	}
+}
+
+func TestThumbCachePinnedRootEnvSwitchAndSingleflight(t *testing.T) {
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+	t.Setenv("FILES_ROOT", "")
+	t.Setenv("FILES_CACHE_DIR", dir1)
+
+	key := strings.Repeat("c", 64) + ".png"
+	writeThumbCache(key, []byte("from-dir1"))
+	if b, ok := readThumbCache(key); !ok || string(b) != "from-dir1" {
+		t.Fatalf("expected hit from dir1, got ok=%v data=%q", ok, b)
+	}
+
+	// Switching FILES_CACHE_DIR transparently invalidates the cached *os.Root.
+	t.Setenv("FILES_CACHE_DIR", dir2)
+	if _, ok := readThumbCache(key); ok {
+		t.Fatal("stale cached root leaked hit across FILES_CACHE_DIR switch")
+	}
+	writeThumbCache(key, []byte("from-dir2"))
+	if b, ok := readThumbCache(key); !ok || string(b) != "from-dir2" {
+		t.Fatalf("expected hit from dir2, got ok=%v data=%q", ok, b)
+	}
+
+	// Singleflight concurrency + ReadThumbCache miss -> Thumbnail dedup on a RAW image.
+	var rawBuf bytes.Buffer
+	rawBuf.WriteString("II*\x00RAWHEADER")
+	srcImg := image.NewRGBA(image.Rect(0, 0, 400, 200))
+	for y := range 200 {
+		for x := range 400 {
+			srcImg.Set(x, y, color.RGBA{R: 50, G: 150, B: 220, A: 255})
+		}
+	}
+	if err := jpeg.Encode(&rawBuf, srcImg, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatal(err)
+	}
+	f := fixture(t, "")
+	if _, err := f.Write(rawBuf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := ReadThumbCache(f, "shot.dng"); ok {
+		t.Fatal("expected initial cache miss")
+	}
+	const workers = 8
+	results := make([][]byte, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = Thumbnail(t.Context(), f, "shot.dng")
+		}(i)
+	}
+	wg.Wait()
+	for i := range workers {
+		if errs[i] != nil || len(results[i]) == 0 {
+			t.Fatalf("worker %d failed: err=%v len=%d", i, errs[i], len(results[i]))
+		}
+		if !bytes.Equal(results[i], results[0]) {
+			t.Fatalf("worker %d received inconsistent thumbnail bytes", i)
+		}
+	}
+	if cached, ok := ReadThumbCache(f, "shot.dng"); !ok || !bytes.Equal(cached, results[0]) {
+		t.Fatal("expected populated cache after singleflight")
 	}
 }

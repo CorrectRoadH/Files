@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -197,33 +198,120 @@ func Inspect(ctx context.Context, file *os.File, name string) (Info, error) {
 	return Info{Format: probe.Format.Name, Duration: duration, Streams: probe.Streams}, nil
 }
 
+type thumbFlight struct {
+	mu      sync.Mutex
+	waiters int
+	cancel  context.CancelFunc
+	done    chan struct{}
+	data    []byte
+	err     error
+}
+
+var (
+	thumbFlightMu sync.Mutex
+	thumbFlights  = make(map[string]*thumbFlight)
+)
+
+func renderThumbnail(ctx context.Context, file *os.File, name string) ([]byte, error) {
+	switch {
+	case strings.EqualFold(filepath.Ext(name), ".pdf"):
+		return pdfThumbnail(ctx, file)
+	case strings.EqualFold(filepath.Ext(name), ".epub"):
+		return epubThumbnail(ctx, file)
+	case isRAW(name):
+		return rawThumbnail(ctx, file)
+	default:
+		return runWithPool(ctx, slots, file, sniffDemuxer(file, name), "ffmpeg", 2<<20, "-map", "0:v:0", "-frames:v", "1",
+			"-vf", "scale=384:384:force_original_aspect_ratio=decrease", "-pix_fmt", "rgb24", "-threads", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1")
+	}
+}
+
 func Thumbnail(ctx context.Context, file *os.File, name string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	key, cacheable := cacheKey(file, name)
-	if cacheable {
+	if !cacheable {
+		return renderThumbnail(ctx, file, name)
+	}
+
+	// Skip redundant second disk Lstat when caller (e.g. file_api.go) just
+	// missed on ReadThumbCache for this exact key moments ago.
+	if !consumeRecentMiss(key) {
 		if cached, ok := readThumbCache(key); ok {
 			return cached, nil
 		}
 	}
-	var data []byte
-	var err error
-	switch {
-	case strings.EqualFold(filepath.Ext(name), ".pdf"):
-		data, err = pdfThumbnail(ctx, file)
-	case strings.EqualFold(filepath.Ext(name), ".epub"):
-		data, err = epubThumbnail(ctx, file)
-	case isRAW(name):
-		data, err = rawThumbnail(ctx, file)
-	default:
-		data, err = runWithPool(ctx, slots, file, sniffDemuxer(file, name), "ffmpeg", 2<<20, "-map", "0:v:0", "-frames:v", "1",
-			"-vf", "scale=384:384:force_original_aspect_ratio=decrease", "-pix_fmt", "rgb24", "-threads", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1")
+
+	// Per-cacheKey ref-counted singleflight so concurrent misses never run
+	// duplicate ffmpeg/pdftoppm/RAW decodes while remaining safe when individual
+	// callers cancel and close their *os.File.
+	thumbFlightMu.Lock()
+	flight, joining := thumbFlights[key]
+	if joining {
+		flight.mu.Lock()
+		flight.waiters++
+		flight.mu.Unlock()
+		thumbFlightMu.Unlock()
+	} else {
+		// Open an independent open-file description so the background flight
+		// stays valid even if caller 1 cancels and closes file while caller 2 waits.
+		ownFile, openErr := os.Open("/proc/self/fd/" + strconv.FormatUint(uint64(file.Fd()), 10))
+		runtime.KeepAlive(file)
+		if openErr != nil {
+			thumbFlightMu.Unlock()
+			data, err := renderThumbnail(ctx, file, name)
+			if err == nil {
+				writeThumbCache(key, data)
+			}
+			return data, err
+		}
+		workCtx, cancel := context.WithCancel(context.Background())
+		flight = &thumbFlight{
+			waiters: 1,
+			cancel:  cancel,
+			done:    make(chan struct{}),
+		}
+		thumbFlights[key] = flight
+		thumbFlightMu.Unlock()
+
+		go func() {
+			defer ownFile.Close()
+			defer cancel()
+			data, err := renderThumbnail(workCtx, ownFile, name)
+			if err == nil {
+				writeThumbCache(key, data)
+			}
+			flight.data = data
+			flight.err = err
+			thumbFlightMu.Lock()
+			if thumbFlights[key] == flight {
+				delete(thumbFlights, key)
+			}
+			thumbFlightMu.Unlock()
+			close(flight.done)
+		}()
 	}
-	if err == nil && cacheable {
-		writeThumbCache(key, data)
+
+	select {
+	case <-flight.done:
+		if flight.err != nil {
+			if errors.Is(flight.err, context.Canceled) && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, flight.err
+		}
+		return flight.data, nil
+	case <-ctx.Done():
+		flight.mu.Lock()
+		flight.waiters--
+		shouldCancel := flight.waiters == 0
+		flight.mu.Unlock()
+		if shouldCancel {
+			flight.cancel()
+		}
+		return nil, ctx.Err()
 	}
-	return data, err
 }
 
 // Subtitle selects a global stream index. Only -1 accepts a standalone subtitle.

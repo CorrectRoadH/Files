@@ -937,7 +937,7 @@
       "icon": "tag",
       "version": "1.0.0",
       "file": "apps/file-notes/index.ts",
-      "sha256": "67a68c100ebb390324bd8ee177b27fc578857311b1178bb98a9d5d2fca9fb545",
+      "sha256": "070bcc8299bf10f45622f29765ff4c6df67e892b437342b2fbc05e3653a8ea5d",
       "permissions": [
         "collections",
         "events"

@@ -53,11 +53,13 @@ function source(
   name: string,
   track?: number,
   mediaQuery?: { provider: string; location: string },
+  version?: string,
 ) {
   const query = new URLSearchParams({ path: JSON.stringify([...directory, name]) });
   if (track !== undefined) query.set('track', String(track));
   if (mediaQuery?.provider) query.set('provider', mediaQuery.provider);
   if (mediaQuery?.location) query.set('location', mediaQuery.location);
+  if (version) query.set('v', version);
   return '/api/media/' + route + '?' + query;
 }
 function size(bytes: number) {
@@ -90,9 +92,10 @@ function describe(info: Info) {
 function Preview(props: Props & { src: string; move: (delta: number) => void }) {
   const type = kind(props.entry.name);
   const [info, setInfo] = createSignal<Info>();
+  const [dimensions, setDimensions] = createSignal<{ width: number; height: number }>();
   const [notice, setNotice] = createSignal('');
   onMount(() => {
-    if (!type || type === 'pdf' || props.mediaQuery?.provider) return;
+    if (!type || type === 'pdf' || type === 'image' || props.mediaQuery?.provider) return;
     const controller = new AbortController();
     onCleanup(() => controller.abort());
     fetch(source('info', props.directory, props.entry.name, undefined, props.mediaQuery), {
@@ -115,7 +118,12 @@ function Preview(props: Props & { src: string; move: (delta: number) => void }) 
       <div class="mv-stage">
         <Switch fallback={<p>不支持此格式</p>}>
           <Match when={type === 'image'}>
-            <Photo name={props.entry.name} src={props.src} move={props.move} />
+            <Photo
+              name={props.entry.name}
+              src={props.src}
+              move={props.move}
+              onDimensions={(width, height) => setDimensions({ width, height })}
+            />
           </Match>
           <Match when={type === 'pdf'}>
             <iframe
@@ -151,6 +159,7 @@ function Preview(props: Props & { src: string; move: (delta: number) => void }) 
       </div>
       <div class="mv-details" aria-live="polite">
         {size(props.entry.size)}
+        <Show when={dimensions()}>{(d) => ` · ${d().width} × ${d().height}`}</Show>
         <Show when={info()}>{(data) => ' · ' + describe(data())}</Show>
         {notice() && ' · ' + notice()}
         {type === 'pdf' && ' · 如浏览器无法显示安全预览，请下载后阅读'}
@@ -186,8 +195,16 @@ function Thumbnail(props: {
     >
       <img
         loading="lazy"
+        decoding="async"
         alt=""
-        src={source('thumbnail', props.directory, props.item.name, undefined, props.mediaQuery)}
+        src={source(
+          'thumbnail',
+          props.directory,
+          props.item.name,
+          undefined,
+          props.mediaQuery,
+          props.item.version,
+        )}
         onError={() => setFailed(true)}
       />
     </Show>

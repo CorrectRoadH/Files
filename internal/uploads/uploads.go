@@ -305,7 +305,7 @@ func (m *Manager) Append(ctx context.Context, user string, rootScope []string, i
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return Session{}, err
 	}
-	n, err := io.Copy(f, io.LimitReader(&ctxReader{ctx: ctx, r: body}, remaining+1))
+	n, err := copyWithPool(ctx, f, body, remaining+1)
 	if err != nil {
 		_ = f.Truncate(offset)
 		return Session{}, err
@@ -456,7 +456,7 @@ func (m *Manager) Complete(ctx context.Context, user string, rootScope []string,
 		dstFile.Close()
 		return nil, ErrNotFound
 	}
-	n, copyErr := io.Copy(dstFile, io.LimitReader(&ctxReader{ctx: ctx, r: srcFile}, snap.Size+1))
+	n, copyErr := copyWithPool(ctx, dstFile, srcFile, snap.Size+1)
 	srcFile.Close()
 	syncErr := dstFile.Sync()
 	closeErr := dstFile.Close()
@@ -524,6 +524,27 @@ func ensureDirs(root *os.Root, parts []string) (*os.Root, error) {
 		dir = next
 	}
 	return dir, nil
+}
+
+const copyBufSize = 1 << 20 // 1 MiB
+
+var copyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, copyBufSize)
+		return &b
+	},
+}
+
+// writerOnly hides *os.File's io.ReaderFrom implementation so io.CopyBuffer
+// actually uses our pooled 1 MiB buffer instead of falling back to 32 KiB.
+type writerOnly struct {
+	io.Writer
+}
+
+func copyWithPool(ctx context.Context, dst io.Writer, src io.Reader, limit int64) (int64, error) {
+	bufPtr := copyBufPool.Get().(*[]byte)
+	defer copyBufPool.Put(bufPtr)
+	return io.CopyBuffer(writerOnly{dst}, io.LimitReader(&ctxReader{ctx: ctx, r: src}, limit), *bufPtr)
 }
 
 type ctxReader struct {

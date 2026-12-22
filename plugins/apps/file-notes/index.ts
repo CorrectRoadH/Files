@@ -42,7 +42,7 @@ function extractTags(text: string): string[] {
 
 function loadAllNoteEntries(ctx: Files.Context): { key: string; value: NoteRecord }[] {
   const all: { key: string; value: NoteRecord }[] = [];
-  for (let offset = 0; offset < 1000; offset += 100) {
+  for (let offset = 0; offset < 1024; offset += 100) {
     const batch = ctx.collections.list<NoteRecord>('notes', { limit: 100, offset });
     for (const d of batch) all.push(d);
     if (batch.length < 100) break;
@@ -85,14 +85,56 @@ export function settings(ctx: Files.Context) {
   }
 }
 
+function fileExtOf(path: string): string {
+  const name = path.split('/').pop() || path;
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0 || dot === name.length - 1) return '';
+  return name.slice(dot + 1).toLowerCase();
+}
+
 export function onSearch(ctx: Files.Context): Files.Result {
-  const q = (ctx.input || '').trim().toLowerCase();
-  if (!q) return { hits: [] };
+  const raw = (ctx.input || '').trim().toLowerCase();
+  if (!raw) return { hits: [] };
+
+  const tokens: string[] = [];
+  const exts: Record<string, boolean> = {};
+  let hasExtFilter = false;
+  for (const field of raw.split(/\s+/)) {
+    if (!field) continue;
+    if (field.startsWith('ext:') && field.length > 4) {
+      for (const part of field.slice(4).split(',')) {
+        const clean = part.replace(/^\.+/, '').trim();
+        if (clean) {
+          exts[clean] = true;
+          hasExtFilter = true;
+        }
+      }
+      continue;
+    }
+    if ((field.startsWith('type:') && field.length > 5) || (field.startsWith('size:') && field.length > 5)) {
+      continue;
+    }
+    tokens.push(field);
+  }
+  if (tokens.length === 0) return { hits: [] };
+
+  const dirPrefix = ctx.directory && ctx.directory.length > 0 ? pathKey(ctx.directory) : '';
+  const dirSubPrefix = dirPrefix ? dirPrefix + '/' : '';
+
   const notes = loadAllNotes(ctx);
   const hits: Files.SearchHit[] = [];
   for (const rec of notes) {
+    if (dirPrefix && rec.path !== dirPrefix && !rec.path.startsWith(dirSubPrefix)) continue;
+    if (hasExtFilter && !exts[fileExtOf(rec.path)]) continue;
     const hay = (rec.path + '\n' + rec.note + '\n' + rec.tags.join(' ')).toLowerCase();
-    if (!hay.includes(q)) continue;
+    let matched = true;
+    for (const tok of tokens) {
+      if (!hay.includes(tok)) {
+        matched = false;
+        break;
+      }
+    }
+    if (!matched) continue;
     const parts = rec.path.split('/').filter(Boolean);
     const name = parts[parts.length - 1] || rec.path;
     hits.push({

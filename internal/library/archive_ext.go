@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/CorrectRoadH/Files/internal/fsroot"
+	"golang.org/x/sys/unix"
 )
 
 var (
@@ -143,27 +144,87 @@ func listWithSevenZip(ctx context.Context, root *os.Root, parts []string, passwo
 	return out, nil
 }
 
+const maxSevenZipListBytes = 64 << 20
+
+type boundedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	if rem := b.limit - b.buf.Len(); rem > 0 {
+		if len(p) > rem {
+			b.buf.Write(p[:rem])
+		} else {
+			b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *boundedBuffer) String() string {
+	return b.buf.String()
+}
+
+type eofTrackingReader struct {
+	r   io.Reader
+	eof bool
+}
+
+func (e *eofTrackingReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if errors.Is(err, io.EOF) {
+		e.eof = true
+	}
+	return n, err
+}
+
 func runSevenZipList(ctx context.Context, tool string, f *os.File, password string, preview bool) ([]sevenZipEntry, error) {
+	_, _ = f.Seek(0, io.SeekStart)
 	subCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(subCtx, tool, "l", "-slt", "-ba", "-y", "-sccUTF-8", "--", "/proc/self/fd/3")
 	archiveCommand(cmd, f, password)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &limitedWriter{w: &stdout, limit: 64 << 20}
-	cmd.Stderr = &limitedWriter{w: &stderr, limit: 64 << 10}
-	err := cmd.Run()
+	stderr := &boundedBuffer{limit: 64 << 10}
+	cmd.Stderr = stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	stdoutHead := &boundedBuffer{limit: 4 << 10}
+	tracker := &eofTrackingReader{r: checkedReader{ctx: subCtx, r: stdout}}
+	lr := &io.LimitedReader{R: io.TeeReader(tracker, stdoutHead), N: maxSevenZipListBytes + 1}
+
+	entries, encrypted, parseErr := parseSevenZipListingReader(lr, preview)
+	overflow := lr.N == 0
+	if overflow || (parseErr != nil && !tracker.eof) {
+		_ = stdout.Close()
+		cancel()
+	}
+	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if err != nil {
-		if looksLikePasswordError(stderr.String()) || looksLikePasswordError(stdout.String()) {
+	if waitErr != nil {
+		if looksLikePasswordError(stderr.String()) || looksLikePasswordError(stdoutHead.String()) {
 			return nil, ErrPasswordRequired
+		}
+		if overflow {
+			return nil, errLimit
+		}
+		if parseErr != nil {
+			return nil, parseErr
 		}
 		return nil, ErrCorruptArchive
 	}
-	entries, encrypted, err := parseSevenZipListingRaw(stdout.Bytes(), preview)
-	if err != nil {
-		return nil, err
+	if overflow {
+		return nil, errLimit
+	}
+	if parseErr != nil {
+		return nil, parseErr
 	}
 	if encrypted && password == "" {
 		return nil, ErrPasswordRequired
@@ -185,7 +246,7 @@ type sevenZipEntry struct {
 
 // parseSevenZipListing parses `7z l -slt -ba` output and validates all safety and size invariants.
 func parseSevenZipListing(raw []byte) ([]ArchiveEntry, bool, error) {
-	parsed, encrypted, err := parseSevenZipListingRaw(raw, false)
+	parsed, encrypted, err := parseSevenZipListingReader(bytes.NewReader(raw), false)
 	if err != nil {
 		return nil, false, err
 	}
@@ -196,7 +257,7 @@ func parseSevenZipListing(raw []byte) ([]ArchiveEntry, bool, error) {
 	return entries, encrypted, nil
 }
 
-func parseSevenZipListingRaw(raw []byte, preview bool) ([]sevenZipEntry, bool, error) {
+func parseSevenZipListingReader(r io.Reader, preview bool) ([]sevenZipEntry, bool, error) {
 	limits := archiveLimits{seen: make(map[string]entryKind), ignoreSize: preview}
 	entries := []sevenZipEntry{}
 	encrypted := false
@@ -255,7 +316,7 @@ func parseSevenZipListingRaw(raw []byte, preview bool) ([]sevenZipEntry, bool, e
 		return nil
 	}
 
-	sc := bufio.NewScanner(bytes.NewReader(raw))
+	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 1<<20)
 	for sc.Scan() {
 		line := strings.TrimRight(sc.Text(), "\r")
@@ -337,57 +398,313 @@ func extractWithSevenZip(ctx context.Context, root *os.Root, parts, destination 
 	if err != nil {
 		return err
 	}
-	// Only Go chooses paths and creates files. The external decoder gets a
-	// read-only descriptor, outputs one literal entry at a time on stdout
-	// and cannot create links or choose a destination in the user's tree.
+	regularFiles := 0
+	for _, entry := range entries {
+		if !entry.Directory {
+			regularFiles++
+		}
+	}
 	subCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	return publishArchive(subCtx, root, destination, func(consume consumeEntry) error {
-		for _, entry := range entries {
-			if err := subCtx.Err(); err != nil {
-				return err
-			}
-			if entry.Directory {
-				if err := consume(entry.ArchiveEntry, nil); err != nil {
+	if regularFiles <= 1 {
+		return publishArchive(subCtx, root, destination, func(consume consumeEntry) error {
+			for _, entry := range entries {
+				if err := subCtx.Err(); err != nil {
 					return err
 				}
-				continue
+				if entry.Directory {
+					if err := consume(entry.ArchiveEntry, nil); err != nil {
+						return err
+					}
+					continue
+				}
+				if strings.HasPrefix(entry.rawPath, "@") || strings.HasPrefix(entry.Name, "@") {
+					return errUnsafe
+				}
+				_, _ = srcFile.Seek(0, io.SeekStart)
+				cmd := exec.CommandContext(subCtx, tool, "x", "-so", "-spd", "-y", "-bsp0", "-sccUTF-8", "--", "/proc/self/fd/3", entry.rawPath)
+				archiveCommand(cmd, srcFile, password)
+				stderr := &boundedBuffer{limit: 64 << 10}
+				cmd.Stderr = stderr
+				stream, err := cmd.StdoutPipe()
+				if err != nil {
+					return err
+				}
+				if err = cmd.Start(); err != nil {
+					return err
+				}
+				readErr := consume(entry.ArchiveEntry, stream)
+				stream.Close()
+				if readErr != nil {
+					cancel()
+				}
+				runErr := cmd.Wait()
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if runErr != nil && looksLikePasswordError(stderr.String()) {
+					return ErrPasswordRequired
+				}
+				if readErr != nil {
+					return readErr
+				}
+				if runErr != nil {
+					return errUnsafe
+				}
 			}
-			if strings.HasPrefix(entry.rawPath, "@") || strings.HasPrefix(entry.Name, "@") {
-				return errUnsafe
-			}
-			cmd := exec.CommandContext(subCtx, tool, "x", "-so", "-spd", "-y", "-bsp0", "-sccUTF-8", "--", "/proc/self/fd/3", entry.rawPath)
-			archiveCommand(cmd, srcFile, password)
-			var stderr bytes.Buffer
-			cmd.Stderr = &limitedWriter{w: &stderr, limit: 64 << 10}
-			stream, err := cmd.StdoutPipe()
-			if err != nil {
-				return err
-			}
-			if err = cmd.Start(); err != nil {
-				return err
-			}
-			readErr := consume(entry.ArchiveEntry, stream)
-			stream.Close()
-			if readErr != nil {
-				cancel()
-			}
-			runErr := cmd.Wait()
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if runErr != nil && looksLikePasswordError(stderr.String()) {
+			return nil
+		})
+	}
+
+	// Multi-file extraction: unpack in a single 7zz pass into a private 0700
+	// temp directory, then safely walk the extracted tree with Fstatat +
+	// openDirVerified and feed verified regular files into publishArchive.
+	return publishArchive(subCtx, root, destination, func(consume consumeEntry) error {
+		tmpDir, err := os.MkdirTemp("", "files-7z-*")
+		if err != nil {
+			return err
+		}
+		defer removeTempDirSafe(tmpDir)
+		if err := os.Chmod(tmpDir, 0700); err != nil {
+			return err
+		}
+
+		_, _ = srcFile.Seek(0, io.SeekStart)
+		cmd := exec.CommandContext(subCtx, tool, "x", "-y", "-spd", "-bsp0", "-sccUTF-8", "-o"+tmpDir, "--", "/proc/self/fd/3")
+		archiveCommand(cmd, srcFile, password)
+		stdoutHead := &boundedBuffer{limit: 4 << 10}
+		stderr := &boundedBuffer{limit: 64 << 10}
+		cmd.Stdout = stdoutHead
+		cmd.Stderr = stderr
+		runErr := cmd.Run()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if runErr != nil {
+			if looksLikePasswordError(stderr.String()) || looksLikePasswordError(stdoutHead.String()) {
 				return ErrPasswordRequired
 			}
-			if readErr != nil {
-				return readErr
+			return errUnsafe
+		}
+
+		expectedFiles := make(map[string]int64, regularFiles)
+		var expectedDirs []string
+		for _, entry := range entries {
+			if entry.Directory {
+				expectedDirs = append(expectedDirs, entry.Name)
+			} else {
+				expectedFiles[entry.Name] = entry.Size
 			}
-			if runErr != nil {
-				return errUnsafe
+		}
+
+		tmpRoot, err := os.OpenRoot(tmpDir)
+		if err != nil {
+			return err
+		}
+		defer tmpRoot.Close()
+		rootDir, err := tmpRoot.Open(".")
+		if err != nil {
+			return err
+		}
+		defer rootDir.Close()
+
+		walkLimits := archiveLimits{seen: make(map[string]entryKind)}
+		seenFiles := make(map[string]bool, len(expectedFiles))
+		seenDirs := make(map[string]bool, len(expectedDirs))
+		if err := walkExtractedTemp(subCtx, rootDir, nil, expectedFiles, seenFiles, seenDirs, &walkLimits, consume); err != nil {
+			return err
+		}
+		if len(seenFiles) != len(expectedFiles) {
+			return ErrCorruptArchive
+		}
+		for _, dirName := range expectedDirs {
+			if seenDirs[dirName] {
+				continue
+			}
+			entry := ArchiveEntry{Name: dirName, Directory: true}
+			if _, err := walkLimits.addEntry(entry); err != nil {
+				return err
+			}
+			if err := consume(entry, nil); err != nil {
+				return err
 			}
 		}
 		return nil
 	})
+}
+
+func walkExtractedTemp(
+	ctx context.Context,
+	dir *os.File,
+	relParts []string,
+	expectedFiles map[string]int64,
+	seenFiles map[string]bool,
+	seenDirs map[string]bool,
+	limits *archiveLimits,
+	consume consumeEntry,
+) error {
+	dirFD := int(dir.Fd())
+	for {
+		dirEntries, err := dir.ReadDir(128)
+		if err == io.EOF {
+			return ctx.Err()
+		}
+		if err != nil {
+			return err
+		}
+		for _, de := range dirEntries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			rawName := de.Name()
+			var st unix.Stat_t
+			if err := unix.Fstatat(dirFD, rawName, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+				return err
+			}
+			modeType := st.Mode & unix.S_IFMT
+			if modeType != unix.S_IFREG && modeType != unix.S_IFDIR {
+				return ErrUnsupportedEntry
+			}
+			if modeType == unix.S_IFREG && st.Nlink > 1 {
+				return ErrUnsupportedEntry
+			}
+			if len(relParts)+1 > 64 {
+				return errLimit
+			}
+			if strings.HasPrefix(rawName, ".files-") {
+				return ErrUnsafePath
+			}
+			seg, err := decodeArchiveName(rawName)
+			if err != nil {
+				return err
+			}
+			parts := append(relParts[:len(relParts):len(relParts)], seg)
+			if !fsroot.LocalPath(parts) || hasDrivePrefix(parts) {
+				return ErrUnsafePath
+			}
+			relPath := strings.Join(parts, "/")
+			if len(relPath) > 4095 {
+				return ErrUnsafePath
+			}
+
+			if modeType == unix.S_IFDIR {
+				subDir, _, err := openDirVerified(dirFD, rawName, &st)
+				if err != nil {
+					return err
+				}
+				entry := ArchiveEntry{Name: relPath, Size: 0, Directory: true}
+				if _, err := limits.addEntry(entry); err != nil {
+					subDir.Close()
+					return err
+				}
+				seenDirs[relPath] = true
+				if err := consume(entry, nil); err != nil {
+					subDir.Close()
+					return err
+				}
+				err = walkExtractedTemp(ctx, subDir, parts, expectedFiles, seenFiles, seenDirs, limits, consume)
+				subDir.Close()
+				if err != nil {
+					return err
+				}
+				continue
+			}
+
+			if st.Size < 0 {
+				return errUnsafe
+			}
+			if st.Size > maxExpanded-limits.expanded {
+				return errLimit
+			}
+			expSize, ok := expectedFiles[relPath]
+			if !ok {
+				return errUnsafe
+			}
+			if st.Size != expSize {
+				return ErrCorruptArchive
+			}
+			entry := ArchiveEntry{Name: relPath, Size: st.Size, Directory: false}
+			if _, err := limits.addEntry(entry); err != nil {
+				return err
+			}
+
+			regFD, err := unix.Openat(dirFD, rawName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
+			if err != nil {
+				return err
+			}
+			var actual unix.Stat_t
+			if err := unix.Fstat(regFD, &actual); err != nil {
+				unix.Close(regFD)
+				return err
+			}
+			if actual.Mode&unix.S_IFMT != unix.S_IFREG || actual.Nlink > 1 {
+				unix.Close(regFD)
+				return ErrUnsupportedEntry
+			}
+			if actual.Dev != st.Dev || actual.Ino != st.Ino || actual.Size != st.Size {
+				unix.Close(regFD)
+				return errUnsafe
+			}
+			f := os.NewFile(uintptr(regFD), rawName)
+			err = consume(entry, f)
+			closeErr := f.Close()
+			if err != nil {
+				return err
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+			seenFiles[relPath] = true
+		}
+	}
+}
+
+func removeTempDirSafe(tmpDir string) {
+	if os.RemoveAll(tmpDir) == nil {
+		return
+	}
+	if r, err := os.OpenRoot(tmpDir); err == nil {
+		if d, err := r.Open("."); err == nil {
+			chmodDirsWritable(d, 0)
+			d.Close()
+		}
+		r.Close()
+	}
+	_ = os.RemoveAll(tmpDir)
+}
+
+func chmodDirsWritable(dir *os.File, depth int) {
+	if depth > 64 {
+		return
+	}
+	fd := int(dir.Fd())
+	_ = unix.Fchmod(fd, 0700)
+	for {
+		entries, err := dir.ReadDir(128)
+		if err != nil {
+			return
+		}
+		for _, de := range entries {
+			var st unix.Stat_t
+			if unix.Fstatat(fd, de.Name(), &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+				continue
+			}
+			if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+				continue
+			}
+			subFD, err := unix.Openat(fd, de.Name(), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
+			if err != nil {
+				_ = unix.Fchmodat(fd, de.Name(), 0700, 0)
+				subFD, err = unix.Openat(fd, de.Name(), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
+				if err != nil {
+					continue
+				}
+			}
+			sub := os.NewFile(uintptr(subFD), de.Name())
+			chmodDirsWritable(sub, depth+1)
+			sub.Close()
+		}
+	}
 }
 
 func archiveCommand(cmd *exec.Cmd, f *os.File, password string) {
@@ -396,16 +713,4 @@ func archiveCommand(cmd *exec.Cmd, f *os.File, password string) {
 	cmd.Env = []string{"LC_ALL=C.UTF-8"}
 	cmd.Dir = "/"
 	cmd.WaitDelay = time.Second
-}
-
-type limitedWriter struct {
-	w     *bytes.Buffer
-	limit int
-}
-
-func (l *limitedWriter) Write(p []byte) (int, error) {
-	if l.w.Len()+len(p) > l.limit {
-		return 0, errLimit
-	}
-	return l.w.Write(p)
 }

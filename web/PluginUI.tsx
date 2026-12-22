@@ -1,4 +1,14 @@
-import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSelector,
+  createSignal,
+  For,
+  Match,
+  onCleanup,
+  Show,
+  Switch,
+} from 'solid-js';
 import {
   Archive,
   BookOpen,
@@ -255,6 +265,15 @@ function ListRenderer(props: { spec: UIListView; handlers: Handlers }) {
     filteredSections().flatMap((sec) => sec.items),
   );
 
+  const itemIndex = createMemo(() => {
+    const map = new Map<UIListItem, number>();
+    const items = flatItems();
+    for (let i = 0; i < items.length; i++) map.set(items[i], i);
+    return map;
+  });
+
+  const isActiveIndex = createSelector(activeIndex);
+
   const hasDetail = createMemo(() => flatItems().some((it) => !!it.detail));
   const showSearch = createMemo(
     () => !!props.spec.searchPlaceholder || normalizedSections().reduce((n, s) => n + s.items.length, 0) > 6,
@@ -338,8 +357,8 @@ function ListRenderer(props: { spec: UIListView; handlers: Handlers }) {
                   </Show>
                   <For each={sec.items}>
                     {(item) => {
-                      const idx = () => flatItems().indexOf(item);
-                      const isActive = () => idx() === activeIndex();
+                      const idx = () => itemIndex().get(item) ?? -1;
+                      const isActive = () => isActiveIndex(idx());
                       return (
                         <div
                           class="pui-row"
@@ -347,7 +366,8 @@ function ListRenderer(props: { spec: UIListView; handlers: Handlers }) {
                           role="option"
                           aria-selected={isActive()}
                           onClick={() => {
-                            setActiveIndex(idx());
+                            const i = idx();
+                            if (i >= 0) setActiveIndex(i);
                             if (item.action && !item.detail) {
                               runAction(item.action, props.handlers);
                             }

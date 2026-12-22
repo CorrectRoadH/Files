@@ -827,16 +827,67 @@ func TestBatchRenamePlugin(t *testing.T) {
 func TestFileNotesOnSearch(t *testing.T) {
 	prog, _ := loadCatalogPackage(t, "file-notes")
 	ctx := t.Context()
-	r, err := prog.Call(ctx, sdk.Request{Hook: "onSearch", Input: "#finance"}, func(_ context.Context, method string, _ []json.RawMessage) (any, error) {
+	mockBridge := func(_ context.Context, method string, _ []json.RawMessage) (any, error) {
 		if method == "collections.list" {
 			return []map[string]any{
 				{"key": "n-1", "value": map[string]any{"path": "docs/invoice.pdf", "note": "Q4 receipt #finance", "tags": []string{"#finance"}, "updated": "2026-12-20T00:00:00Z"}},
 				{"key": "n-2", "value": map[string]any{"path": "notes/todo.txt", "note": "buy milk #personal", "tags": []string{"#personal"}, "updated": "2026-12-20T00:00:00Z"}},
+				{"key": "n-3", "value": map[string]any{"path": "other/receipt.md", "note": "Q4 receipt #finance", "tags": []string{"#finance"}, "updated": "2026-12-20T00:00:00Z"}},
 			}, nil
 		}
 		return nil, ErrDenied
-	})
-	if err != nil || len(r.Hits) != 1 || r.Hits[0].Title != "invoice.pdf" || len(r.Hits[0].Path) != 2 || r.Hits[0].Path[0] != "docs" {
+	}
+
+	// 1. Simple tag query matches both #finance entries across root.
+	r, err := prog.Call(ctx, sdk.Request{Hook: "onSearch", Input: "#finance"}, mockBridge)
+	if err != nil || len(r.Hits) != 2 || r.Hits[0].Title != "invoice.pdf" || len(r.Hits[0].Path) != 2 || r.Hits[0].Path[0] != "docs" {
 		t.Fatalf("file-notes onSearch: %+v %v", r, err)
+	}
+
+	// 2. Multi-token + filter stripping (ext:pdf type:file size:>1k) narrows to docs/invoice.pdf.
+	r, err = prog.Call(ctx, sdk.Request{Hook: "onSearch", Input: "ext:pdf type:file size:>1k receipt #finance"}, mockBridge)
+	if err != nil || len(r.Hits) != 1 || r.Hits[0].Title != "invoice.pdf" {
+		t.Fatalf("file-notes multi-token+filter onSearch: %+v %v", r, err)
+	}
+
+	// 3. Directory scoping restricts matches to ctx.directory prefix.
+	r, err = prog.Call(ctx, sdk.Request{Hook: "onSearch", Input: "#finance", Directory: []string{"docs"}}, mockBridge)
+	if err != nil || len(r.Hits) != 1 || r.Hits[0].Title != "invoice.pdf" {
+		t.Fatalf("file-notes scoped onSearch: %+v %v", r, err)
+	}
+
+	// 4. Filter-only query returns no note hits.
+	r, err = prog.Call(ctx, sdk.Request{Hook: "onSearch", Input: "ext:pdf size:>10m"}, mockBridge)
+	if err != nil || len(r.Hits) != 0 {
+		t.Fatalf("file-notes filter-only should return 0 hits: %+v %v", r, err)
+	}
+
+	// 5. Pagination reaches entries past 1000 up to 1024.
+	var lastOffset int
+	r, err = prog.Call(ctx, sdk.Request{Hook: "onSearch", Input: "needle-1020"}, func(_ context.Context, method string, args []json.RawMessage) (any, error) {
+		if method != "collections.list" {
+			return nil, ErrDenied
+		}
+		var opts struct {
+			Limit  int `json:"limit"`
+			Offset int `json:"offset"`
+		}
+		if len(args) > 1 {
+			_ = json.Unmarshal(args[1], &opts)
+		}
+		lastOffset = opts.Offset
+		if opts.Offset < 1000 {
+			batch := make([]map[string]any, 100)
+			for i := range batch {
+				batch[i] = map[string]any{"key": "k", "value": map[string]any{"path": "a/f.txt", "note": "filler", "tags": []string{}, "updated": "2026-12-20T00:00:00Z"}}
+			}
+			return batch, nil
+		}
+		return []map[string]any{
+			{"key": "n-1020", "value": map[string]any{"path": "deep/tail.txt", "note": "found needle-1020", "tags": []string{}, "updated": "2026-12-20T00:00:00Z"}},
+		}, nil
+	})
+	if err != nil || lastOffset != 1000 || len(r.Hits) != 1 || r.Hits[0].Title != "tail.txt" {
+		t.Fatalf("file-notes 1024 pagination failed: lastOffset=%d res=%+v err=%v", lastOffset, r, err)
 	}
 }

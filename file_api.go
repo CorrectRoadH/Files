@@ -9,11 +9,13 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/CorrectRoadH/Files/internal/documents"
@@ -52,6 +54,8 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request, a account) {
 	result(w, true, err)
 }
 
+var allRights = []string{"read", "download", "write", "delete"}
+
 func (s *server) localAPI(w http.ResponseWriter, r *http.Request, a account, in plugins.Input) {
 	ctx, action := r.Context(), r.PathValue("action")
 	if !fsroot.LocalPath(in.Path) {
@@ -72,16 +76,42 @@ func (s *server) localAPI(w http.ResponseWriter, r *http.Request, a account, in 
 		}
 		filtered := entries[:0]
 		fileNames := make([]string, 0, len(entries))
-		for _, entry := range entries {
-			path := appendCopy(in.Path, entry.Name)
-			if !a.allow(path, "read") {
-				continue
+		if a.Admin && !a.Conservative() {
+			if len(in.Path) < 64 {
+				for _, entry := range entries {
+					entry.Rights = allRights
+					if !entry.Directory {
+						fileNames = append(fileNames, entry.Name)
+					}
+					filtered = append(filtered, entry)
+				}
 			}
-			entry.Rights = a.rights(path)
-			if !entry.Directory && a.allow(path, "download") {
-				fileNames = append(fileNames, entry.Name)
+		} else if len(in.Path) < 64 {
+			pathBuf := make([]string, len(in.Path)+1)
+			copy(pathBuf, in.Path)
+			for _, entry := range entries {
+				pathBuf[len(in.Path)] = entry.Name
+				if !a.Allow(pathBuf, "read") {
+					continue
+				}
+				rights := make([]string, 1, 4)
+				rights[0] = "read"
+				canDownload := a.Allow(pathBuf, "download")
+				if canDownload {
+					rights = append(rights, "download")
+				}
+				if a.Allow(pathBuf, "write") {
+					rights = append(rights, "write")
+				}
+				if a.Allow(pathBuf, "delete") {
+					rights = append(rights, "delete")
+				}
+				entry.Rights = rights
+				if !entry.Directory && canDownload {
+					fileNames = append(fileNames, entry.Name)
+				}
+				filtered = append(filtered, entry)
 			}
-			filtered = append(filtered, entry)
 		}
 		if counts := documents.Counts(l.root, in.Path, fileNames); len(counts) > 0 {
 			for i := range filtered {
@@ -108,7 +138,7 @@ func (s *server) localAPI(w http.ResponseWriter, r *http.Request, a account, in 
 		}
 		attachment(w, item.Name)
 		w.Header().Set("Content-Length", strconv.FormatInt(item.Size, 10))
-		io.Copy(w, f)
+		_, _ = copyWithContext(ctx, w, f)
 	case "trash-list", "trash-entries", "trash-text", "trash-restore-to", "trash-purge", "trash-empty":
 		s.trashAPI(w, r, a, in)
 	case "restore":
@@ -298,6 +328,9 @@ func (l Local) copyToWithLock(ctx context.Context, item plugins.Entry, path, des
 		defer f.Close()
 		return l.publishWithHooks(ctx, dest, targetName, f, st.Size, commitMu, preCommit, postCommit)
 	}
+	if !fsroot.LocalPath(appendCopy(dest, targetName)) {
+		return plugins.ErrInvalid
+	}
 	if len(dest) >= len(path) && slices.Equal(dest[:len(path)], path) {
 		return plugins.ErrInvalid
 	}
@@ -315,10 +348,14 @@ func (l Local) copyToWithLock(ctx context.Context, item plugins.Entry, path, des
 	if e != nil {
 		return e
 	}
-	defer staged.Close()
 	remaining := 100000
-	if e = l.copyContents(ctx, path, Local{staged}, nil, len(dest)+1, &remaining); e != nil {
+	e = l.copyContents(ctx, path, staged, len(dest)+1, &remaining)
+	closeErr := staged.Close()
+	if e != nil {
 		return e
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 	if commitMu != nil {
 		commitMu.Lock()
@@ -338,7 +375,8 @@ func (l Local) copyToWithLock(ctx context.Context, item plugins.Entry, path, des
 	}
 	return e
 }
-func (l Local) copyContents(ctx context.Context, path []string, staged Local, rel []string, depth int, remaining *int) error {
+
+func (l Local) copyContents(ctx context.Context, path []string, stageDir *os.Root, depth int, remaining *int) error {
 	entries, e := l.entries(ctx, path, true)
 	if e != nil {
 		return e
@@ -348,25 +386,58 @@ func (l Local) copyContents(ctx context.Context, path []string, staged Local, re
 		return plugins.ErrInvalid
 	}
 	for _, item := range entries {
-		from, to := appendCopy(path, item.Name), appendCopy(rel, item.Name)
+		if e = ctx.Err(); e != nil {
+			return e
+		}
+		from := appendCopy(path, item.Name)
+		if !fsroot.LocalPath(from) || !fsroot.LocalPath([]string{item.Name}) {
+			return plugins.ErrInvalid
+		}
 		if item.Directory {
-			if e = staged.Mkdir(to); e != nil {
+			if e = stageDir.Mkdir(item.Name, 0750); e != nil {
 				return e
 			}
-			if e = l.copyContents(ctx, from, staged, to, depth+1, remaining); e != nil {
+			subDir, e := stageDir.OpenRoot(item.Name)
+			if e != nil {
 				return e
+			}
+			e = l.copyContents(ctx, from, subDir, depth+1, remaining)
+			closeErr := subDir.Close()
+			if e != nil {
+				return e
+			}
+			if closeErr != nil {
+				return closeErr
 			}
 		} else {
-			f, st, e := l.open(from)
-			if e != nil {
-				return e
-			}
-			e = staged.publish(ctx, rel, item.Name, f, st.Size)
-			f.Close()
-			if e != nil {
+			if e = l.copyStagedFile(ctx, from, stageDir, item.Name); e != nil {
 				return e
 			}
 		}
+	}
+	return nil
+}
+
+func (l Local) copyStagedFile(ctx context.Context, from []string, stageDir *os.Root, name string) error {
+	src, st, e := l.open(from)
+	if e != nil {
+		return e
+	}
+	defer src.Close()
+	dst, e := stageDir.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
+		return e
+	}
+	n, copyErr := copyWithContext(ctx, dst, src)
+	closeErr := dst.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if n != st.Size {
+		return plugins.ErrInvalid
 	}
 	return nil
 }
@@ -375,26 +446,114 @@ func attachment(w http.ResponseWriter, name string) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 }
-func (s *server) library(w http.ResponseWriter, r *http.Request, a account) {
-	var in struct {
-		Path, Destination  []string
-		Paths              [][]string
-		Query, Password    string
-		Content, Recursive bool
+func (a account) searchAllow(content bool) func([]string) bool {
+	if a.Admin && !a.Conservative() {
+		return nil
 	}
-	if !httpx.Decode(r, &in) || !fsroot.LocalPath(in.Path) || !fsroot.LocalPath(in.Destination) {
+	return func(p []string) bool {
+		return a.allow(p, "read") && (!content || a.allow(p, "download"))
+	}
+}
+
+func nonNilHits(hits []library.Hit) []library.Hit {
+	if hits == nil {
+		return []library.Hit{}
+	}
+	return hits
+}
+
+func searchQueryMessage(err error) string {
+	if msg, ok := library.UserMessage(err); ok {
+		return msg
+	}
+	if errors.Is(err, path.ErrBadPattern) {
+		return "通配符格式无效"
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return "请输入有效的搜索词"
+}
+
+func searchFail(w http.ResponseWriter, err error) {
+	if msg, ok := library.UserMessage(err); ok {
+		httpx.Fail(w, 422, msg)
+		return
+	}
+	if errors.Is(err, path.ErrBadPattern) {
+		httpx.Fail(w, 422, "通配符格式无效")
+		return
+	}
+	result(w, nil, err)
+}
+
+func hasDotSegment(parts []string) bool {
+	for _, seg := range parts {
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
+	}
+	return false
+}
+
+type libraryInput struct {
+	Path, Destination  []string
+	Paths              [][]string
+	Query, Password    string
+	Content, Recursive bool
+	Detailed           bool
+	Provider           string
+	Location           string
+}
+
+func (s *server) library(w http.ResponseWriter, r *http.Request, a account) {
+	var in libraryInput
+	if !httpx.Decode(r, &in) || !fsroot.LocalPath(in.Destination) {
 		httpx.BadInput(w)
 		return
 	}
 	ctx, root, action := r.Context(), a.local.root, r.PathValue("action")
+	switch action {
+	case "search":
+		s.handleSearch(w, r, a, in)
+		return
+	case "search-stream":
+		s.handleSearchStream(w, r, a, in)
+		return
+	case "search-status":
+		if !fsroot.LocalPath(in.Path) {
+			httpx.BadInput(w)
+			return
+		}
+		if !a.allow(in.Path, "read") {
+			httpx.Deny(w)
+			return
+		}
+		st := s.searchIndex.Status()
+		if !a.Admin {
+			st.Indexed = 0
+			st.LastError = ""
+		}
+		httpx.Send(w, 200, st)
+		return
+	case "search-reindex":
+		if !a.adminBrowser() {
+			httpx.Deny(w)
+			return
+		}
+		s.searchIndex.TriggerReindex()
+		httpx.Send(w, 200, s.searchIndex.Status())
+		return
+	}
+	if !fsroot.LocalPath(in.Path) {
+		httpx.BadInput(w)
+		return
+	}
 	if !a.allow(in.Path, "read") {
 		httpx.Deny(w)
 		return
 	}
 	switch action {
-	case "search":
-		hits, e := library.Search(ctx, root, in.Path, in.Query, in.Content, func(path []string) bool { return a.allow(path, "read") && (!in.Content || a.allow(path, "download")) })
-		result(w, hits, e)
 	case "stat":
 		if in.Recursive && a.Conservative() {
 			httpx.Deny(w)
@@ -462,6 +621,293 @@ func (s *server) library(w http.ResponseWriter, r *http.Request, a account) {
 	default:
 		httpx.Fail(w, 404, "未知操作")
 	}
+}
+
+type searchStreamStatus struct {
+	Type     string `json:"type"`
+	Indexing bool   `json:"indexing"`
+	Indexed  int    `json:"indexed"`
+	Scanned  int    `json:"scanned"`
+}
+
+type searchStreamHits struct {
+	Type    string        `json:"type"`
+	Hits    []library.Hit `json:"hits"`
+	Replace bool          `json:"replace"`
+}
+
+type searchStreamDone struct {
+	Type           string `json:"type"`
+	Total          int    `json:"total"`
+	Truncated      bool   `json:"truncated"`
+	TruncateReason string `json:"truncateReason,omitempty"`
+	Indexing       bool   `json:"indexing"`
+	Indexed        int    `json:"indexed"`
+	Scanned        int    `json:"scanned"`
+	ElapsedMs      int64  `json:"elapsedMs"`
+}
+
+type searchStreamError struct {
+	Type  string `json:"type"`
+	Error string `json:"error"`
+}
+
+func (s *server) handleSearch(w http.ResponseWriter, r *http.Request, a account, in libraryInput) {
+	ctx := r.Context()
+	switch in.Provider {
+	case "", "local":
+		if !fsroot.LocalPath(in.Path) {
+			httpx.BadInput(w)
+			return
+		}
+		if !a.allow(in.Path, "read") || (in.Content && !a.allow(in.Path, "download")) {
+			httpx.Deny(w)
+			return
+		}
+		if _, err := library.ParseQuery(in.Query); err != nil {
+			httpx.Fail(w, 422, searchQueryMessage(err))
+			return
+		}
+		if in.Content {
+			releaseHeavy, ok := s.acquireHeavySlot()
+			if !ok {
+				httpx.Fail(w, 429, "请求较多，请稍后重试")
+				return
+			}
+			defer releaseHeavy()
+		}
+		res, err := s.searchIndex.Search(ctx, a.local.root, library.SearchOptions{
+			RootPrefix: a.Root,
+			Dir:        in.Path,
+			Query:      in.Query,
+			Content:    in.Content,
+			Allow:      a.searchAllow(in.Content),
+		})
+		if err != nil {
+			searchFail(w, err)
+			return
+		}
+		res.Hits = nonNilHits(res.Hits)
+		if !a.Admin {
+			res.Indexed = 0
+		}
+		if in.Detailed {
+			httpx.Send(w, 200, res)
+			return
+		}
+		httpx.Send(w, 200, res.Hits)
+	case "veracrypt":
+		if !a.adminBrowser() {
+			httpx.Deny(w)
+			return
+		}
+		if in.Location == "" || !fsroot.ValidPath(in.Path) {
+			httpx.BadInput(w)
+			return
+		}
+		mv, ok := s.vaults.Get(a.Username, in.Location)
+		if !ok {
+			httpx.Fail(w, 409, "加密卷未挂载或已自动锁定，请重新挂载")
+			return
+		}
+		if _, err := library.ParseQuery(in.Query); err != nil {
+			httpx.Fail(w, 422, searchQueryMessage(err))
+			return
+		}
+		if in.Content {
+			releaseHeavy, ok := s.acquireHeavySlot()
+			if !ok {
+				httpx.Fail(w, 429, "请求较多，请稍后重试")
+				return
+			}
+			defer releaseHeavy()
+		}
+		res, err := s.searchVault(ctx, mv, library.SearchOptions{
+			Dir:     in.Path,
+			Query:   in.Query,
+			Content: in.Content,
+		})
+		if err != nil {
+			searchFail(w, err)
+			return
+		}
+		res.Hits = nonNilHits(res.Hits)
+		if in.Detailed {
+			httpx.Send(w, 200, res)
+			return
+		}
+		httpx.Send(w, 200, res.Hits)
+	default:
+		httpx.BadInput(w)
+	}
+}
+
+func (s *server) handleSearchStream(w http.ResponseWriter, r *http.Request, a account, in libraryInput) {
+	var mv *mountedVault
+	switch in.Provider {
+	case "", "local":
+		if !fsroot.LocalPath(in.Path) {
+			httpx.BadInput(w)
+			return
+		}
+		if !a.allow(in.Path, "read") || (in.Content && !a.allow(in.Path, "download")) {
+			httpx.Deny(w)
+			return
+		}
+		if hasDotSegment(in.Path) {
+			httpx.Fail(w, 422, "路径或文件类型不受支持")
+			return
+		}
+		if len(in.Path) > 0 {
+			d, err := a.local.directory(in.Path)
+			if err != nil {
+				searchFail(w, err)
+				return
+			}
+			d.Close()
+		}
+	case "veracrypt":
+		if !a.adminBrowser() {
+			httpx.Deny(w)
+			return
+		}
+		if in.Location == "" || !fsroot.ValidPath(in.Path) {
+			httpx.BadInput(w)
+			return
+		}
+		var ok bool
+		mv, ok = s.vaults.Get(a.Username, in.Location)
+		if !ok {
+			httpx.Fail(w, 409, "加密卷未挂载或已自动锁定，请重新挂载")
+			return
+		}
+		if len(in.Path) > 0 {
+			st, err := mv.fs.Stat(in.Path)
+			if err != nil {
+				vaultError(w, err)
+				return
+			}
+			if !st.Directory {
+				httpx.BadInput(w)
+				return
+			}
+		}
+	default:
+		httpx.BadInput(w)
+		return
+	}
+
+	if _, err := library.ParseQuery(in.Query); err != nil {
+		httpx.Fail(w, 422, searchQueryMessage(err))
+		return
+	}
+
+	if in.Content {
+		releaseHeavy, ok := s.acquireHeavySlot()
+		if !ok {
+			httpx.Fail(w, 429, "请求较多，请稍后重试")
+			return
+		}
+		defer releaseHeavy()
+	}
+
+	ctx := r.Context()
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	rc := http.NewResponseController(w)
+	_ = rc.Flush()
+
+	var writeMu sync.Mutex
+	writeEvent := func(ev any) {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if ctx.Err() != nil {
+			return
+		}
+		b, err := json.Marshal(ev)
+		if err != nil {
+			return
+		}
+		b = append(b, '\n')
+		_, _ = w.Write(b)
+		_ = rc.Flush()
+	}
+
+	var streamedHits atomic.Bool
+	opts := library.SearchOptions{
+		RootPrefix: a.Root,
+		Dir:        in.Path,
+		Query:      in.Query,
+		Content:    in.Content,
+		Allow:      a.searchAllow(in.Content),
+		OnProgress: func(p library.SearchProgress) {
+			indexed := p.Indexed
+			if mv == nil && !a.Admin {
+				indexed = 0
+			}
+			writeEvent(searchStreamStatus{
+				Type:     "status",
+				Indexing: p.Indexing,
+				Indexed:  indexed,
+				Scanned:  p.Scanned,
+			})
+		},
+		OnHits: func(hits []library.Hit, replace bool) {
+			streamedHits.Store(true)
+			writeEvent(searchStreamHits{
+				Type:    "hits",
+				Hits:    nonNilHits(hits),
+				Replace: replace,
+			})
+		},
+	}
+
+	var (
+		res library.SearchResult
+		err error
+	)
+	if mv != nil {
+		res, err = s.searchVault(ctx, mv, opts)
+	} else {
+		res, err = s.searchIndex.Search(ctx, a.local.root, opts)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		msg := "搜索失败，请稍后重试"
+		if m, ok := library.UserMessage(err); ok {
+			msg = m
+		}
+		writeEvent(searchStreamError{
+			Type:  "error",
+			Error: msg,
+		})
+		return
+	}
+	if !streamedHits.Load() {
+		writeEvent(searchStreamHits{
+			Type:    "hits",
+			Hits:    nonNilHits(res.Hits),
+			Replace: true,
+		})
+	}
+	indexed := res.Indexed
+	if mv == nil && !a.Admin {
+		indexed = 0
+	}
+	writeEvent(searchStreamDone{
+		Type:           "done",
+		Total:          res.Total,
+		Truncated:      res.Truncated,
+		TruncateReason: res.TruncateReason,
+		Indexing:       res.Indexing,
+		Indexed:        indexed,
+		Scanned:        res.Scanned,
+		ElapsedMs:      res.ElapsedMs,
+	})
 }
 
 type zipResponse struct {
@@ -549,14 +995,18 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 		mimeType := "image/png"
 		if r.PathValue("action") == "thumbnail" {
 			etag := `"` + item.Version + `"`
+			cacheControl := "private, max-age=3600"
+			if item.Version != "" && r.URL.Query().Get("v") == item.Version {
+				cacheControl = "private, max-age=86400, immutable"
+			}
 			if r.Header.Get("If-None-Match") == etag {
-				w.Header().Set("Cache-Control", "private, max-age=3600")
+				w.Header().Set("Cache-Control", cacheControl)
 				w.Header().Set("ETag", etag)
 				w.WriteHeader(http.StatusNotModified)
 				return
 			}
 			if cached, ok := media.ReadThumbCache(f, name); ok {
-				w.Header().Set("Cache-Control", "private, max-age=3600")
+				w.Header().Set("Cache-Control", cacheControl)
 				w.Header().Set("ETag", etag)
 				w.Header().Set("Content-Type", detectThumbMIME(cached))
 				w.Write(cached)
@@ -569,7 +1019,7 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 				data, mimeType, e = s.pluginThumbnail(ctx, a, plugins.RequestLocale(r), path, item, f)
 			}
 			if e == nil {
-				w.Header().Set("Cache-Control", "private, max-age=3600")
+				w.Header().Set("Cache-Control", cacheControl)
 				w.Header().Set("ETag", etag)
 			}
 		} else {

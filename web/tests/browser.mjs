@@ -455,6 +455,104 @@ test(
       (await api('jobs/submit', { operation: 'trash', paths: [['note.txt']] })).status,
       403,
     );
+
+    // Non-admin member rooted at Team must only see files under Team in Cmd+K search.
+    await page.setViewportSize({ width: 1366, height: 860 });
+    await page.keyboard.press('Control+k');
+    const memberSearch = page.locator('.search-dialog input[aria-label="搜索词"]');
+    await memberSearch.waitFor();
+    await memberSearch.fill('note');
+    await page.locator('.search-hit').filter({ hasText: 'note.txt' }).waitFor();
+    assert.equal(await page.locator('.search-hit').filter({ hasText: 'resume.bin' }).count(), 0);
+    assert.equal(await page.locator('.search-reindex-btn').count(), 0);
+    await page.keyboard.press('Escape');
+
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'Cmd+K streaming search, filters, highlights, content search, and reindex',
+  { timeout: 60000 },
+  async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'files-search-e2e-'));
+    const cleanup = [];
+    t.after(async () => {
+      try {
+        for (const f of cleanup.reverse()) await f();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+    const resources = { after: (fn) => cleanup.push(fn) };
+    const fixture = sourceServer(resources, dir);
+    const { url, root } = await start(resources, dir, fixture);
+
+    mkdirSync(join(root, '情报中心', '归档'), { recursive: true });
+    writeFileSync(
+      join(root, '情报中心', '2026_情报分析.md'),
+      '# 情报分析报告\n\n核心发现：跨周期流动性拐点信号。\n',
+    );
+    writeFileSync(join(root, '情报中心', '情报分析.txt'), '普通备注文本');
+    writeFileSync(
+      join(root, '情报中心', '归档', 'clip.mp4'),
+      Buffer.concat([Buffer.from([0, 1, 2, 0]), Buffer.from('跨周期流动性拐点信号')]),
+    );
+
+    const executablePath =
+      process.env.CHROMIUM_PATH || execFileSync('which', ['chromium'], { encoding: 'utf8' }).trim();
+    const browser = await chromium.launch({ executablePath, headless: true });
+    resources.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1366, height: 860 }, locale: 'zh-CN' });
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.setDefaultTimeout(8000);
+
+    const password = randomBytes(18).toString('hex');
+    await page.goto(url);
+    await button(page, '创建管理员并进入').waitFor();
+    await page.locator('[name=user]').fill('owner');
+    for (const name of ['password', 'confirm'])
+      await page.locator('[name=' + name + ']').fill(password);
+    await button(page, '创建管理员并进入').click();
+    await button(page, '情报中心').waitFor();
+
+    // Open Cmd+K palette and verify filter syntax chips + admin reindex button.
+    await page.keyboard.press('Control+k');
+    const input = page.locator('.search-dialog input[aria-label="搜索词"]');
+    await input.waitFor();
+    await page.locator('.search-filter-chip').filter({ hasText: 'ext:pdf' }).waitFor();
+    await page.locator('.search-reindex-btn').waitFor();
+
+    // Filename streaming search with Chinese query + keyword highlight.
+    await input.fill('情报分析');
+    await page.locator('.search-hit').filter({ hasText: '情报分析.txt' }).waitFor();
+    await page.locator('.search-hit').filter({ hasText: '2026_情报分析.md' }).waitFor();
+    assert.ok((await page.locator('.search-hit mark.search-hl').count()) >= 2);
+    await page.locator('.search-count').filter({ hasText: /找到 \d+ 项/ }).waitFor();
+
+    // Filter with ext:md + keyword narrows strictly to Markdown file.
+    await input.fill('ext:md 情报');
+    await page.locator('.search-hit').filter({ hasText: '2026_情报分析.md' }).waitFor();
+    await page.locator('.search-count').filter({ hasText: /找到 1 项/ }).waitFor();
+    assert.equal(await page.locator('.search-hit').filter({ hasText: '情报分析.txt' }).count(), 0);
+
+    // Content search streams matching snippet from .md while skipping binary .mp4.
+    await page.locator('.search-pill.content-toggle').click();
+    await input.fill('跨周期流动性拐点信号');
+    await input.press('Enter');
+    await page.locator('.search-hit').filter({ hasText: '2026_情报分析.md' }).waitFor();
+    await page
+      .locator('.search-hit-snippet mark.search-hl')
+      .filter({ hasText: '跨周期流动性拐点信号' })
+      .waitFor();
+    assert.equal(await page.locator('.search-hit').filter({ hasText: 'clip.mp4' }).count(), 0);
+
+    // Trigger manual admin reindex without errors.
+    await page.locator('.search-reindex-btn').click();
+    await page.keyboard.press('Escape');
+    await page.locator('.search-dialog').waitFor({ state: 'detached' });
+
     assert.deepEqual(errors, []);
   },
 );

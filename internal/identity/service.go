@@ -253,7 +253,25 @@ func (s *Service) write(ctx context.Context, fn func(*sql.Tx) error) error {
 	return tx.Commit()
 }
 
-func audit(ctx context.Context, tx *sql.Tx, user, action string) error {
-	_, err := tx.ExecContext(ctx, "INSERT INTO files_activity VALUES($1,$2,$3,$4)", random(), user, action, time.Now().Unix())
+var maxActivityRows = 5000
+
+type activityStore interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func recordActivity(ctx context.Context, db activityStore, user, action string) error {
+	if _, err := db.ExecContext(ctx, "INSERT INTO files_activity VALUES($1,$2,$3,$4)", random(), user, action, time.Now().Unix()); err != nil {
+		return err
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM files_activity").Scan(&count); err != nil || count <= maxActivityRows {
+		return nil
+	}
+	_, err := db.ExecContext(ctx, "DELETE FROM files_activity WHERE id NOT IN (SELECT id FROM files_activity ORDER BY created DESC, id DESC LIMIT $1)", maxActivityRows)
 	return err
+}
+
+func audit(ctx context.Context, tx *sql.Tx, user, action string) error {
+	return recordActivity(ctx, tx, user, action)
 }

@@ -462,7 +462,9 @@ func (s *server) runRemoteTransfer(ctx context.Context, user string, rec *jobRec
 			}
 			remoteDest := appendCopy(input.Destination, name)
 			if kind == "vault" {
-				if err := copyLocalItemToVault(ctx, a.local, mv.fs, srcPath, input.Destination, itemProgress); err != nil {
+				err := copyLocalItemToVault(ctx, a.local, mv.fs, srcPath, input.Destination, itemProgress)
+				mv.invalidateSearchCache()
+				if err != nil {
 					return err
 				}
 			} else {

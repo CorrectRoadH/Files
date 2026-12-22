@@ -75,48 +75,57 @@ func accounts(ctx context.Context, tx *sql.Tx) ([]policy, error) {
 	})
 }
 
-func (s *Service) admin(ctx context.Context, tx *sql.Tx, actor, op string, in input) (any, error) {
+func (s *Service) adminList(ctx context.Context, tx *sql.Tx) (any, error) {
+	users, err := accounts(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := list(ctx, tx, "SELECT name,rules FROM files_groups ORDER BY name", func(r *sql.Rows, g *group) error {
+		var raw string
+		if err := r.Scan(&g.Name, &raw); err != nil {
+			return err
+		}
+		return json.Unmarshal([]byte(raw), &g.Rules)
+	})
+	if err != nil {
+		return nil, err
+	}
+	events, err := list(ctx, tx, "SELECT username,action,created FROM files_activity ORDER BY created DESC LIMIT 200", func(r *sql.Rows, e *event) error { return r.Scan(&e.User, &e.Action, &e.Created) })
+	if err != nil {
+		return nil, err
+	}
+	totpUsers, err := list(ctx, tx, "SELECT username,security FROM files_identity ORDER BY username", func(r *sql.Rows, u *string) error {
+		var name, raw string
+		if err := r.Scan(&name, &raw); err != nil {
+			return err
+		}
+		var sec security
+		if json.Unmarshal([]byte(raw), &sec) == nil && sec.Secret != "" {
+			*u = name
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	enabledTOTP := totpUsers[:0]
+	for _, u := range totpUsers {
+		if u != "" {
+			enabledTOTP = append(enabledTOTP, u)
+		}
+	}
+	return object{"users": users, "groups": groups, "events": events, "issuer": os.Getenv("FILES_OIDC_ISSUER"), "totpUsers": enabledTOTP}, nil
+}
+
+func (s *Service) admin(ctx context.Context, tx *sql.Tx, actor, op string, in input, newHash string) (any, error) {
+	if op == "list" {
+		return s.adminList(ctx, tx)
+	}
 	users, err := accounts(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
 	switch op {
-	case "list":
-		groups, err := list(ctx, tx, "SELECT name,rules FROM files_groups ORDER BY name", func(r *sql.Rows, g *group) error {
-			var raw string
-			if err := r.Scan(&g.Name, &raw); err != nil {
-				return err
-			}
-			return json.Unmarshal([]byte(raw), &g.Rules)
-		})
-		if err != nil {
-			return nil, err
-		}
-		events, err := list(ctx, tx, "SELECT username,action,created FROM files_activity ORDER BY created DESC LIMIT 200", func(r *sql.Rows, e *event) error { return r.Scan(&e.User, &e.Action, &e.Created) })
-		if err != nil {
-			return nil, err
-		}
-		totpUsers, err := list(ctx, tx, "SELECT username,security FROM files_identity ORDER BY username", func(r *sql.Rows, u *string) error {
-			var name, raw string
-			if err := r.Scan(&name, &raw); err != nil {
-				return err
-			}
-			var sec security
-			if json.Unmarshal([]byte(raw), &sec) == nil && sec.Secret != "" {
-				*u = name
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-		enabledTOTP := totpUsers[:0]
-		for _, u := range totpUsers {
-			if u != "" {
-				enabledTOTP = append(enabledTOTP, u)
-			}
-		}
-		return object{"users": users, "groups": groups, "events": events, "issuer": os.Getenv("FILES_OIDC_ISSUER"), "totpUsers": enabledTOTP}, nil
 	case "group", "remove-group":
 		g := in.Group
 		if !validName(g.Name) || !validRules(g.Rules) {
@@ -142,14 +151,10 @@ func (s *Service) admin(ctx context.Context, tx *sql.Tx, actor, op string, in in
 		}
 		return object{}, audit(ctx, tx, actor, activity[op]+" · "+g.Name)
 	case "reset-password":
-		if !validName(in.User) || !slices.ContainsFunc(users, func(u policy) bool { return u.User == in.User }) {
+		if !validName(in.User) || !slices.ContainsFunc(users, func(u policy) bool { return u.User == in.User }) || newHash == "" {
 			return nil, invalid
 		}
-		h, err := passwordHash(in.Password)
-		if err != nil {
-			return nil, err
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE files_accounts SET password_hash=$1 WHERE username=$2", h, in.User); err != nil {
+		if _, err = tx.ExecContext(ctx, "UPDATE files_accounts SET password_hash=$1 WHERE username=$2", newHash, in.User); err != nil {
 			return nil, err
 		}
 		if err = revoke(ctx, tx, in.User); err != nil {
@@ -205,11 +210,10 @@ func (s *Service) admin(ctx context.Context, tx *sql.Tx, actor, op string, in in
 			return nil, err
 		}
 		if !found {
-			h, err := passwordHash(in.Password)
-			if err != nil {
-				return nil, err
+			if newHash == "" {
+				return nil, invalid
 			}
-			if _, err = tx.ExecContext(ctx, "INSERT INTO files_accounts VALUES($1,$2)", a.User, h); err != nil {
+			if _, err = tx.ExecContext(ctx, "INSERT INTO files_accounts VALUES($1,$2)", a.User, newHash); err != nil {
 				return nil, err
 			}
 			_, err = tx.ExecContext(ctx, "INSERT INTO files_identity VALUES($1,$2,'{}')", a.User, encode(a))

@@ -5,9 +5,12 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"compress/flate"
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"os/exec"
@@ -17,7 +20,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 type ComicPage struct {
@@ -33,9 +39,11 @@ type ComicInfo struct {
 }
 
 const (
-	maxComicPages     = 5000
-	maxComicPageBytes = 32 << 20 // 32 MiB
-	maxComicScanItems = 50000
+	maxComicPages      = 5000
+	maxComicPageBytes  = 32 << 20 // 32 MiB
+	maxComicScanItems  = 50000
+	maxRarListBytes    = 16 << 20 // 16 MiB
+	comicCacheCapacity = 16
 )
 
 var (
@@ -55,11 +63,129 @@ var comicImageExts = map[string]bool{
 }
 
 type comicEntry struct {
-	name     string // normalized forward-slash display path
-	rawName  string // original archive path
-	size     int64
-	zipFile  *zip.File
-	tarIndex int // sequential entry index in tar stream
+	name          string // normalized forward-slash display path
+	rawName       string // original archive path
+	size          int64
+	dataOffset    int64  // direct payload byte offset (TAR data or ZIP compressed data)
+	dataSize      int64  // uncompressed payload byte length
+	compSize      int64  // ZIP compressed byte length
+	zipMethod     uint16 // ZIP compression method
+	zipCRC32      uint32 // ZIP entry CRC-32
+	hasDataOffset bool   // true when O(1) offset read is populated
+	tarIndex      int    // sequential entry index in tar stream
+}
+
+type comicCacheKey struct {
+	devMajor  uint32
+	devMinor  uint32
+	ino       uint64
+	size      uint64
+	mtimeSec  int64
+	mtimeNsec uint32
+	ctimeSec  int64
+	ctimeNsec uint32
+	ext       string
+}
+
+type comicCacheItem struct {
+	key     comicCacheKey
+	format  string
+	entries []comicEntry
+}
+
+type comicIndexLRU struct {
+	mu     sync.Mutex
+	cap    int
+	ll     *list.List
+	items  map[comicCacheKey]*list.Element
+	hits   uint64
+	misses uint64
+}
+
+func newComicIndexLRU(capacity int) *comicIndexLRU {
+	return &comicIndexLRU{
+		cap:   capacity,
+		ll:    list.New(),
+		items: make(map[comicCacheKey]*list.Element, capacity),
+	}
+}
+
+func (c *comicIndexLRU) get(key comicCacheKey) (string, []comicEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[key]; ok {
+		c.ll.MoveToFront(el)
+		c.hits++
+		it := el.Value.(*comicCacheItem)
+		return it.format, it.entries, true
+	}
+	c.misses++
+	return "", nil, false
+}
+
+func (c *comicIndexLRU) put(key comicCacheKey, format string, entries []comicEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[key]; ok {
+		c.ll.MoveToFront(el)
+		it := el.Value.(*comicCacheItem)
+		it.format = format
+		it.entries = entries
+		return
+	}
+	it := &comicCacheItem{key: key, format: format, entries: entries}
+	el := c.ll.PushFront(it)
+	c.items[key] = el
+	if c.ll.Len() > c.cap {
+		oldest := c.ll.Back()
+		if oldest != nil {
+			c.ll.Remove(oldest)
+			delete(c.items, oldest.Value.(*comicCacheItem).key)
+		}
+	}
+}
+
+func (c *comicIndexLRU) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ll.Init()
+	clear(c.items)
+	c.hits = 0
+	c.misses = 0
+}
+
+func (c *comicIndexLRU) stats() (hits, misses uint64, length int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hits, c.misses, c.ll.Len()
+}
+
+var comicCache = newComicIndexLRU(comicCacheCapacity)
+
+func comicFileCacheKey(file *os.File, name string) (comicCacheKey, bool) {
+	if file == nil {
+		return comicCacheKey{}, false
+	}
+	var st unix.Statx_t
+	err := unix.Statx(int(file.Fd()), "", unix.AT_EMPTY_PATH, unix.STATX_BASIC_STATS, &st)
+	runtime.KeepAlive(file)
+	if err != nil {
+		return comicCacheKey{}, false
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return comicCacheKey{}, false
+	}
+	return comicCacheKey{
+		devMajor:  st.Dev_major,
+		devMinor:  st.Dev_minor,
+		ino:       st.Ino,
+		size:      st.Size,
+		mtimeSec:  st.Mtime.Sec,
+		mtimeNsec: st.Mtime.Nsec,
+		ctimeSec:  st.Ctime.Sec,
+		ctimeNsec: st.Ctime.Nsec,
+		ext:       strings.ToLower(filepath.Ext(name)),
+	}, true
 }
 
 func detectComicFormat(file *os.File, name string) (string, error) {
@@ -257,7 +383,11 @@ func inspectZipComic(ctx context.Context, file *os.File) ([]comicEntry, error) {
 		return nil, fmt.Errorf("%w: %v", errUnsupportedComic, err)
 	}
 
-	entries := make([]comicEntry, 0, min(len(zr.File), maxComicPages))
+	type zipCandidate struct {
+		entry comicEntry
+		zf    *zip.File
+	}
+	cands := make([]zipCandidate, 0, min(len(zr.File), maxComicPages))
 	for i, f := range zr.File {
 		if i >= maxComicScanItems {
 			break
@@ -277,14 +407,120 @@ func inspectZipComic(ctx context.Context, file *os.File) ([]comicEntry, error) {
 		if !ok {
 			continue
 		}
-		entries = append(entries, comicEntry{
-			name:    clean,
-			rawName: f.Name,
-			size:    int64(f.UncompressedSize64),
-			zipFile: f,
+		cands = append(cands, zipCandidate{
+			entry: comicEntry{
+				name:     clean,
+				rawName:  f.Name,
+				size:     int64(f.UncompressedSize64),
+				dataSize: int64(f.UncompressedSize64),
+			},
+			zf: f,
 		})
 	}
-	return sortAndCapComicEntries(entries), nil
+	sort.Slice(cands, func(i, j int) bool {
+		c := compareNaturalPath(cands[i].entry.name, cands[j].entry.name)
+		if c != 0 {
+			return c < 0
+		}
+		return cands[i].entry.rawName < cands[j].entry.rawName
+	})
+	if len(cands) > maxComicPages {
+		cands = cands[:maxComicPages]
+	}
+
+	entries := make([]comicEntry, len(cands))
+	fileSize := st.Size()
+	for i, cand := range cands {
+		if i%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		e := cand.entry
+		zf := cand.zf
+		if zf.Flags&1 == 0 && (zf.Method == zip.Store || zf.Method == zip.Deflate) && zf.CompressedSize64 <= uint64(fileSize) {
+			if off, offErr := zf.DataOffset(); offErr == nil && off >= 0 && off+int64(zf.CompressedSize64) <= fileSize {
+				e.dataOffset = off
+				e.compSize = int64(zf.CompressedSize64)
+				e.zipMethod = zf.Method
+				e.zipCRC32 = zf.CRC32
+				e.hasDataOffset = true
+			}
+		}
+		entries[i] = e
+	}
+	return entries, nil
+}
+
+func readZipComicEntry(ctx context.Context, file *os.File, entry comicEntry) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if entry.hasDataOffset {
+		if entry.dataSize <= 0 || entry.dataSize > maxComicPageBytes {
+			return nil, errImageTooLarge
+		}
+		sr := io.NewSectionReader(file, entry.dataOffset, entry.compSize)
+		switch entry.zipMethod {
+		case zip.Store:
+			if entry.compSize != entry.dataSize {
+				return nil, errUnsupportedComic
+			}
+			raw := make([]byte, entry.dataSize)
+			if _, err := io.ReadFull(sr, raw); err != nil {
+				return nil, err
+			}
+			if crc32.ChecksumIEEE(raw) != entry.zipCRC32 {
+				return nil, zip.ErrChecksum
+			}
+			return raw, nil
+		case zip.Deflate:
+			rc := flate.NewReader(sr)
+			raw, err := io.ReadAll(io.LimitReader(rc, maxComicPageBytes+1))
+			closeErr := rc.Close()
+			if err != nil {
+				return nil, err
+			}
+			if closeErr != nil {
+				return nil, closeErr
+			}
+			if int64(len(raw)) > maxComicPageBytes {
+				return nil, errImageTooLarge
+			}
+			if crc32.ChecksumIEEE(raw) != entry.zipCRC32 {
+				return nil, zip.ErrChecksum
+			}
+			return raw, nil
+		}
+	}
+
+	// Fallback for non-Store/Deflate methods or unavailable local header offset.
+	st, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	zr, err := zip.NewReader(file, st.Size())
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errUnsupportedComic, err)
+	}
+	for _, f := range zr.File {
+		if f.Name == entry.rawName {
+			rc, err := f.Open()
+			if err != nil {
+				return nil, err
+			}
+			raw, err := io.ReadAll(io.LimitReader(rc, maxComicPageBytes+1))
+			rc.Close()
+			if err != nil {
+				return nil, err
+			}
+			if int64(len(raw)) > maxComicPageBytes {
+				return nil, errImageTooLarge
+			}
+			return raw, nil
+		}
+	}
+	return nil, errUnsupportedComic
 }
 
 func inspectTarComic(ctx context.Context, file *os.File) ([]comicEntry, error) {
@@ -325,50 +561,45 @@ func inspectTarComic(ctx context.Context, file *os.File) ([]comicEntry, error) {
 		if !ok {
 			continue
 		}
+		dataOff, err := sr.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", errUnsupportedComic, err)
+		}
+		if dataOff < 0 || dataOff+hdr.Size > st.Size() {
+			return nil, errUnsupportedComic
+		}
 		entries = append(entries, comicEntry{
-			name:     clean,
-			rawName:  hdr.Name,
-			size:     hdr.Size,
-			tarIndex: idx,
+			name:          clean,
+			rawName:       hdr.Name,
+			size:          hdr.Size,
+			dataOffset:    dataOff,
+			dataSize:      hdr.Size,
+			hasDataOffset: true,
+			tarIndex:      idx,
 		})
 	}
 	return sortAndCapComicEntries(entries), nil
 }
 
-func readTarComicEntry(ctx context.Context, file *os.File, targetIndex int) ([]byte, error) {
+func readTarComicEntry(ctx context.Context, file *os.File, entry comicEntry) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	st, err := file.Stat()
-	if err != nil {
+	if entry.dataSize <= 0 || entry.dataSize > maxComicPageBytes {
+		return nil, errImageTooLarge
+	}
+	if !entry.hasDataOffset || entry.dataOffset < 0 {
+		return nil, errUnsupportedComic
+	}
+	raw := make([]byte, entry.dataSize)
+	sr := io.NewSectionReader(file, entry.dataOffset, entry.dataSize)
+	if _, err := io.ReadFull(sr, raw); err != nil {
 		return nil, err
 	}
-	sr := io.NewSectionReader(file, 0, st.Size())
-	tr := tar.NewReader(sr)
-
-	for idx := 0; idx <= targetIndex; idx++ {
-		hdr, err := tr.Next()
-		if err != nil {
-			return nil, err
-		}
-		if idx == targetIndex {
-			if hdr.Size <= 0 || hdr.Size > maxComicPageBytes {
-				return nil, errImageTooLarge
-			}
-			raw, err := io.ReadAll(io.LimitReader(tr, maxComicPageBytes+1))
-			if err != nil {
-				return nil, err
-			}
-			if int64(len(raw)) > maxComicPageBytes {
-				return nil, errImageTooLarge
-			}
-			return raw, nil
-		}
-	}
-	return nil, errUnsupportedComic
+	return raw, nil
 }
 
-func find7zBinary() (string, error) {
+var find7zBinary = func() (string, error) {
 	if p, err := exec.LookPath("7zz"); err == nil {
 		return p, nil
 	}
@@ -412,25 +643,22 @@ func inspectRarComic(ctx context.Context, file *os.File) ([]comicEntry, error) {
 	cmd.Env = []string{"LC_ALL=C"}
 	cmd.Dir = "/"
 	cmd.ExtraFiles = []*os.File{dup}
-	out := &limitedBuffer{limit: 16 << 20, cancel: cancel}
-	cmd.Stdout = out
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if out.overflow {
-			return nil, errUnsupportedComic
-		}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("%w: %v", errUnsupportedComic, err)
 	}
 
 	var (
-		entries  []comicEntry
-		curPath  string
-		curSize  int64
-		isFolder bool
-		hasPath  bool
-		scanned  int
+		entries      []comicEntry
+		curPath      string
+		curSize      int64
+		isFolder     bool
+		hasPath      bool
+		scanned      int
+		stoppedEarly bool
 	)
 	flush := func() {
 		if !hasPath {
@@ -440,9 +668,10 @@ func inspectRarComic(ctx context.Context, file *os.File) ([]comicEntry, error) {
 		if !isFolder && curSize > 0 && curSize <= maxComicPageBytes {
 			if clean, ok := normalizeComicEntryPath(curPath); ok {
 				entries = append(entries, comicEntry{
-					name:    clean,
-					rawName: curPath,
-					size:    curSize,
+					name:     clean,
+					rawName:  curPath,
+					size:     curSize,
+					dataSize: curSize,
 				})
 			}
 		}
@@ -452,10 +681,12 @@ func inspectRarComic(ctx context.Context, file *os.File) ([]comicEntry, error) {
 		hasPath = false
 	}
 
-	scanner := bufio.NewScanner(bytes.NewReader(out.buf.Bytes()))
+	lr := &io.LimitedReader{R: stdout, N: maxRarListBytes + 1}
+	scanner := bufio.NewScanner(lr)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		if scanned >= maxComicScanItems {
+			stoppedEarly = true
 			break
 		}
 		line := strings.TrimRight(scanner.Text(), "\r")
@@ -466,6 +697,10 @@ func inspectRarComic(ctx context.Context, file *os.File) ([]comicEntry, error) {
 		if strings.HasPrefix(line, "Path = ") {
 			if hasPath {
 				flush()
+				if scanned >= maxComicScanItems {
+					stoppedEarly = true
+					break
+				}
 			}
 			curPath = strings.TrimPrefix(line, "Path = ")
 			hasPath = true
@@ -483,7 +718,28 @@ func inspectRarComic(ctx context.Context, file *os.File) ([]comicEntry, error) {
 			}
 		}
 	}
-	flush()
+	scanErr := scanner.Err()
+	overflow := lr.N == 0
+	if stoppedEarly || overflow || scanErr != nil {
+		_ = stdout.Close()
+		cancel()
+	}
+	waitErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if overflow {
+		return nil, errUnsupportedComic
+	}
+	if !stoppedEarly {
+		if waitErr != nil {
+			return nil, fmt.Errorf("%w: %v", errUnsupportedComic, waitErr)
+		}
+		if scanErr != nil {
+			return nil, fmt.Errorf("%w: %v", errUnsupportedComic, scanErr)
+		}
+		flush()
+	}
 
 	return sortAndCapComicEntries(entries), nil
 }
@@ -539,6 +795,12 @@ func inspectComicEntries(ctx context.Context, file *os.File, name string) (strin
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
+	key, cacheable := comicFileCacheKey(file, name)
+	if cacheable {
+		if format, entries, ok := comicCache.get(key); ok {
+			return format, entries, nil
+		}
+	}
 	format, err := detectComicFormat(file, name)
 	if err != nil {
 		return "", nil, err
@@ -556,6 +818,9 @@ func inspectComicEntries(ctx context.Context, file *os.File, name string) (strin
 	}
 	if err != nil {
 		return "", nil, err
+	}
+	if cacheable {
+		comicCache.put(key, format, entries)
 	}
 	return format, entries, nil
 }
@@ -600,20 +865,12 @@ func ReadComicPage(ctx context.Context, file *os.File, name string, index int, m
 	var raw []byte
 	switch format {
 	case "CBZ":
-		rc, err := entry.zipFile.Open()
+		raw, err = readZipComicEntry(ctx, file, entry)
 		if err != nil {
 			return RenderedImage{}, err
-		}
-		raw, err = io.ReadAll(io.LimitReader(rc, maxComicPageBytes+1))
-		rc.Close()
-		if err != nil {
-			return RenderedImage{}, err
-		}
-		if int64(len(raw)) > maxComicPageBytes {
-			return RenderedImage{}, errImageTooLarge
 		}
 	case "CBT":
-		raw, err = readTarComicEntry(ctx, file, entry.tarIndex)
+		raw, err = readTarComicEntry(ctx, file, entry)
 		if err != nil {
 			return RenderedImage{}, err
 		}

@@ -38,6 +38,20 @@ type mountedVault struct {
 	fs        *veracrypt.FS
 	vaultPath []string
 	lastUsed  time.Time
+
+	searchMu    sync.RWMutex
+	searchGen   uint64
+	searchCache *vaultSearchSnapshot
+}
+
+func (mv *mountedVault) invalidateSearchCache() {
+	if mv == nil {
+		return
+	}
+	mv.searchMu.Lock()
+	mv.searchGen++
+	mv.searchCache = nil
+	mv.searchMu.Unlock()
 }
 
 func (mv *mountedVault) location() plugins.Location {
@@ -86,6 +100,7 @@ func (m *vaultManager) reapLoop() {
 			m.mu.Lock()
 			for k, mv := range m.mounts {
 				if now.Sub(mv.lastUsed) > vaultIdleTimeout {
+					mv.invalidateSearchCache()
 					_ = mv.vol.Close()
 					delete(m.mounts, k)
 				}
@@ -105,6 +120,7 @@ func (m *vaultManager) Close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for k, mv := range m.mounts {
+		mv.invalidateSearchCache()
 		_ = mv.vol.Close()
 		delete(m.mounts, k)
 	}
@@ -152,6 +168,7 @@ func (m *vaultManager) Register(user, id, label string, vaultPath []string, vol 
 	// remounting never creates duplicate sidebar entries or leaks open handles.
 	for k, existing := range m.mounts {
 		if k.user == user && (k.id == id || slices.Equal(existing.vaultPath, vaultPath)) {
+			existing.invalidateSearchCache()
 			_ = existing.vol.Close()
 			delete(m.mounts, k)
 			if id == "" {
@@ -183,6 +200,7 @@ func (m *vaultManager) Unmount(user, id string) {
 	defer m.mu.Unlock()
 	key := mountKey{user: user, id: id}
 	if mv, ok := m.mounts[key]; ok {
+		mv.invalidateSearchCache()
 		_ = mv.vol.Close()
 		delete(m.mounts, key)
 	}
@@ -193,6 +211,7 @@ func (m *vaultManager) UnmountUser(user string) {
 	defer m.mu.Unlock()
 	for k, mv := range m.mounts {
 		if k.user == user {
+			mv.invalidateSearchCache()
 			_ = mv.vol.Close()
 			delete(m.mounts, k)
 		}
@@ -628,6 +647,7 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 			vaultError(w, err)
 			return
 		}
+		mv.invalidateSearchCache()
 		httpx.Send(w, 200, true)
 	case "mkdir":
 		if mv.vol.ReadOnly() || len(in.Path) == 0 {
@@ -638,6 +658,7 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 			vaultError(w, err)
 			return
 		}
+		mv.invalidateSearchCache()
 		httpx.Send(w, 200, true)
 	case "move":
 		if mv.vol.ReadOnly() || len(in.Path) == 0 || len(in.Destination) == 0 {
@@ -648,6 +669,7 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 			vaultError(w, err)
 			return
 		}
+		mv.invalidateSearchCache()
 		httpx.Send(w, 200, true)
 	case "delete":
 		if mv.vol.ReadOnly() || len(in.Path) == 0 {
@@ -658,6 +680,7 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 			vaultError(w, err)
 			return
 		}
+		mv.invalidateSearchCache()
 		httpx.Send(w, 200, true)
 	case "text-read":
 		if len(in.Path) == 0 {
@@ -689,6 +712,7 @@ func (s *server) vaultAPI(w http.ResponseWriter, r *http.Request, a account, pro
 			vaultError(w, err)
 			return
 		}
+		mv.invalidateSearchCache()
 		httpx.Send(w, 200, true)
 	default:
 		httpx.Fail(w, 404, "未知操作")
@@ -727,6 +751,7 @@ func (s *server) vaultUpload(w http.ResponseWriter, r *http.Request, a account, 
 		vaultError(w, err)
 		return
 	}
+	mv.invalidateSearchCache()
 	httpx.Send(w, 200, true)
 }
 

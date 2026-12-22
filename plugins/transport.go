@@ -4,6 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,11 +16,39 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// rcloneCryptKey is rclone's well-known public AES-256 key used by
+// `rclone obscure` (fs/config/obscure) to obfuscate config passwords.
+var rcloneCryptKey = []byte{
+	0x9c, 0x93, 0x5b, 0x48, 0x73, 0x0a, 0x55, 0x4d,
+	0x6b, 0xfd, 0x7c, 0x63, 0xc8, 0x86, 0xa9, 0x2b,
+	0xd3, 0x90, 0x19, 0x8e, 0xb8, 0x12, 0x8a, 0xfb,
+	0xf4, 0xde, 0x16, 0x2b, 0x8b, 0x95, 0xf6, 0x38,
+}
+
+// rcloneObscure reproduces `rclone obscure` in pure Go (AES-256-CTR with a
+// random 16-byte IV prefix, encoded with unpadded URL-safe base64), eliminating
+// the `rclone obscure -` subprocess spawn on every remote operation.
+func rcloneObscure(plain string) (string, error) {
+	block, err := aes.NewCipher(rcloneCryptKey)
+	if err != nil {
+		return "", err
+	}
+	plaintext := []byte(plain)
+	out := make([]byte, aes.BlockSize+len(plaintext))
+	iv := out[:aes.BlockSize]
+	if _, err := rand.Read(iv); err != nil {
+		return "", err
+	}
+	cipher.NewCTR(block, iv).XORKeyStream(out[aes.BlockSize:], plaintext)
+	return base64.RawURLEncoding.EncodeToString(out), nil
+}
 
 var hostname = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`)
 
@@ -128,11 +160,21 @@ func (s Transport) setup(ctx context.Context, kind string, p Profile, secrets Pr
 		)
 		return env, nil
 	}
-	pass, err := s.command(ctx, nil, password+"\n", 4096, "obscure", "-")
-	if err != nil {
-		return nil, err
+	var obscured string
+	if s.Binary == "" || filepath.Base(s.Binary) == "rclone" {
+		var err error
+		obscured, err = rcloneObscure(password)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		pass, err := s.command(ctx, nil, password+"\n", 4096, "obscure", "-")
+		if err != nil {
+			return nil, err
+		}
+		obscured = string(bytes.TrimSpace(pass))
 	}
-	env = append(env, "RCLONE_CONFIG_FILES_USER="+p["user"], "RCLONE_CONFIG_FILES_PASS="+string(bytes.TrimSpace(pass)))
+	env = append(env, "RCLONE_CONFIG_FILES_USER="+p["user"], "RCLONE_CONFIG_FILES_PASS="+obscured)
 	if kind == "webdav" {
 		env = append(env, "RCLONE_CONFIG_FILES_URL="+p["url"], "RCLONE_CONFIG_FILES_VENDOR=other")
 	} else {

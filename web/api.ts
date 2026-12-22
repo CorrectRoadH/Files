@@ -258,6 +258,36 @@ export type PluginSearchHit = {
   directory?: boolean;
   value?: string;
 };
+export type SearchHit = {
+  path: string[];
+  name: string;
+  directory: boolean;
+  size: number;
+  modified?: number;
+  snippet?: string;
+};
+export type SearchStatus = {
+  ready: boolean;
+  indexing: boolean;
+  indexed: number;
+  truncated: boolean;
+  updatedAt: number;
+  lastError?: string;
+};
+export type SearchStreamEvent =
+  | { type: 'status'; indexing: boolean; indexed: number; scanned: number }
+  | { type: 'hits'; hits: SearchHit[]; replace: boolean }
+  | {
+      type: 'done';
+      total: number;
+      truncated: boolean;
+      truncateReason?: string;
+      indexing: boolean;
+      indexed: number;
+      scanned: number;
+      elapsedMs: number;
+    }
+  | { type: 'error'; error: string };
 export type Job = {
   id: string;
   label: string;
@@ -267,6 +297,7 @@ export type Job = {
   created: number;
   output?: string[];
   result?: PluginResult;
+  hasResult?: boolean;
   plugin?: string;
   retry: boolean;
 };
@@ -289,11 +320,12 @@ export function size(bytes: number) {
 export function mediaURL(
   action: string,
   path: string[],
-  extra?: { provider?: string; location?: string },
+  extra?: { provider?: string; location?: string; v?: string },
 ) {
   const params = new URLSearchParams({ path: JSON.stringify(path) });
   if (extra?.provider) params.set('provider', extra.provider);
   if (extra?.location) params.set('location', extra.location);
+  if (extra?.v) params.set('v', extra.v);
   return '/api/media/' + action + '?' + params;
 }
 export async function request(path: string, body: unknown = {}, signal?: AbortSignal) {
@@ -316,4 +348,50 @@ export async function request(path: string, body: unknown = {}, signal?: AbortSi
 }
 export async function json<T>(path: string, body: unknown = {}, signal?: AbortSignal): Promise<T> {
   return (await request(path, body, signal)).json();
+}
+export async function streamNDJSON<T>(
+  path: string,
+  body: unknown,
+  onEvent: (ev: T) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await request(path, body, signal);
+  let buffer = '';
+  const flushLines = (chunk: string, final = false) => {
+    buffer += chunk;
+    const lines = buffer.split('\n');
+    buffer = final ? '' : (lines.pop() ?? '');
+    for (const raw of lines) {
+      if (signal?.aborted) return;
+      const line = raw.trim();
+      if (!line) continue;
+      onEvent(JSON.parse(line) as T);
+    }
+  };
+  if (!response.body) {
+    flushLines(await response.text(), true);
+    return;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let finished = false;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        finished = true;
+        break;
+      }
+      if (signal?.aborted) return;
+      flushLines(decoder.decode(value, { stream: true }));
+    }
+    if (!signal?.aborted) {
+      flushLines(decoder.decode(), true);
+    }
+  } finally {
+    if (!finished) {
+      await reader.cancel().catch(() => {});
+    }
+    reader.releaseLock();
+  }
 }

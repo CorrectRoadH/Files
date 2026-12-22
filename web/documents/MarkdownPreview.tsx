@@ -77,10 +77,11 @@ function parseMarkdown(source: string): Block[] {
       const marker = fence[1][0];
       const len = fence[1].length;
       const lang = fence[2] || '';
+      const closeRe = new RegExp(`^${marker}{${len},}\\s*$`);
       const buf: string[] = [];
       i++;
       while (i < lines.length) {
-        if (new RegExp(`^${marker}{${len},}\\s*$`).test(lines[i])) {
+        if (closeRe.test(lines[i])) {
           i++;
           break;
         }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/CorrectRoadH/Files/plugins/sdk"
 )
@@ -44,16 +45,34 @@ func MigrationTables() map[string][]string {
 	}
 }
 
+type installedRowMeta struct {
+	id        string
+	source    string
+	enabled   int
+	revision  string
+	descLen   int
+	scriptLen int
+}
+
+type installedCacheEntry struct {
+	meta  []installedRowMeta
+	items []Installed
+}
+
 type Manager struct {
-	db          *sql.DB
-	client      http.Client
-	origins     []string
-	devDir      string
-	mu          sync.Mutex
-	active      map[scope]*instance
-	commitCache map[string]commitCacheEntry
-	headCommits map[headCommitKey]headCommitEntry
-	legacyBase  map[legacyBaseKey]string
+	db             *sql.DB
+	client         http.Client
+	origins        []string
+	devDir         string
+	mu             sync.Mutex
+	closed         bool
+	active         map[scope]*instance
+	scopeGen       map[scope]uint64
+	installedCache map[string]installedCacheEntry
+	cacheGen       map[string]uint64
+	commitCache    map[string]commitCacheEntry
+	headCommits    map[headCommitKey]headCommitEntry
+	legacyBase     map[legacyBaseKey]string
 }
 type scope struct{ user, id string }
 type instance struct {
@@ -105,21 +124,36 @@ func NewManager(db *sql.DB, origins string) *Manager {
 			devDir = ""
 		}
 	}
-	return &Manager{db: db, client: http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		origins: strings.FieldsFunc(origins, func(r rune) bool { return r == ',' || r == ' ' }), devDir: devDir, active: make(map[scope]*instance)}
+	return &Manager{
+		db:             db,
+		client:         http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		origins:        strings.FieldsFunc(origins, func(r rune) bool { return r == ',' || r == ' ' }),
+		devDir:         devDir,
+		active:         make(map[scope]*instance),
+		scopeGen:       make(map[scope]uint64),
+		installedCache: make(map[string]installedCacheEntry),
+		cacheGen:       make(map[string]uint64),
+	}
 }
 func (m *Manager) Close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.closed = true
 	for k := range m.active {
 		m.cancel(k)
 	}
+	clear(m.installedCache)
 }
 func (m *Manager) cancel(k scope) {
+	m.scopeGen[k]++
 	if old := m.active[k]; old != nil {
 		old.cancel()
 		delete(m.active, k)
 	}
+}
+func (m *Manager) invalidateUserCacheLocked(user string) {
+	m.cacheGen[user]++
+	delete(m.installedCache, user)
 }
 
 func (m *Manager) Sources(ctx context.Context, user string) ([]string, error) {
@@ -253,12 +287,41 @@ func (m *Manager) Retained(ctx context.Context, user string) ([]Retained, error)
 }
 
 func (m *Manager) Installed(ctx context.Context, user string) ([]Installed, error) {
+	metaRows, e := m.db.QueryContext(ctx, `SELECT id,source,enabled,revision,length(descriptor),length(script) FROM files_extensions WHERE username=$1 AND descriptor<>'' ORDER BY id`, user)
+	if e != nil {
+		return nil, e
+	}
+	var meta []installedRowMeta
+	for metaRows.Next() {
+		var row installedRowMeta
+		if e := metaRows.Scan(&row.id, &row.source, &row.enabled, &row.revision, &row.descLen, &row.scriptLen); e != nil {
+			metaRows.Close()
+			return nil, e
+		}
+		meta = append(meta, row)
+	}
+	if e := metaRows.Err(); e != nil {
+		metaRows.Close()
+		return nil, e
+	}
+	metaRows.Close()
+
+	m.mu.Lock()
+	if cached, ok := m.installedCache[user]; ok && slices.Equal(cached.meta, meta) {
+		out := slices.Clone(cached.items)
+		m.mu.Unlock()
+		return out, nil
+	}
+	gen := m.cacheGen[user]
+	m.mu.Unlock()
+
 	rows, e := m.db.QueryContext(ctx, `SELECT id,source,descriptor,script,enabled,revision FROM files_extensions WHERE username=$1 AND descriptor<>'' ORDER BY id`, user)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
 	list := []Installed{}
+	fullMeta := make([]installedRowMeta, 0, len(meta))
 	for rows.Next() {
 		var d Installed
 		var id, desc, code string
@@ -266,6 +329,14 @@ func (m *Manager) Installed(ctx context.Context, user string) ([]Installed, erro
 		if e := rows.Scan(&id, &d.Source, &desc, &code, &enabled, &d.Revision); e != nil {
 			return nil, e
 		}
+		fullMeta = append(fullMeta, installedRowMeta{
+			id:        id,
+			source:    d.Source,
+			enabled:   enabled,
+			revision:  d.Revision,
+			descLen:   utf8.RuneCountInString(desc),
+			scriptLen: utf8.RuneCountInString(code),
+		})
 		var record descriptor
 		err := json.Unmarshal([]byte(desc), &record)
 		d.Package = record.Package
@@ -280,7 +351,19 @@ func (m *Manager) Installed(ctx context.Context, user string) ([]Installed, erro
 		d.Enabled = enabled == 1 && !d.Damaged
 		list = append(list, d)
 	}
-	return list, rows.Err()
+	if e := rows.Err(); e != nil {
+		return nil, e
+	}
+
+	m.mu.Lock()
+	if !m.closed && m.cacheGen[user] == gen {
+		m.installedCache[user] = installedCacheEntry{
+			meta:  fullMeta,
+			items: slices.Clone(list),
+		}
+	}
+	m.mu.Unlock()
+	return list, nil
 }
 func (d Installed) RevisionForSource() string { return d.Package.Revision(d.Source) }
 
@@ -368,6 +451,7 @@ func (m *Manager) Install(ctx context.Context, user string, c Change) error {
 	}
 	if e = tx.Commit(); e == nil {
 		m.cancel(scope{user, c.ID})
+		m.invalidateUserCacheLocked(user)
 	}
 	return e
 }
@@ -421,14 +505,13 @@ func (m *Manager) Change(ctx context.Context, user, op string, c Change) error {
 	}
 	if e = tx.Commit(); e == nil {
 		m.cancel(scope{user, c.ID})
+		m.invalidateUserCacheLocked(user)
 	}
 	return e
 }
 
 // Acquire ties in-flight calls to both their request and the installed revision.
 func (m *Manager) Acquire(ctx context.Context, user, id, revision string) (*Program, context.Context, func(), error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	key := scope{user, id}
 	var source, desc, script, actual string
 	e := m.db.QueryRowContext(ctx, "SELECT source,descriptor,script,revision FROM files_extensions WHERE username=$1 AND id=$2 AND enabled=1", user, id).Scan(&source, &desc, &script, &actual)
@@ -436,12 +519,37 @@ func (m *Manager) Acquire(ctx context.Context, user, id, revision string) (*Prog
 	if e != nil || actual != revision || json.Unmarshal([]byte(desc), &p) != nil || p.ID != id || p.Revision(source) != actual || !p.valid() || Digest(script) != p.SHA256 {
 		return nil, nil, nil, ErrStale
 	}
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, nil, nil, ErrStale
+	}
 	a := m.active[key]
+	if a != nil && a.revision == actual {
+		c, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(a.ctx, cancel)
+		prog := a.program
+		m.mu.Unlock()
+		return prog, c, func() { stop(); cancel() }, nil
+	}
+	gen := m.scopeGen[key]
+	m.mu.Unlock()
+
+	program, err := compile(ctx, p, script)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.scopeGen[key] != gen {
+		return nil, nil, nil, ErrStale
+	}
+	a = m.active[key]
 	if a == nil || a.revision != actual {
-		m.cancel(key)
-		program, err := compile(ctx, p, script)
-		if err != nil {
-			return nil, nil, nil, err
+		if a != nil {
+			a.cancel()
 		}
 		life, cancel := context.WithCancel(context.Background())
 		a = &instance{actual, program, life, cancel}
