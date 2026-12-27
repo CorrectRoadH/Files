@@ -1,4 +1,5 @@
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -102,6 +103,7 @@ type Dialog =
 type Focus = {
   kind: Dialog;
   items: Entry[];
+  trashPath?: string[];
   uploads?: UploadFile[];
   destination?: string[];
   vaultLocation?: Connection;
@@ -626,37 +628,19 @@ export default function Workspace(props: {
       clearView();
       setView('local');
     }
-    const prevPath = path();
-    const prevEntries = entries();
-    const changingDir = !same(next, prevPath);
-    if (!local() && changingDir) {
-      setPath(next);
-      setEntries([]);
-      clear();
-      setMenu();
-      setAdd(false);
-      setSidebar(false);
-    }
+    setMenu();
     await run(async (signal) => {
-      try {
-        const rows = await json<Entry[]>(
-          local() ? 'providers/local/list' : 'providers/' + remote()!.provider.id + '/list',
-          local() ? { path: next } : remoteBody(next),
-          signal,
-        );
-        if (signal.aborted) return;
-        applyRows(next, rows, push);
-        if (openName) {
-          const entry = rows.find((e) => e.name === openName);
-          if (entry) void openEntry(entry, true);
-          else setError('文件不存在或已移动');
-        }
-      } catch (e) {
-        if (!local() && changingDir && !signal.aborted) {
-          setPath(prevPath);
-          setEntries(prevEntries);
-        }
-        throw e;
+      const rows = await json<Entry[]>(
+        local() ? 'providers/local/list' : 'providers/' + remote()!.provider.id + '/list',
+        local() ? { path: next } : remoteBody(next),
+        signal,
+      );
+      if (signal.aborted) return;
+      batch(() => applyRows(next, rows, push));
+      if (openName) {
+        const entry = rows.find((e) => e.name === openName);
+        if (entry) void openEntry(entry, true);
+        else setError('文件不存在或已移动');
       }
     });
   }
@@ -1452,6 +1436,11 @@ export default function Workspace(props: {
     isFavorite,
     closeMenu: () => setMenu(),
     openDialog: (kind, items = []) => dialog(kind, items),
+    openFolder: (dir) => void list(dir),
+    trashFolder: (entry, dir) => {
+      setMenu();
+      setFocus({ kind: 'trash', items: [entry], trashPath: dir });
+    },
     openEntry: (entry) => void openEntry(entry),
     openEntryDefault,
     editEntry,
@@ -2093,12 +2082,17 @@ export default function Workspace(props: {
           />
         );
       }
-      case 'trash':
+      case 'trash': {
+        const trashPath = current()?.trashPath;
         return (
           <Modal title="移入回收站" onClose={() => closeDialog()}>
             <div class="stack">
               <p>
-                {items().length > 1 ? '选中的 ' + items().length + ' 项' : entry()?.name}{' '}
+                {trashPath
+                  ? '/' + trashPath.join('/')
+                  : items().length > 1
+                    ? '选中的 ' + items().length + ' 项'
+                    : entry()?.name}{' '}
                 将移入回收站，可稍后恢复。
               </p>
               <Show when={problem()}>
@@ -2119,7 +2113,7 @@ export default function Workspace(props: {
                         notify('已加入后台任务');
                         void loadJobs();
                       } else {
-                        const target = openPath();
+                        const target = trashPath ?? openPath();
                         await json('providers/local/trash', { path: target });
                         if (
                           prefs().favorites.some(
@@ -2133,7 +2127,9 @@ export default function Workspace(props: {
                             ),
                           });
                         }
-                        reload();
+                        if (target.every((name, i) => path()[i] === name))
+                          void list(target.slice(0, -1));
+                        else reload();
                       }
                       closeDialog();
                     } catch (e) {
@@ -2147,6 +2143,7 @@ export default function Workspace(props: {
             </div>
           </Modal>
         );
+      }
       case 'media':
         return (
           <Show when={entry()}>

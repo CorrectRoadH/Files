@@ -28,7 +28,7 @@ import { canEditAsText, isText } from './documents/Editor';
 import { getEffectiveAppBinding, Kbd } from './hotkeys';
 import { SubmenuBranch, type MenuTreeNode } from './Submenu';
 
-export type MenuState = { items: Entry[]; x: number; y: number };
+export type MenuState = { items: Entry[]; x: number; y: number; parent?: string[] };
 
 export type MenuDialogKind =
   | 'new'
@@ -59,6 +59,8 @@ export type MenuContext = {
   isFavorite: (dir: string[]) => boolean;
   closeMenu: () => void;
   openDialog: (kind: MenuDialogKind, items?: Entry[]) => void;
+  openFolder: (dir: string[]) => void;
+  trashFolder: (entry: Entry, dir: string[]) => void;
   openEntry: (entry: Entry) => void;
   openEntryDefault?: (entry: Entry) => void;
   editEntry?: (entry: Entry) => void;
@@ -440,7 +442,32 @@ export function ContextMenu(props: { m: MenuState; ctx: MenuContext }) {
         buttons[(i + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
       }}
     >
-      <MenuActions items={props.m.items} ctx={props.ctx} />
+      <Show when={props.m.parent} fallback={<MenuActions items={props.m.items} ctx={props.ctx} />}>
+        {(parent) => {
+          const entry = props.m.items[0];
+          const dir = [...parent(), entry.name];
+          return (
+            <>
+              <button onClick={() => props.ctx.openFolder(dir)}>
+                <Folder />打开
+              </button>
+              <button
+                onClick={() => {
+                  props.ctx.star(dir);
+                  props.ctx.closeMenu();
+                }}
+              >
+                <Star />{props.ctx.isFavorite(dir) ? '取消收藏' : '收藏'}
+              </button>
+              <Show when={props.ctx.removable() && can(entry, 'delete')}>
+                <button class="subtle-danger" onClick={() => props.ctx.trashFolder(entry, dir)}>
+                  <Trash2 />移入回收站
+                </button>
+              </Show>
+            </>
+          );
+        }}
+      </Show>
     </div>
   );
 }

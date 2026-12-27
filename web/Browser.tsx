@@ -39,6 +39,7 @@ import {
   X,
 } from 'lucide-solid';
 import { json, mediaURL, size, type Entry, type FileTypeBadge } from './api';
+import type { MenuState } from './ContextMenu';
 import type { Preferences } from './Panels';
 
 export type EntryKind = 'folder' | 'doc' | 'image' | 'media' | 'code' | 'archive' | 'other';
@@ -424,7 +425,6 @@ export function EntryIcon(props: {
   );
 }
 
-type Menu = { x: number; y: number; items: Entry[] };
 type Column = { dir: string[]; entries: Entry[] };
 type VirtualRange = { start: number; end: number; topPad: number; bottomPad: number };
 
@@ -483,7 +483,7 @@ export function Browser(props: {
   clear: () => void;
   go: (path: string[]) => void;
   open: (e: Entry) => void;
-  context: (m: Menu) => void;
+  context: (m: MenuState) => void;
   download: (e: Entry) => void;
   history: (e: Entry) => void;
   star: () => void;
@@ -734,6 +734,9 @@ export function Browser(props: {
     });
   });
 
+  let previousMode: Preferences['view'] | undefined;
+  let transition: Animation | undefined;
+  onCleanup(() => transition?.cancel());
   let prevLocationKey = '';
   let prevFilterKey = '';
   createEffect(() => {
@@ -741,6 +744,17 @@ export function Browser(props: {
     const filterKey = `${props.query}\0${props.kindFilter ?? ''}`;
     const locationChanged = prevLocationKey !== '' && prevLocationKey !== locKey;
     const filterChanged = prevFilterKey !== '' && prevFilterKey !== filterKey;
+    const mode = viewMode();
+    if (locationChanged || (previousMode && previousMode !== mode)) {
+      transition?.cancel();
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        transition = fileBodyRef?.animate(
+          [{ opacity: 0.76, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
+          { duration: 160, easing: 'ease-out' },
+        );
+      }
+    }
+    previousMode = mode;
     prevLocationKey = locKey;
     prevFilterKey = filterKey;
     if ((locationChanged || filterChanged) && fileAreaRef) {
@@ -873,30 +887,49 @@ export function Browser(props: {
       window.removeEventListener('keydown', onKeyDown, true);
     });
   });
-  createEffect(() => {
-    if (viewMode() !== 'columns' || !props.local || !props.path.length) {
+  createEffect<Column | undefined>((lastDirectory) => {
+    if (viewMode() !== 'columns' || !props.local) {
       setColumns([]);
       return;
     }
     const active = props.path;
+    const current = { dir: active, entries: props.all };
     const ctrl = new AbortController();
     const parents = Array.from({ length: Math.min(2, active.length) }, (_, i) =>
       active.slice(0, i - Math.min(2, active.length)),
     );
-    setColumns([]);
-    void Promise.all(
-      parents.map(async (dir) => ({
-        dir,
-        entries: (await json<Entry[]>('providers/local/list', { path: dir }, ctrl.signal)).filter(
-          (e) => e.directory,
-        ),
-      })),
-    )
-      .then((list) => {
-        if (!ctrl.signal.aborted) setColumns(list);
-      })
-      .catch(() => {});
+    // Reserve the final widths immediately and keep shared columns mounted.
+    const previous = untrack(columns);
+    const next = parents.map((dir) => {
+      const key = dir.join('/');
+      const shared = previous.find((col) => col.dir.join('/') === key);
+      if (shared) return shared;
+      // When descending, the parent was the file list just shown.
+      const rows = lastDirectory?.dir.join('/') === key ? lastDirectory.entries : [];
+      return { dir, entries: rows.filter((e) => e.directory) };
+    });
+    setColumns(next);
+    for (const col of next) {
+      void json<Entry[]>('providers/local/list', { path: col.dir }, ctrl.signal)
+        .then((rows) => {
+          if (ctrl.signal.aborted) return;
+          const entries = rows.filter((e) => e.directory);
+          if (
+            entries.length === col.entries.length &&
+            entries.every((e, i) =>
+              e.name === col.entries[i].name &&
+              e.rights?.includes('delete') === col.entries[i].rights?.includes('delete'),
+            )
+          ) return;
+          setColumns((cols) => cols.map((c) => c === col ? { dir: col.dir, entries } : c));
+        })
+        .catch(() => {
+          if (!ctrl.signal.aborted)
+            setColumns((cols) => cols.map((c) => c === col ? { dir: col.dir, entries: [] } : c));
+        });
+    }
     onCleanup(() => ctrl.abort());
+    return current;
   });
   function menu(e: MouseEvent, item?: Entry) {
     e.stopPropagation();
@@ -1077,7 +1110,11 @@ export function Browser(props: {
             <Star />
           </button>
         </Show>
-        <button class="square" title="刷新" onClick={() => props.go(props.path)}>
+        <button
+          class="square"
+          title={props.busy && props.cancel ? '取消加载' : '刷新'}
+          onClick={() => props.busy && props.cancel ? props.cancel() : props.go(props.path)}
+        >
           <RefreshCw classList={{ spin: props.busy }} />
         </button>
         <label class="search quick-filter" classList={{ active: draftFilter().length > 0 }}>
@@ -1355,6 +1392,11 @@ export function Browser(props: {
                   {(entry) => (
                     <button
                       classList={{ active: props.path[col.dir.length] === entry.name }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        props.context({ x: e.clientX, y: e.clientY, items: [entry], parent: col.dir });
+                      }}
                       onClick={() => props.go([...col.dir, entry.name])}
                     >
                       <Folder class="folder" />

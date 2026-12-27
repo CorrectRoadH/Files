@@ -556,3 +556,73 @@ test(
     assert.deepEqual(errors, []);
   },
 );
+
+test('column folder menu targets the parent path and keeps shared columns mounted', { timeout: 30000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'files-columns-'));
+  const cleanup = [];
+  t.after(async () => {
+    try {
+      for (const f of cleanup.reverse()) await f();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  const resources = { after: (fn) => cleanup.push(fn) };
+  const { url, root } = await start(resources, dir, sourceServer(resources, dir));
+  mkdirSync(join(root, 'Sibling'));
+  mkdirSync(join(root, 'Team', 'Sibling'));
+  const executablePath =
+    process.env.CHROMIUM_PATH || execFileSync('which', ['chromium'], { encoding: 'utf8' }).trim();
+  const browser = await chromium.launch({ executablePath, headless: true });
+  resources.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1366, height: 860 } });
+  page.setDefaultTimeout(5000);
+  await page.goto(url);
+  const password = randomBytes(18).toString('hex');
+  await page.locator('[name=user]').fill('owner');
+  for (const name of ['password', 'confirm'])
+    await page.locator('[name=' + name + ']').fill(password);
+  await button(page, '创建管理员并进入').click();
+  await page.getByTitle('显示与分组选项').click();
+  const body = page.locator('.file-body');
+  await body.evaluate((el) => {
+    const animate = el.animate.bind(el);
+    el.animate = (...args) => {
+      el.dataset.transitions = String(Number(el.dataset.transitions || 0) + 1);
+      return animate(...args);
+    };
+  });
+  await page.getByTitle('分栏视图').click();
+  assert.equal(await body.getAttribute('data-transitions'), '1');
+  await page.keyboard.press('Escape');
+  await button(page, 'Team').click();
+  const first = page.locator('.path-column').first();
+  const sibling = button(first, 'Sibling');
+  await sibling.waitFor();
+  const original = await first.elementHandle();
+  assert.equal(await body.getAttribute('data-transitions'), '2');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const pending = Promise.withResolvers();
+  await page.route('**/providers/local/list', (route) => pending.resolve(route), { times: 1 });
+  await button(body, 'Sibling').click();
+  const request = await pending.promise;
+  assert.equal(await button(body, 'note.txt').isVisible(), true);
+  await request.continue();
+  await page.waitForURL('**/#/browse/Team/Sibling');
+  await page.locator('.path-column').nth(1).waitFor();
+  assert.equal(await original.evaluate((el) => el.isConnected), true);
+  assert.equal(await body.getAttribute('data-transitions'), '2');
+
+  async function trash(folder, path) {
+    await folder.click({ button: 'right' });
+    await button(page.locator('.context-menu'), '移入回收站').click();
+    await page.locator('dialog p').filter({ hasText: path + ' 将移入回收站' }).waitFor();
+    await button(page.locator('dialog'), '确认移入回收站').click();
+    await folder.waitFor({ state: 'hidden' });
+  }
+  await trash(sibling, '/Sibling');
+  await button(page.locator('.path-column').nth(1), 'Sibling').waitFor();
+  await trash(button(first, 'Team'), '/Team');
+  await page.waitForURL('**/#/browse/');
+  assert.equal(await page.locator('.file-row').count(), 0);
+});
