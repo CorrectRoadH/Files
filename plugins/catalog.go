@@ -127,6 +127,7 @@ func allowedAll(names, allowed []string) bool {
 	}
 	return true
 }
+
 var allowedIcons = []string{
 	"activity", "archive", "book-open", "box", "boxes", "cloud", "copy",
 	"database", "disc", "edit", "file-check", "file-text", "film", "folder",
@@ -391,6 +392,25 @@ func (m *Manager) download(ctx context.Context, source, file, token string, limi
 	accept := "application/json, text/plain, */*"
 	if strings.HasPrefix(target, "https://api.github.com/") || strings.HasPrefix(target, "https://raw.githubusercontent.com/") {
 		accept = "application/vnd.github.raw+json"
+	}
+	// The public raw CDN and GitHub Contents API can fail independently.
+	// Keep the original time budget, source identity and integrity checks.
+	if source == Official && token == "" {
+		ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+		rawCtx, stop := context.WithTimeout(ctx, 6*time.Second)
+		data, _, err := m.httpGet(rawCtx, target, "", accept, limit)
+		stop()
+		if !errors.Is(err, ErrUnavailable) || ctx.Err() != nil {
+			return data, err
+		}
+		path := "plugins/catalog.json"
+		if file != "" {
+			path = "plugins/" + file
+		}
+		api, mime := m.repoRawURL("github.com", "CorrectRoadH", "Files", path)
+		data, _, err = m.httpGet(ctx, api+"?ref=main", "", mime, limit)
+		return data, err
 	}
 	data, _, err := m.httpGet(ctx, target, token, accept, limit)
 	return data, err

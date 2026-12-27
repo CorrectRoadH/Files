@@ -87,7 +87,13 @@ function sourceServer(t, dir) {
           ],
         };
         res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ schema: 1, plugins: [smb, counter] }));
+        const plugins = [smb, counter];
+        if (fixture.comic) {
+          const comic = JSON.parse(read('catalog.json')).plugins.find((p) => p.id === 'comic');
+          files.set(comic.file, read(comic.file));
+          plugins.push(comic);
+        }
+        res.end(JSON.stringify({ schema: 1, plugins }));
         return;
       }
       requests.push(file);
@@ -364,6 +370,10 @@ test(
       .getByText(/显示上次同步的目录/)
       .first()
       .waitFor();
+    fixture.offline = false;
+    const stale = page.locator('.source-warning').filter({ hasText: '显示上次同步的目录' });
+    await click('重试', stale);
+    await stale.waitFor({ state: 'hidden' });
     await click('本地文件', page.locator('aside'));
     await click('累计次数');
     await page.getByText('v1.0.1 / 2', { exact: true }).waitFor();
@@ -625,4 +635,73 @@ test('column folder menu targets the parent path and keeps shared columns mounte
   await trash(button(first, 'Team'), '/Team');
   await page.waitForURL('**/#/browse/');
   assert.equal(await page.locator('.file-row').count(), 0);
+});
+
+test('continuous comic reader fills the viewport and resumes after scrolling', { timeout: 40000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'files-comic-'));
+  const cleanup = [];
+  t.after(async () => {
+    try {
+      for (const f of cleanup.reverse()) await f();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  const resources = { after: (fn) => cleanup.push(fn) };
+  const fixture = sourceServer(resources, dir);
+  fixture.comic = true;
+  const { url, root, origin } = await start(resources, dir, fixture);
+  const executablePath =
+    process.env.CHROMIUM_PATH || execFileSync('which', ['chromium'], { encoding: 'utf8' }).trim();
+  const browser = await chromium.launch({ executablePath, headless: true });
+  resources.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1366, height: 860 } });
+  page.setDefaultTimeout(5000);
+  await page.goto(url);
+  const password = randomBytes(18).toString('hex');
+  await page.locator('[name=user]').fill('owner');
+  for (const name of ['password', 'confirm'])
+    await page.locator('[name=' + name + ']').fill(password);
+  await button(page, '创建管理员并进入').click();
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 200;
+    canvas.height = 300;
+    canvas.getContext('2d').fillRect(0, 0, 200, 300);
+    return canvas.toDataURL().split(',')[1];
+  });
+  execFileSync('python3', ['-c', [
+    'import sys, zipfile',
+    'data = sys.stdin.buffer.read()',
+    'with zipfile.ZipFile(sys.argv[1], "w") as z:',
+    '    for i in range(20): z.writestr(f"{i:03}.png", data)',
+  ].join('\n'), join(root, 'volume.cbz')], { input: Buffer.from(png, 'base64') });
+  await button(page, '插件').click();
+  await page.getByRole('tab', { name: '来源' }).click();
+  await page.locator('input[placeholder*="owner"]').fill(origin + '/source/catalog.json');
+  await button(page, '添加来源').click();
+  await page.getByText('3 个插件').waitFor();
+  await page.getByRole('tab', { name: '插件市场' }).click();
+  await button(page.locator('.market-card').filter({ hasText: '漫画阅读器' }), '安装').click();
+  await button(page, '下载并安装').click();
+  await page.locator('dialog').waitFor({ state: 'hidden' });
+  await button(page.locator('aside'), '本地文件').click();
+  await button(page, 'volume.cbz').click();
+  const strip = page.locator('.comic-strip');
+  await strip.waitFor();
+  for (const size of [{ width: 1366, height: 860 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(size);
+    const bounds = await page.locator('dialog').boundingBox();
+    assert.deepEqual(bounds, { x: 0, y: 0, ...size });
+    assert.ok((await strip.boundingBox()).height > size.height * 0.85);
+  }
+  await strip.evaluate((el) => { el.scrollTop = el.children[7].offsetTop; });
+  await page.getByAltText('第 8 页', { exact: true }).waitFor();
+  await page.locator('.comic-position[aria-valuetext="8 / 20"]').waitFor();
+  await button(page.locator('dialog'), '关闭').click();
+  await strip.waitFor({ state: 'hidden' });
+  await button(page, 'volume.cbz').click();
+  await page.locator('.comic-position[aria-valuetext="8 / 20"]').waitFor();
+  await page.keyboard.press('Escape');
+  await strip.waitFor({ state: 'hidden' });
 });

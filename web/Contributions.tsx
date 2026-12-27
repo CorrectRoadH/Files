@@ -13,6 +13,7 @@ import {
 } from './api';
 import { CopyButton, Modal } from './ui';
 import PluginUI from './PluginUI';
+import ComicReader from './ComicReader';
 import { buildMenuTree, RecursiveMenuItems } from './Submenu';
 import { formatKey, getEffectivePluginHotkey } from './hotkeys';
 import type { AppHotkeyBinding } from '@tanstack/hotkeys';
@@ -284,10 +285,13 @@ export function contributions(
     const view = active();
     if (view?.target && !list.some((a) => a.revision === view.target?.app.revision)) untrack(clear);
   });
+  let flushComic: (() => Promise<void>) | undefined;
   async function close() {
     const view = active();
     if (view?.preview && view.target && !pending()) {
       try {
+        await flushComic?.();
+        if (active() !== view) return;
         const r = await invoke({ ...view.target, hook: 'onBeforeClose' });
         if (active() !== view) return;
         if (r.result.preventClose) {
@@ -334,7 +338,12 @@ export function contributions(
     setError('');
     try {
       const out = await invoke(
-        { ...target, hook: preview ? 'onOpen' : 'run', input: input || secret, browse },
+        {
+          ...target,
+          hook: preview ? 'onOpen' : 'run',
+          input: preview && target.app.id === 'comic' && !input ? 'mode:single' : input || secret,
+          browse,
+        },
         signal,
       );
       if (signal.aborted) return;
@@ -696,28 +705,45 @@ export function contributions(
     return (
       <Show when={active()}>
         {(v) => {
+          const comic = () => {
+            const media = v().result.view?.media;
+            return v().preview &&
+              v().target?.app.id === 'comic' &&
+              media?.kind === 'comic' &&
+              media.src &&
+              media.total &&
+              media.total <= 5000 &&
+              (media.current ?? 0) < media.total
+              ? media
+              : undefined;
+          };
+          const book = () => v().preview && v().target?.app.id === 'ebook';
           const hasBody = () =>
             Boolean(
               v().result.view ||
-                v().result.text ||
-                v().result.copy ||
-                v().result.prompt ||
-                v().result.choices?.length ||
-                v().result.columns?.length ||
-                v().result.entries?.length,
+              v().result.text ||
+              v().result.copy ||
+              v().result.prompt ||
+              v().result.choices?.length ||
+              v().result.columns?.length ||
+              v().result.entries?.length,
             );
           return (
             <Modal
               title={v().title}
               onClose={() => void close()}
               class={
-                v().result.view?.kind === 'media'
-                  ? 'pui-modal pui-media-modal'
-                  : v().preview
-                    ? 'reading'
-                    : v().result.view
-                      ? 'pui-modal'
-                      : ''
+                comic()
+                  ? 'full-reader comic-reader'
+                  : book()
+                    ? 'full-reader reading book-reader'
+                    : v().result.view?.kind === 'media'
+                      ? 'pui-modal pui-media-modal'
+                      : v().preview
+                        ? 'reading'
+                        : v().result.view
+                          ? 'pui-modal'
+                          : ''
               }
             >
               <Show when={pending()}>
@@ -755,7 +781,30 @@ export function contributions(
                   上一级
                 </button>
               </Show>
-              <Show when={hasBody()}>
+              <Show when={comic()} keyed>
+                {(media) => {
+                  const target = v().target!;
+                  return (
+                    <ComicReader
+                      media={media}
+                      beforeClose={(flush) => {
+                        flushComic = flush;
+                      }}
+                      load={async (index, signal) => {
+                        const out = await invoke(
+                          { ...target, hook: 'onOpen', input: 'p:' + index },
+                          signal,
+                        );
+                        const image = out.result.view?.media;
+                        if (!image?.src || (image.current ?? 0) !== index)
+                          throw Error('无法读取漫画页');
+                        return image.src;
+                      }}
+                    />
+                  );
+                }}
+              </Show>
+              <Show when={hasBody() && !comic()}>
                 <ResultContent
                   result={v().result}
                   busy={pending()}
@@ -802,7 +851,7 @@ export function contributions(
                   </div>
                 )}
               </Show>
-              <Show when={v().target && v().preview}>
+              <Show when={v().target && v().preview && !comic()}>
                 <div class="actions">
                   <Actions
                     slot="preview"

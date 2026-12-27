@@ -103,6 +103,14 @@ button.plugin-tag:hover {
   width: min(280px, 45vw);
 }
 
+.source-warning {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
 .market-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(284px, 100%), 1fr));
@@ -125,6 +133,7 @@ button.plugin-tag:hover {
 }
 
 .market-card {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 12px;

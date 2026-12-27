@@ -343,11 +343,16 @@ export default function Catalog(props: {
       </Show>
       <For each={sources().filter((s) => s.error)}>
         {(s) => (
-          <p class="warning">
+          <div class="warning source-warning" role="status">
             <CircleAlert />
-            {shortSource(s.url)} · {s.error}
-            {s.checked ? '，显示上次同步的目录' : ''}
-          </p>
+            <span>
+              {shortSource(s.url)} · {s.error}
+              {s.checked ? '。显示上次同步的目录 · ' + new Date(s.checked * 1000).toLocaleString('zh-CN') : ''}
+            </span>
+            <button disabled={busy() || checking()} onClick={() => void refresh(true, s.url)}>
+              重试
+            </button>
+          </div>
         )}
       </For>
       <Show when={tab() !== '来源'}>

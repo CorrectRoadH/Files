@@ -468,3 +468,31 @@ func TestRepoStoreDiscoveryAndLocalDev(t *testing.T) {
 		t.Fatalf("reload dev plugin: %v", err)
 	}
 }
+
+func TestOfficialDownloadFallback(t *testing.T) {
+	m := fixture(t)
+	for _, file := range []string{"", "apps/comic/index.ts"} {
+		path := file
+		if path == "" {
+			path = "catalog.json"
+		}
+		calls := 0
+		m.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if r.Header.Get("Authorization") != "" {
+				t.Fatal("unexpected credential")
+			}
+			if calls == 1 && r.URL.Host == "raw.githubusercontent.com" {
+				return nil, ErrUnavailable
+			}
+			if r.URL.String() != "https://api.github.com/repos/CorrectRoadH/Files/contents/plugins/"+path+"?ref=main" || r.Header.Get("Accept") != "application/vnd.github.raw+json" {
+				t.Fatal(r.URL)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+		})
+		b, err := m.download(t.Context(), Official, file, "", 32)
+		if err != nil || string(b) != "ok" || calls != 2 {
+			t.Fatal(file, string(b), calls, err)
+		}
+	}
+}

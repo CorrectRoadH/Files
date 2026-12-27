@@ -699,3 +699,101 @@ dialog.surface.pui-media-modal {
     gap: 4px;
   }
 }
+
+dialog.surface.full-reader {
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  animation: none;
+  overscroll-behavior: contain;
+}
+
+.full-reader .modal-heading {
+  margin: 0;
+  padding: 10px 16px;
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  z-index: 1;
+}
+
+.full-reader .modal-heading h3 {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.full-reader .modal-heading button {
+  flex: none;
+}
+
+.book-reader .plugin-result {
+  max-width: 76ch;
+  margin: auto;
+  padding: 16px 20px 48px;
+}
+
+.book-reader .plugin-result pre {
+  max-height: none;
+  padding: 0;
+  background: none;
+  border: 0;
+  font-size: 18px;
+  line-height: 1.95;
+}
+
+dialog.surface.comic-reader[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #101114;
+}
+
+.comic-strip {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: auto;
+  overscroll-behavior: contain;
+  outline: none;
+  scrollbar-gutter: stable both-edges;
+}
+
+.comic-sheet {
+  margin: auto;
+  width: min(100%, 1000px);
+  aspect-ratio: 0.704;
+  display: grid;
+  place-items: center;
+  color: #aaa;
+}
+
+.comic-sheet img {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+.comic-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 16px calc(4px + env(safe-area-inset-bottom));
+  color: #ccc;
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.comic-position {
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  accent-color: var(--accent);
+}
