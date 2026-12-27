@@ -300,6 +300,11 @@ export type Job = {
   hasResult?: boolean;
   plugin?: string;
   retry: boolean;
+  operation?: string;
+  source?: string[];
+  target?: string[];
+  completed?: number;
+  total?: number;
 };
 export const message = (e: unknown) => (e instanceof Error ? e.message : '操作失败');
 export function saveAs(data: Blob, name: string) {

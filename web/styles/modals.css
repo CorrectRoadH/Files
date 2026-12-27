@@ -777,13 +777,6 @@ dialog.surface.vault-modal {
   .selection > * {
     flex: none;
   }
-  .task-head {
-    flex-wrap: wrap;
-  }
-  .task-head .actions {
-    flex-basis: 100%;
-    justify-content: flex-start;
-  }
 }
 
 @media (max-width: 600px) {

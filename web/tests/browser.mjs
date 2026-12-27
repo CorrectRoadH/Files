@@ -724,3 +724,80 @@ test('continuous comic reader fills the viewport and resumes after scrolling', {
   await page.keyboard.press('Escape');
   await strip.waitFor({ state: 'hidden' });
 });
+
+test('task history filters, retries selected jobs and clears only completed records', { timeout: 35000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'files-jobs-'));
+  const cleanup = [];
+  t.after(async () => {
+    try {
+      for (const f of cleanup.reverse()) await f();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  const resources = { after: (fn) => cleanup.push(fn) };
+  const fixture = sourceServer(resources, dir);
+  const { url, root } = await start(resources, dir, fixture);
+  const executablePath =
+    process.env.CHROMIUM_PATH || execFileSync('which', ['chromium'], { encoding: 'utf8' }).trim();
+  const browser = await chromium.launch({ executablePath, headless: true });
+  resources.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1366, height: 860 } });
+  page.setDefaultTimeout(5000);
+  await page.goto(url);
+  const password = randomBytes(18).toString('hex');
+  await page.locator('[name=user]').fill('owner');
+  for (const name of ['password', 'confirm'])
+    await page.locator('[name=' + name + ']').fill(password);
+  await button(page, '创建管理员并进入').click();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await button(page, 'Team').waitFor();
+  mkdirSync(join(root, 'archive'));
+  for (const name of ['one.txt', 'two.txt', 'done.txt']) {
+    writeFileSync(join(root, name), name);
+    if (name !== 'done.txt') writeFileSync(join(root, 'archive', name), 'existing');
+    const response = await page.request.post(url + '/api/jobs/submit', {
+      headers: { 'X-Requested-With': 'XMLHttpRequest', Origin: url },
+      data: { operation: 'import', paths: [[name]], destination: ['archive'] },
+    });
+    assert.equal(response.status(), 202);
+  }
+  // Include a slow job without relying on a specific disk throughput.
+  await page.route('**/api/jobs/list', async (route) => {
+    const response = await route.fetch();
+    const rows = await response.json();
+    rows.push({ id: 'active', status: 'running', progress: 45, created: Date.now(),
+      label: '复制 · volume.cbz', message: '45 MiB / 100 MiB · 5 MiB/s · 当前传输剩余约 11 秒' });
+    await route.fulfill({ response, json: rows });
+  });
+  await button(page.locator('aside'), '后台任务').click();
+  const tasks = page.locator('.tasks');
+  await tasks.getByText('目标有同名项目，未覆盖').nth(1).waitFor();
+  await tasks.getByText('/one.txt → /archive/one.txt').waitFor();
+  assert.equal(await tasks.locator('article').first().getAttribute('data-state'), 'running');
+  assert.equal(await tasks.locator('progress').getAttribute('value'), '45');
+  await tasks.getByText(/剩余约 11 秒/).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await tasks.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await tasks.getByRole('button', { name: /^失败/ }).click();
+  assert.equal(await tasks.locator('article').count(), 2);
+  rmSync(join(root, 'archive', 'one.txt'));
+  writeFileSync(join(root, 'two.txt'), 'changed source');
+  await tasks.getByLabel('全选可重试任务').check();
+  page.once('dialog', (dialog) => dialog.accept());
+  await button(tasks, '重试所选 (2)').click();
+  await tasks.getByText('已重新提交 1 个任务').waitFor();
+  await tasks.locator('[role="alert"]').filter({hasText: 'two.txt'}).waitFor();
+  await tasks.getByRole('button', { name: /^全部/ }).click();
+  await tasks.getByRole('button', { name: '已完成 · 2' }).click();
+  assert.equal(await tasks.locator('[data-state="done"].task').count(), 0);
+  page.once('dialog', (dialog) => dialog.accept());
+  await button(tasks, '清除已完成').click();
+  await tasks.getByText('已清除 2 条完成记录').waitFor();
+  await tasks.locator('.done-toggle').waitFor({state:'hidden'});
+  assert.equal(await tasks.locator('article').count(), 3);
+  assert.equal(readFileSync(join(root, 'archive', 'one.txt'), 'utf8'), 'one.txt');
+  assert.equal(readFileSync(join(root, 'archive', 'two.txt'), 'utf8'), 'existing');
+  assert.deepEqual(errors, []);
+});

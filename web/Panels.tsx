@@ -1,18 +1,13 @@
 import { createSignal, For, onCleanup, Show } from 'solid-js';
 import {
   ArrowUp,
-  Check,
-  CircleAlert,
-  ClipboardCheck,
   Copy,
   Folder,
   Monitor,
   Moon,
-  RefreshCw,
   Sun,
-  X,
 } from 'lucide-solid';
-import { json, message, type App, type Entry, type Job, type PluginResult } from './api';
+import { json, message, type App, type Entry } from './api';
 import { HotkeysPanel } from './HotkeysModal';
 import type { ThemeMode } from './theme';
 import { Modal } from './ui';
@@ -110,139 +105,6 @@ export function PreferencesPanel(props: {
         </div>
         <HotkeysPanel apps={props.apps || []} compact />
       </section>
-    </div>
-  );
-}
-
-const statuses: Record<string, string> = {
-  running: '进行中',
-  queued: '排队中',
-  failed: '失败',
-  cancelled: '已取消',
-  interrupted: '已中断',
-  done: '已完成',
-};
-export function Tasks(props: {
-  items: Job[];
-  reload: () => void;
-  open: (path: string[]) => void;
-  result: (
-    title: string,
-    result: PluginResult,
-    selection?: { items: Entry[]; directory: string[] },
-  ) => void;
-}) {
-  const [error, setError] = createSignal('');
-  const [busy, setBusy] = createSignal(false);
-  const ctrl = new AbortController();
-  onCleanup(() => ctrl.abort());
-  async function show(job: Job) {
-    setBusy(true);
-    setError('');
-    try {
-      const data = await json<{ result: PluginResult; items: Entry[] | null; directory: string[] }>(
-        'jobs/result',
-        { id: job.id },
-        ctrl.signal,
-      );
-      if (!ctrl.signal.aborted)
-        props.result(
-          job.label,
-          data.result,
-          data.items?.length ? { items: data.items, directory: data.directory } : undefined,
-        );
-    } catch (e) {
-      if (!ctrl.signal.aborted) setError(message(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function command(job: Job, action: string) {
-    setBusy(true);
-    setError('');
-    try {
-      await json('jobs/' + action, { id: job.id });
-      props.reload();
-    } catch (e) {
-      setError(message(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <div class="tasks">
-      <Show when={error()}>
-        <p role="alert">{error()}</p>
-      </Show>
-      <For
-        each={props.items}
-        fallback={
-          <div class="empty">
-            <ClipboardCheck />
-            <strong>暂无后台任务</strong>
-            <p>移动、复制和耗时的插件操作会在这里显示。</p>
-          </div>
-        }
-      >
-        {(j) => {
-          const active = () => ['queued', 'running'].includes(j.status);
-          return (
-            <article class="task">
-              <div class="task-head">
-                <div class="task-icon" data-state={j.status}>
-                  <Show when={!active()} fallback={<RefreshCw class="spin" />}>
-                    {j.status === 'done' ? <Check /> : <CircleAlert />}
-                  </Show>
-                </div>
-                <div class="grow">
-                  <strong>{j.label}</strong>
-                  <small>
-                    {new Date(j.created).toLocaleString()} · {statuses[j.status]} · {j.progress}%
-                  </small>
-                </div>
-                <div class="actions">
-                  <Show when={j.hasResult || j.result}>
-                    <button class="secondary" disabled={busy()} onClick={() => void show(j)}>
-                      查看结果
-                    </button>
-                  </Show>
-                  <Show when={j.output}>
-                    <button onClick={() => props.open(j.output!)}>
-                      <Folder />
-                      打开位置
-                    </button>
-                  </Show>
-                  <Show when={j.retry}>
-                    <button disabled={busy()} onClick={() => void command(j, 'retry')}>
-                      重试
-                    </button>
-                  </Show>
-                  <Show
-                    when={active()}
-                    fallback={
-                      <button
-                        title="移除记录"
-                        disabled={busy()}
-                        onClick={() => void command(j, 'dismiss')}
-                      >
-                        <X />
-                      </button>
-                    }
-                  >
-                    <button disabled={busy()} onClick={() => void command(j, 'cancel')}>
-                      取消
-                    </button>
-                  </Show>
-                </div>
-              </div>
-              <Show when={active()}>
-                <progress max="100" value={j.progress} />
-              </Show>
-              <p>{j.message}</p>
-            </article>
-          );
-        }}
-      </For>
     </div>
   );
 }

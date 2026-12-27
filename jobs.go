@@ -9,6 +9,8 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +26,15 @@ const jobsSchema = `CREATE TABLE IF NOT EXISTS files_jobs (
 CREATE INDEX IF NOT EXISTS files_jobs_owner ON files_jobs(username,created);`
 
 type report func(int, string)
+
+// part maps progress within one item onto its parent batch.
+func (r report) part(index, count int) report {
+	if r == nil || count <= 1 {
+		return r
+	}
+	return func(pct int, msg string) { r((index*100+min(pct, 99))/count, msg) }
+}
+
 type job struct {
 	ID        string      `json:"id"`
 	Label     string      `json:"label"`
@@ -52,6 +63,48 @@ type jobRecord struct {
 	Job     job        `json:"job"`
 	Request jobRequest `json:"request"`
 }
+
+// List-only fields are derived after records has checked the account and roots.
+// Never serialize the invocation, provider profile, versions or request itself.
+type jobListing struct {
+	job
+	Operation string   `json:"operation,omitempty"`
+	Source    []string `json:"source,omitempty"`
+	Target    []string `json:"target,omitempty"`
+	Completed int      `json:"completed,omitempty"`
+	Total     int      `json:"total,omitempty"`
+}
+
+func (r jobRequest) destinationProblem() string {
+	if r.Remote != nil || (r.Operation != "move" && r.Operation != "import") || r.Completed < 0 || r.Completed >= len(r.Paths) {
+		return ""
+	}
+	src := r.Paths[r.Completed]
+	if len(src) == 0 {
+		return ""
+	}
+	if r.Operation == "move" && slices.Equal(src[:len(src)-1], r.Destination) {
+		return "源项目已在目标文件夹中"
+	}
+	if len(r.Destination) >= len(src) && slices.Equal(r.Destination[:len(src)], src) {
+		return "目标不能是源文件夹本身或其子目录"
+	}
+	return ""
+}
+
+func (r jobRecord) listing() jobListing {
+	req := r.Request
+	out := jobListing{job: r.Job, Operation: req.Operation, Completed: req.Completed, Total: len(req.Paths)}
+	if len(req.Paths) == 0 {
+		return out
+	}
+	out.Source = req.Paths[min(max(0, req.Completed), len(req.Paths)-1)]
+	if req.Operation != "trash" && len(out.Source) > 0 {
+		out.Target = appendCopy(req.Destination, out.Source[len(out.Source)-1])
+	}
+	return out
+}
+
 type currentJob struct {
 	user, plugin string
 	cancel       context.CancelFunc
@@ -127,6 +180,12 @@ func (q *jobQueue) records(ctx context.Context, a account) ([]jobRecord, error) 
 		}
 		if _, live := liveBefore[r.Job.ID]; !live && (r.Job.Status == "queued" || r.Job.Status == "running") {
 			suspectLive = append(suspectLive, len(out))
+		}
+		// Older records can have a generic failure for a provably invalid move.
+		if r.Job.Status == "failed" && r.Job.Message == "操作失败，请检查文件和权限" {
+			if problem := r.Request.destinationProblem(); problem != "" {
+				r.Job.Message, r.Job.Retry = problem, false
+			}
 		}
 		out = append(out, r)
 	}
@@ -228,7 +287,7 @@ func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
 		q.mu.Unlock()
 	}()
 	var last time.Time
-	progress := func(percent int, msg string) {
+	var progress report = func(percent int, msg string) {
 		if percent < 0 || percent > 100 || len(msg) > 512 {
 			return
 		}
@@ -246,6 +305,9 @@ func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
 			return ctx.Err()
 		}
 		j.Status = "running"
+		if len(input.Paths) > 0 {
+			j.Progress = 100 * input.Completed / len(input.Paths)
+		}
 		if e := q.save(ctx, user, *rec, false); e != nil {
 			return e
 		}
@@ -302,7 +364,7 @@ func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
 					e = plugins.ErrDenied
 				}
 				if e == nil {
-					if e = a.local.MoveWithLock(ctx, path, dest, input.Versions[i], &s.mutations); e == nil {
+					if e = a.local.moveWithProgress(ctx, path, dest, input.Versions[i], &s.mutations, progress.part(i, len(input.Paths))); e == nil {
 						ev = pendingEvent{kind: "moved", path: path, to: dest}
 					}
 				}
@@ -316,7 +378,7 @@ func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
 				}
 				if e == nil {
 					wantVer := input.Versions[i]
-					if e = a.local.copyToWithLock(ctx, item, path, input.Destination, item.Name, &s.mutations, func() error {
+					if e = a.local.copyToWithLock(ctx, item, path, input.Destination, item.Name, &s.mutations, progress.part(i, len(input.Paths)), func() error {
 						cur, stErr := a.local.stat(path)
 						if stErr != nil || cur.Version != wantVer {
 							return plugins.ErrStale
@@ -368,6 +430,8 @@ func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
 			j.Progress = 0
 		}
 		switch {
+		case errors.Is(e, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
+			j.Message = "任务超时，请检查连接或分批处理"
 		case errors.Is(e, context.Canceled) || ctx.Err() != nil:
 			j.Status = "cancelled"
 			j.Message = "已取消，已完成的项目保留"
@@ -386,8 +450,22 @@ func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
 			j.Message = "目标存储空间不足"
 		case errors.Is(e, unix.EROFS):
 			j.Message = "目标目录为只读，无法写入"
+		case errors.Is(e, unix.ENOTDIR):
+			j.Message = "路径中有一项不是文件夹"
+		case errors.Is(e, unix.ENAMETOOLONG):
+			j.Message = "文件名或路径过长"
+		case errors.Is(e, unix.EIO):
+			j.Message = "存储设备读写失败"
 		case errors.Is(e, plugins.ErrInvalid):
-			j.Message = "路径无效或不能移动到自身子目录"
+			j.Message = "任务参数或路径无效，请重新选择"
+			j.Retry = false
+			if problem := input.destinationProblem(); problem != "" {
+				j.Message = problem
+			}
+		case input.Remote != nil:
+			j.Message = "远程传输失败，请检查连接、挂载状态和访问权限"
+		case input.Invocation != nil:
+			j.Message = "插件执行失败，请检查插件设置和输入"
 		}
 	}
 	_ = q.save(context.Background(), user, *rec, false)
@@ -410,6 +488,7 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 	}
 	var in struct {
 		ID          string
+		IDs         []string
 		Operation   string
 		Paths       [][]string
 		Destination []string
@@ -417,6 +496,7 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 		LocationID  string
 		Revision    string
 		Summary     bool
+		History     bool
 	}
 	if !decode(r, &in) {
 		badInput(w)
@@ -554,16 +634,40 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 		result(w, nil, e)
 		return
 	}
-	list := []job{}
+	// Only remove the completed records the user actually confirmed. Jobs
+	// finishing between the confirmation and this request stay in history.
+	if op == "dismiss" && in.IDs != nil {
+		if len(in.IDs) == 0 || len(in.IDs) > 80 || in.ID != "" {
+			badInput(w)
+			return
+		}
+		args := []any{a.Username}
+		var marks []string
+		for _, rec := range records {
+			if rec.Job.Status == "done" && slices.Contains(in.IDs, rec.Job.ID) {
+				args = append(args, rec.Job.ID)
+				marks = append(marks, "$"+strconv.Itoa(len(args)))
+			}
+		}
+		if len(marks) != len(in.IDs) {
+			fail(w, 409, "任务列表已变化，请刷新后重试")
+			return
+		}
+		_, e = s.db.ExecContext(r.Context(), "DELETE FROM files_jobs WHERE username=$1 AND id IN ("+strings.Join(marks, ",")+")", args...)
+		result(w, true, e)
+		return
+	}
+	list := []jobListing{}
 	for _, rec := range records {
 		j := rec.Job
 		if op == "list" {
-			if len(list) < 40 || j.Status == "running" || j.Status == "queued" {
-				j.HasResult = j.Result != nil
+			if in.History || len(list) < 40 || j.Status == "running" || j.Status == "queued" {
+				row := rec.listing()
+				row.HasResult = j.Result != nil
 				if in.Summary {
-					j.Result = nil
+					row.Result = nil
 				}
-				list = append(list, j)
+				list = append(list, row)
 			}
 			continue
 		}
@@ -637,6 +741,10 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 				}
 			}
 			id, e := s.enqueue(a, j.Label, req)
+			if errors.Is(e, plugins.ErrQuota) {
+				fail(w, 429, "任务队列已满，请稍后重试")
+				return
+			}
 			if e != nil {
 				pluginFailure(w, e)
 				return

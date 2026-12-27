@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/CorrectRoadH/Files/internal/fsroot"
 	"github.com/CorrectRoadH/Files/internal/httpx"
@@ -495,25 +496,41 @@ func (s *server) runRemoteTransfer(ctx context.Context, user string, rec *jobRec
 	return nil
 }
 
+func measuredReader(ctx context.Context, r io.Reader, item plugins.Entry, on report) io.Reader {
+	if on == nil || item.Size <= 0 {
+		return r
+	}
+	return &progressReader{ctx: ctx, r: r, total: item.Size, name: item.Name, on: on}
+}
+
 type progressReader struct {
-	ctx   context.Context
-	r     io.Reader
-	total int64
-	read  int64
-	name  string
-	on    func(int, string)
+	started, last time.Time
+	ctx           context.Context
+	r             io.Reader
+	total         int64
+	read          int64
+	name          string
+	on            func(int, string)
 }
 
 func (p *progressReader) Read(buf []byte) (int, error) {
 	if p.ctx.Err() != nil {
 		return 0, p.ctx.Err()
 	}
+	if p.started.IsZero() {
+		p.started = time.Now()
+	}
 	n, err := p.r.Read(buf)
 	if n > 0 {
 		p.read += int64(n)
-		if p.on != nil && p.total > 0 {
-			pct := int(min(99, p.read*100/p.total))
-			p.on(pct, p.name)
+		if p.on != nil && p.total > 0 && time.Since(p.last) >= 250*time.Millisecond {
+			p.last = time.Now()
+			pct := int(min(99, float64(p.read)*100/float64(p.total)))
+			msg := p.name
+			if elapsed := p.last.Sub(p.started); elapsed >= 500*time.Millisecond {
+				msg = plugins.TransferProgress(p.name, p.read, p.total, float64(p.read)/elapsed.Seconds())
+			}
+			p.on(pct, msg)
 		}
 	}
 	return n, err

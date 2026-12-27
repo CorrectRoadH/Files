@@ -489,6 +489,33 @@ func formatHumanBytes(n float64) string {
 	}
 }
 
+// TransferProgress describes the measured stream, not the whole job.
+func TransferProgress(name string, bytes, total int64, speed float64) string {
+	msg := formatHumanBytes(float64(bytes))
+	if total > 0 {
+		msg += " / " + formatHumanBytes(float64(total))
+	}
+	if speed > 0 {
+		msg += " · " + formatHumanBytes(speed) + "/s"
+		if seconds := float64(total-bytes) / speed; seconds > 0 && seconds < 86400*365 {
+			eta := max(1, int(seconds+0.5))
+			msg += " · 当前传输剩余约 "
+			switch {
+			case eta >= 3600:
+				msg += fmt.Sprintf("%d 小时 %d 分钟", eta/3600, eta/60%60)
+			case eta >= 60:
+				msg += fmt.Sprintf("%d 分钟 %d 秒", eta/60, eta%60)
+			default:
+				msg += fmt.Sprintf("%d 秒", eta)
+			}
+		}
+	}
+	if name != "" && len(name)+len(msg) < 460 {
+		msg = name + " · " + msg
+	}
+	return msg
+}
+
 func (s Transport) runWithProgress(ctx context.Context, env []string, onProgress func(int, string), args ...string) error {
 	cmd := exec.CommandContext(ctx, s.bin(), args...)
 	cmd.Env = append([]string{"RCLONE_CONFIG=/dev/null", "PATH=" + os.Getenv("PATH")}, env...)
@@ -516,15 +543,11 @@ func (s Transport) runWithProgress(ctx context.Context, env []string, onProgress
 		} else if st.TotalTrans > 0 {
 			pct = int(min(99, st.Transfers*100/st.TotalTrans))
 		}
-		label := ""
-		if len(st.Transferring) > 0 && st.Transferring[0].Name != "" {
-			label = st.Transferring[0].Name + " · "
+		name := ""
+		if len(st.Transferring) > 0 {
+			name = st.Transferring[0].Name
 		}
-		msg := fmt.Sprintf("%s%s / %s", label, formatHumanBytes(float64(st.Bytes)), formatHumanBytes(float64(st.TotalBytes)))
-		if st.Speed > 0 {
-			msg += fmt.Sprintf(" (%s/s)", formatHumanBytes(st.Speed))
-		}
-		onProgress(pct, msg)
+		onProgress(pct, TransferProgress(name, st.Bytes, st.TotalBytes, st.Speed))
 	}
 	if err := cmd.Wait(); err != nil {
 		if ctx.Err() != nil {

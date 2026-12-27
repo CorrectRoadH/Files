@@ -76,6 +76,10 @@ func (l Local) MoveContext(ctx context.Context, from, to []string) error {
 // stage a verified copy unlocked into to's parent directory and acquire
 // commitMu only for the final publish and source cleanup.
 func (l Local) MoveWithLock(ctx context.Context, from, to []string, expectedVersion string, commitMu *sync.Mutex) error {
+	return l.moveWithProgress(ctx, from, to, expectedVersion, commitMu, nil)
+}
+
+func (l Local) moveWithProgress(ctx context.Context, from, to []string, expectedVersion string, commitMu *sync.Mutex, progress report) error {
 	if len(from) == 0 || len(to) == 0 {
 		return plugins.ErrInvalid
 	}
@@ -127,7 +131,7 @@ func (l Local) MoveWithLock(ctx context.Context, from, to []string, expectedVers
 			return err
 		}
 	}
-	return l.copyToWithLock(ctx, item, from, to[:len(to)-1], target, commitMu, func() error {
+	return l.copyToWithLock(ctx, item, from, to[:len(to)-1], target, commitMu, progress, func() error {
 		if expectedVersion != "" {
 			cur, stErr := l.stat(from)
 			if stErr != nil || cur.Version != expectedVersion {

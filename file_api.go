@@ -316,17 +316,17 @@ func (l Local) copyWithLock(ctx context.Context, path, dest []string, commitMu *
 }
 
 func (l Local) copyItemWithLock(ctx context.Context, item plugins.Entry, path, dest []string, commitMu *sync.Mutex) error {
-	return l.copyToWithLock(ctx, item, path, dest, item.Name, commitMu, nil, nil)
+	return l.copyToWithLock(ctx, item, path, dest, item.Name, commitMu, nil, nil, nil)
 }
 
-func (l Local) copyToWithLock(ctx context.Context, item plugins.Entry, path, dest []string, targetName string, commitMu *sync.Mutex, preCommit, postCommit func() error) error {
+func (l Local) copyToWithLock(ctx context.Context, item plugins.Entry, path, dest []string, targetName string, commitMu *sync.Mutex, progress report, preCommit, postCommit func() error) error {
 	if !item.Directory {
 		f, st, e := l.open(path)
 		if e != nil {
 			return e
 		}
 		defer f.Close()
-		return l.publishWithHooks(ctx, dest, targetName, f, st.Size, commitMu, preCommit, postCommit)
+		return l.publishWithHooks(ctx, dest, targetName, measuredReader(ctx, f, st, progress), st.Size, commitMu, preCommit, postCommit)
 	}
 	if !fsroot.LocalPath(appendCopy(dest, targetName)) {
 		return plugins.ErrInvalid
@@ -349,7 +349,7 @@ func (l Local) copyToWithLock(ctx context.Context, item plugins.Entry, path, des
 		return e
 	}
 	remaining := 100000
-	e = l.copyContents(ctx, path, staged, len(dest)+1, &remaining)
+	e = l.copyContents(ctx, path, staged, len(dest)+1, &remaining, progress)
 	closeErr := staged.Close()
 	if e != nil {
 		return e
@@ -376,7 +376,7 @@ func (l Local) copyToWithLock(ctx context.Context, item plugins.Entry, path, des
 	return e
 }
 
-func (l Local) copyContents(ctx context.Context, path []string, stageDir *os.Root, depth int, remaining *int) error {
+func (l Local) copyContents(ctx context.Context, path []string, stageDir *os.Root, depth int, remaining *int, progress report) error {
 	entries, e := l.entries(ctx, path, true)
 	if e != nil {
 		return e
@@ -385,7 +385,8 @@ func (l Local) copyContents(ctx context.Context, path []string, stageDir *os.Roo
 	if *remaining < 0 || len(entries) > 0 && depth >= 64 {
 		return plugins.ErrInvalid
 	}
-	for _, item := range entries {
+	for i, item := range entries {
+		part := progress.part(i, len(entries))
 		if e = ctx.Err(); e != nil {
 			return e
 		}
@@ -401,7 +402,7 @@ func (l Local) copyContents(ctx context.Context, path []string, stageDir *os.Roo
 			if e != nil {
 				return e
 			}
-			e = l.copyContents(ctx, from, subDir, depth+1, remaining)
+			e = l.copyContents(ctx, from, subDir, depth+1, remaining, part)
 			closeErr := subDir.Close()
 			if e != nil {
 				return e
@@ -410,7 +411,7 @@ func (l Local) copyContents(ctx context.Context, path []string, stageDir *os.Roo
 				return closeErr
 			}
 		} else {
-			if e = l.copyStagedFile(ctx, from, stageDir, item.Name); e != nil {
+			if e = l.copyStagedFile(ctx, from, stageDir, item.Name, part); e != nil {
 				return e
 			}
 		}
@@ -418,7 +419,7 @@ func (l Local) copyContents(ctx context.Context, path []string, stageDir *os.Roo
 	return nil
 }
 
-func (l Local) copyStagedFile(ctx context.Context, from []string, stageDir *os.Root, name string) error {
+func (l Local) copyStagedFile(ctx context.Context, from []string, stageDir *os.Root, name string, progress report) error {
 	src, st, e := l.open(from)
 	if e != nil {
 		return e
@@ -428,7 +429,7 @@ func (l Local) copyStagedFile(ctx context.Context, from []string, stageDir *os.R
 	if e != nil {
 		return e
 	}
-	n, copyErr := copyWithContext(ctx, dst, src)
+	n, copyErr := copyWithContext(ctx, dst, measuredReader(ctx, src, st, progress))
 	closeErr := dst.Close()
 	if copyErr != nil {
 		return copyErr

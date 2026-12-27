@@ -53,10 +53,10 @@ import {
   Destination,
   NameInput,
   PreferencesPanel,
-  Tasks,
   type CopyTarget,
   type Preferences,
 } from './Panels';
+import Tasks from './Tasks';
 import Sidebar, { type Page } from './Sidebar';
 import SearchDialog from './SearchDialog';
 import HotkeysModal from './HotkeysModal';
@@ -940,14 +940,14 @@ export default function Workspace(props: {
     clearTimeout(jobTimer);
     jobTimer = undefined;
     try {
-      const next = await json<Job[]>('jobs/list', { summary: true }, life.signal);
+      const next = await json<Job[]>('jobs/list', { summary: true, history: true }, life.signal);
       if (life.signal.aborted) return;
       const completed = next.filter(
         (j) =>
           !['running', 'queued'].includes(j.status) &&
           !jobs().some((old) => old.id === j.id && old.status === j.status),
       );
-      if (completed.length && jobsInitialized) {
+      if (completed.length && jobsInitialized && view() !== 'jobs') {
         const failed = completed.find((j) => j.status === 'failed');
         if (failed) setError(failed.label + ' · ' + failed.message);
         else notify(completed[0].label + ' · ' + completed[0].message);
