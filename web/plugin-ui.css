@@ -773,10 +773,14 @@ dialog.surface.comic-reader[open] {
   color: #aaa;
 }
 
-.comic-sheet img {
+.comic-reader .comic-sheet img {
   display: block;
   width: 100%;
   min-width: 0;
+  height: auto;
+  max-height: none;
+  margin: 0;
+  border-radius: 0;
 }
 
 .comic-progress {

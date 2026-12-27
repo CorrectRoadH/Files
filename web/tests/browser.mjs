@@ -708,6 +708,11 @@ test('continuous comic reader fills the viewport and resumes after scrolling', {
     const bounds = await page.locator('dialog').boundingBox();
     assert.deepEqual(bounds, { x: 0, y: 0, ...size });
     assert.ok((await strip.boundingBox()).height > size.height * 0.85);
+    const firstImage = strip.locator('img').first();
+    await firstImage.evaluate((img) => img.decode());
+    const image = await firstImage.boundingBox();
+    assert.ok(Math.abs(image.height - image.width * 1.5) < 1, 'page retains its 2:3 proportions');
+    assert.ok(Math.abs(image.y - (await strip.boundingBox()).y) < 1, 'no gap above first page');
   }
   await strip.evaluate((el) => { el.scrollTop = el.children[7].offsetTop; });
   await page.getByAltText('第 8 页', { exact: true }).waitFor();
