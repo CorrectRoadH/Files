@@ -700,7 +700,7 @@ dialog.surface.pui-media-modal {
   }
 }
 
-dialog.surface.full-reader {
+dialog.surface.full-reader[open] {
   width: 100%;
   max-width: none;
   height: 100dvh;

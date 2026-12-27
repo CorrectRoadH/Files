@@ -88,10 +88,10 @@ function sourceServer(t, dir) {
         };
         res.setHeader('Content-Type', 'application/json');
         const plugins = [smb, counter];
-        if (fixture.comic) {
-          const comic = JSON.parse(read('catalog.json')).plugins.find((p) => p.id === 'comic');
-          files.set(comic.file, read(comic.file));
-          plugins.push(comic);
+        for (const id of fixture.readers || []) {
+          const reader = JSON.parse(read('catalog.json')).plugins.find((p) => p.id === id);
+          files.set(reader.file, read(reader.file));
+          plugins.push(reader);
         }
         res.end(JSON.stringify({ schema: 1, plugins }));
         return;
@@ -649,7 +649,7 @@ test('continuous comic reader fills the viewport and resumes after scrolling', {
   });
   const resources = { after: (fn) => cleanup.push(fn) };
   const fixture = sourceServer(resources, dir);
-  fixture.comic = true;
+  fixture.readers = ['comic', 'ebook'];
   const { url, root, origin } = await start(resources, dir, fixture);
   const executablePath =
     process.env.CHROMIUM_PATH || execFileSync('which', ['chromium'], { encoding: 'utf8' }).trim();
@@ -675,17 +675,31 @@ test('continuous comic reader fills the viewport and resumes after scrolling', {
     'data = sys.stdin.buffer.read()',
     'with zipfile.ZipFile(sys.argv[1], "w") as z:',
     '    for i in range(20): z.writestr(f"{i:03}.png", data)',
-  ].join('\n'), join(root, 'volume.cbz')], { input: Buffer.from(png, 'base64') });
+    'with zipfile.ZipFile(sys.argv[2], "w") as z:',
+    `    z.writestr("META-INF/container.xml", '<container><rootfiles><rootfile full-path="OEBPS/book.opf"/></rootfiles></container>')`,
+    `    z.writestr("OEBPS/book.opf", '<package version="3.0"><metadata><title>Book</title></metadata><manifest><item id="a" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>')`,
+    '    z.writestr("OEBPS/chapter.xhtml", "<html><body>" + "<p>Read me</p>" * 140 + "</body></html>")',
+  ].join('\n'), join(root, 'volume.cbz'), join(root, 'book.epub')], { input: Buffer.from(png, 'base64') });
   await button(page, '插件').click();
   await page.getByRole('tab', { name: '来源' }).click();
   await page.locator('input[placeholder*="owner"]').fill(origin + '/source/catalog.json');
   await button(page, '添加来源').click();
-  await page.getByText('3 个插件').waitFor();
+  await page.getByText('4 个插件').waitFor();
   await page.getByRole('tab', { name: '插件市场' }).click();
-  await button(page.locator('.market-card').filter({ hasText: '漫画阅读器' }), '安装').click();
-  await button(page, '下载并安装').click();
-  await page.locator('dialog').waitFor({ state: 'hidden' });
+  for (const name of ['漫画阅读器', 'EPUB 阅读器']) {
+    await button(page.locator('.market-card').filter({ hasText: name }), '安装').click();
+    await button(page, '下载并安装').click();
+    await page.locator('dialog').waitFor({ state: 'hidden' });
+  }
   await button(page.locator('aside'), '本地文件').click();
+  await button(page, 'book.epub').click();
+  const body = page.locator('.book-reader .pui-body');
+  await body.waitFor();
+  assert.equal(await body.evaluate((el) => getComputedStyle(el).maxHeight), 'none');
+  assert.match(await body.textContent(), /Read me/);
+  assert.deepEqual(await page.locator('dialog').boundingBox(), { x: 0, y: 0, ...page.viewportSize() });
+  await page.keyboard.press('Escape');
+  await body.waitFor({ state: 'hidden' });
   await button(page, 'volume.cbz').click();
   const strip = page.locator('.comic-strip');
   await strip.waitFor();
