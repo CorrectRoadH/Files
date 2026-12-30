@@ -53,8 +53,10 @@ const grants: Record<string, string> = {
   services: '将所选项目交给管理员授权的本机服务',
   exec: '执行本机命令（PATH 中的 CLI 工具）',
   network: '访问外部 HTTPS 网络接口',
+  'ui.custom': '在隔离视图中运行插件 HTML 和脚本',
+  schedule: '允许管理员单独启用定时任务',
 };
-const elevatedGrants = new Set(['files.write', 'exec', 'network', 'services']);
+const elevatedGrants = new Set(['files.write', 'exec', 'network', 'services', 'ui.custom', 'schedule']);
 export const isElevatedGrant = (key: string) => elevatedGrants.has(key);
 export const grantLabel = (key: string) =>
   grants[key] ||

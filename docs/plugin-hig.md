@@ -154,3 +154,27 @@ tsc --strict --target ES2022 --module ESNext --skipLibCheck --noEmit \
 - [ ] 媒体预览保留图文内容，在目标版本实测封面、翻页与关闭；任务实测进度、取消与重试。
 - [ ] 通过 `tsc --strict --target ES2022 --module ESNext --skipLibCheck --noEmit`，使用 `FILES_PLUGIN_DEV` 从插件市场加载，并通过实际操作入口验证主要流程与错误分支。
 - [ ] 发布递增 `version`，集中目录同步 `sha256`，从实际分发来源实测检查更新、安装与旧数据续用。
+
+## 多步操作、路径选择和定时任务
+
+- 用 `ctx.session` 保存当前向导的步骤和临时输入。用 `{ label: '返回上一步', back: true }` 恢复之前的界面。返回时宿主不会重跑钩子，插件需要的撤销操作可通过独立动作完成。
+- 用 `ctx.ui.pickPath` 统一选择本地文件和目录。标题和提交按钮应说明用途，例如「选择导出目录」「使用此目录」。宿主通过相同钩子的 `ctx.pickedPaths` 传递经过验证的选项，原始选择仍在 `ctx.items`。
+- 用 `ctx.ui.custom` 实现需要直接操作图表、表格或模型的界面。用标题标识视图、用声明式 actions 提供键盘可访问的操作。从 `files:data` 接收当前视图需要的 JSON。页面代码运行在不透明源沙箱内，宿主转发的动作限于声明的 action 值。传入视图的所有数据均应适合向操作者显示。
+- 用 `schedules` 声明周期任务。名称应描述会执行的动作，描述应具体说明范围及可能写入的位置。每个安装版本默认关闭。管理员可用五段 UTC cron 配置并分别试跑、保存或关闭任务。
+
+```ts
+export function run(ctx: Files.Context) {
+  if (ctx.pickedPaths) {
+    return ctx.ui.detail({
+      title: "导出目录",
+      body: ctx.pickedPaths[0].join("/") || "/",
+      actions: [{ label: "返回上一步", back: true }],
+    });
+  }
+  return ctx.ui.pickPath({
+    title: "选择导出目录",
+    mode: "directory",
+    submitLabel: "使用此目录",
+  });
+}
+```

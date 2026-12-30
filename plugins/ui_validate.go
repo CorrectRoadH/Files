@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/CorrectRoadH/Files/plugins/sdk"
 )
@@ -93,6 +94,12 @@ func validateActionItem(a sdk.ActionItem) error {
 	}
 	if len(a.Navigate) > 0 && !LocalPath(a.Navigate) {
 		return ErrInvalid
+	}
+	if a.Back {
+		if a.Value != "" || a.Copy != "" || a.Browse != "" || a.Navigate != nil {
+			return ErrInvalid
+		}
+		return nil
 	}
 	if a.Value == "" && a.Copy == "" && a.Browse == "" && a.Navigate == nil {
 		return ErrInvalid
@@ -354,6 +361,23 @@ func validateView(v *sdk.View) error {
 		return validateMedia(v.Media)
 	case "ebook":
 		return validateEbook(v.Ebook)
+	case "pickPath":
+		p := v.PickPath
+		if p == nil || !validText(p.Title, 128) || len(p.Description) > 1024 ||
+			!slices.Contains([]string{"directory", "file", "any"}, p.Mode) || !LocalPath(p.InitialPath) ||
+			(p.SubmitLabel != "" && !validText(p.SubmitLabel, 128)) ||
+			(p.CancelLabel != "" && !validText(p.CancelLabel, 128)) {
+			return ErrInvalid
+		}
+		return nil
+	case "custom":
+		c := v.Custom
+		if c == nil || len(c.HTML) == 0 || len(c.HTML) > 256<<10 || !utf8.ValidString(c.HTML) ||
+			len(c.Title) > 128 || len(c.Subtitle) > 256 ||
+			(c.Height != nil && (*c.Height < 160 || *c.Height > 1200)) {
+			return ErrInvalid
+		}
+		return validateActions(c.Actions, 16)
 	default:
 		return ErrInvalid
 	}

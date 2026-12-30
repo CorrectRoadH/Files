@@ -33,25 +33,26 @@ import (
 var assets embed.FS
 
 type server struct {
-	uploads     *uploads.Manager
-	stage       string
-	db          *sql.DB
-	local       Local
-	searchIndex *library.SearchIndex
-	auth        *identity.Service
-	docs        documents.Service
-	apps        *plugins.Manager
-	adapters    map[string]adapter
-	transport   plugins.Transport
-	vaults      *vaultManager
-	vaultPurged sync.Map
-	jobs        *jobQueue
-	slots       chan struct{}
-	heavySlots  chan struct{}
-	mutations   sync.Mutex
-	ctx         context.Context
-	cancel      context.CancelFunc
-	workers     sync.WaitGroup
+	uploads        *uploads.Manager
+	stage          string
+	db             *sql.DB
+	local          Local
+	searchIndex    *library.SearchIndex
+	auth           *identity.Service
+	docs           documents.Service
+	apps           *plugins.Manager
+	pluginSessions plugins.Sessions
+	adapters       map[string]adapter
+	transport      plugins.Transport
+	vaults         *vaultManager
+	vaultPurged    sync.Map
+	jobs           *jobQueue
+	slots          chan struct{}
+	heavySlots     chan struct{}
+	mutations      sync.Mutex
+	ctx            context.Context
+	cancel         context.CancelFunc
+	workers        sync.WaitGroup
 }
 
 func newServer(db *sql.DB, l Local) (*server, error) {
@@ -72,7 +73,7 @@ func newServer(db *sql.DB, l Local) (*server, error) {
 	searchIndex := library.NewSearchIndex(l.root)
 	searchIndex.Start()
 	ctx, cancel := context.WithCancel(context.Background())
-	return &server{
+	s := &server{
 		adapters:    adapters,
 		uploads:     uploader,
 		stage:       stage,
@@ -88,7 +89,9 @@ func newServer(db *sql.DB, l Local) (*server, error) {
 		heavySlots:  make(chan struct{}, 4),
 		ctx:         ctx,
 		cancel:      cancel,
-	}, nil
+	}
+	s.workers.Go(s.scheduleLoop)
+	return s, nil
 }
 func (s *server) close() {
 	s.cancel()
@@ -139,6 +142,7 @@ func (s *server) handler() http.Handler {
 	}
 	mux.HandleFunc("GET /api/media/{action}", s.media)
 	static, _ := fs.Sub(assets, "web/dist")
+	mux.HandleFunc("GET /plugin-custom-frame", customFrame)
 	mux.Handle("GET /", http.FileServerFS(static))
 	originProtection := http.NewCrossOriginProtection()
 	// The bearer-only MCP endpoint applies its own configured Origin policy.
@@ -653,7 +657,7 @@ func (s *server) session(ctx context.Context, w http.ResponseWriter, r *http.Req
 				}
 			}
 			m := app.Manifest
-			caps = append(caps, plugins.Capability{ID: app.ID, Label: m.Name, Manifest: &m, Enabled: true, Configurable: !isVault, Locations: locations, Importable: m.Provider, Writable: m.Provider && a.allow(nil, "write") && !a.Conservative(), Mountable: isVault, Revision: app.Revision})
+			caps = append(caps, plugins.Capability{ID: app.ID, Label: m.Name, Manifest: &m, Enabled: true, Configurable: !isVault || len(m.Schedules) > 0, Locations: locations, Importable: m.Provider, Writable: m.Provider && a.allow(nil, "write") && !a.Conservative(), Mountable: isVault, Revision: app.Revision})
 		}
 	}
 	httpx.Send(w, 200, map[string]any{"user": p.Username, "admin": a.adminBrowser(), "providers": caps, "apps": apps, "pluginTags": plugins.LocalizedTags(locale), "locale": locale, "canRemember": a.adminBrowser() && plugins.CanRemember(), "rights": a.rights(nil), "restricted": a.Conservative()})
@@ -662,6 +666,8 @@ func (s *server) session(ctx context.Context, w http.ResponseWriter, r *http.Req
 func logPluginFailure(e error) (int, string, string) {
 	code, category, reason := 422, "operation_failed", "插件操作失败，请检查来源、版本、输入和权限"
 	switch {
+	case errors.Is(e, plugins.ErrScheduleBusy):
+		code, category, reason = 409, "schedule_busy", plugins.ErrScheduleBusy.Error()
 	case errors.Is(e, plugins.ErrStale):
 		code, category, reason = 409, "stale", plugins.ErrStale.Error()
 	case errors.Is(e, plugins.ErrDenied):

@@ -78,6 +78,13 @@ type FileTypeBadge struct {
 	Label      string   `json:"label"`
 	Tone       string   `json:"tone"`
 }
+type Schedule struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	DefaultCron string `json:"defaultCron"`
+}
+
 type Manifest struct {
 	ID          string                `json:"id"`
 	Name        string                `json:"name"`
@@ -98,6 +105,7 @@ type Manifest struct {
 	Thumbnails  []string              `json:"thumbnails,omitempty"`
 	FileTypes   []FileTypeBadge       `json:"fileTypes,omitempty"`
 	Page        string                `json:"page,omitempty"`
+	Schedules   []Schedule            `json:"schedules,omitempty"`
 	Search      bool                  `json:"search,omitempty"`
 }
 type Entry struct {
@@ -142,17 +150,19 @@ type Input struct {
 	Overwrite   bool              `json:"overwrite,omitempty"`
 }
 type Request struct {
-	Hook      string            `json:"hook"`
-	User      string            `json:"user"`
-	Locale    string            `json:"locale"`
-	Location  LocationContext   `json:"location"`
-	Directory []string          `json:"directory"`
-	Items     []Item            `json:"items"`
-	Action    string            `json:"action"`
-	Input     string            `json:"input"`
-	Browse    []string          `json:"browse"`
-	Profile   map[string]string `json:"profile"`
-	Event     json.RawMessage   `json:"event,omitempty"`
+	PickedPaths [][]string        `json:"pickedPaths,omitempty"`
+	ScheduleID  string            `json:"scheduleId,omitempty"`
+	Hook        string            `json:"hook"`
+	User        string            `json:"user"`
+	Locale      string            `json:"locale"`
+	Location    LocationContext   `json:"location"`
+	Directory   []string          `json:"directory"`
+	Items       []Item            `json:"items"`
+	Action      string            `json:"action"`
+	Input       string            `json:"input"`
+	Browse      []string          `json:"browse"`
+	Profile     map[string]string `json:"profile"`
+	Event       json.RawMessage   `json:"event,omitempty"`
 }
 type Choice struct {
 	Label string `json:"label"`
@@ -172,6 +182,7 @@ type Toast struct {
 	Tone  string `json:"tone,omitempty"`
 }
 type ActionItem struct {
+	Back     bool     `json:"back,omitempty"`
 	Label    string   `json:"label"`
 	Value    string   `json:"value,omitempty"`
 	Copy     string   `json:"copy,omitempty"`
@@ -313,14 +324,35 @@ type EbookView struct {
 	Position    *EbookPosition    `json:"position,omitempty"`
 	Preferences *EbookPreferences `json:"preferences,omitempty"`
 }
+type PickPathSpec struct {
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	Mode        string   `json:"mode"`
+	Multiple    bool     `json:"multiple,omitempty"`
+	InitialPath []string `json:"initialPath,omitempty"`
+	SubmitLabel string   `json:"submitLabel,omitempty"`
+	CancelLabel string   `json:"cancelLabel,omitempty"`
+}
+
+type CustomViewSpec struct {
+	Title    string          `json:"title,omitempty"`
+	Subtitle string          `json:"subtitle,omitempty"`
+	HTML     string          `json:"html"`
+	Data     json.RawMessage `json:"data,omitempty"`
+	Height   *int            `json:"height,omitempty"`
+	Actions  []ActionItem    `json:"actions,omitempty"`
+}
+
 type View struct {
-	Kind   string      `json:"kind"`
-	List   *ListView   `json:"list,omitempty"`
-	Detail *DetailView `json:"detail,omitempty"`
-	Form   *FormView   `json:"form,omitempty"`
-	Grid   *GridView   `json:"grid,omitempty"`
-	Media  *MediaView  `json:"media,omitempty"`
-	Ebook  *EbookView  `json:"ebook,omitempty"`
+	PickPath *PickPathSpec   `json:"pickPath,omitempty"`
+	Custom   *CustomViewSpec `json:"custom,omitempty"`
+	Kind     string          `json:"kind"`
+	List     *ListView       `json:"list,omitempty"`
+	Detail   *DetailView     `json:"detail,omitempty"`
+	Form     *FormView       `json:"form,omitempty"`
+	Grid     *GridView       `json:"grid,omitempty"`
+	Media    *MediaView      `json:"media,omitempty"`
+	Ebook    *EbookView      `json:"ebook,omitempty"`
 }
 type EnqueueSpec struct {
 	Input string `json:"input"`

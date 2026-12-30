@@ -10,6 +10,7 @@ import {
   type Profile,
   type Provider,
   type Session,
+  type ScheduleConfig,
 } from './api';
 import { AppIcon, Modal } from './ui';
 import { grantLabel } from './Catalog';
@@ -22,6 +23,99 @@ const NO_AUTOFILL = {
   'data-lpignore': 'true',
   'data-bwignore': 'true',
 };
+
+function ScheduleSettings(props: { app: App }) {
+  const [configs, setConfigs] = createSignal<ScheduleConfig[]>([]);
+  const [loading, setLoading] = createSignal(true);
+  const [error, setError] = createSignal('');
+  const target = () => ({ plugin: props.app.id, revision: props.app.revision });
+  createEffect(() => {
+    const plugin = target();
+    const controller = new AbortController();
+    setLoading(true);
+    setError('');
+    void json<ScheduleConfig[]>('plugins/schedules', plugin, controller.signal).then(
+      (value) => { if (!controller.signal.aborted) setConfigs(value); },
+      (error) => { if (!controller.signal.aborted) setError(message(error)); },
+    ).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    onCleanup(() => controller.abort());
+  });
+  return (
+    <section class="panel stack" aria-label="定时任务">
+      <h3>定时任务</h3>
+      <Show when={loading()}><p role="status">正在加载…</p></Show>
+      <Show when={error()}><p role="alert">{error()}</p></Show>
+      <For each={configs()}>
+        {(config) => {
+          const [cron, setCron] = createSignal(config.cron);
+          const [enabled, setEnabled] = createSignal(config.enabled);
+          const [saved, setSaved] = createSignal(config);
+          const [busy, setBusy] = createSignal(false);
+          const [notice, setNotice] = createSignal('');
+          const [problem, setProblem] = createSignal('');
+          let controller: AbortController | undefined;
+          onCleanup(() => controller?.abort());
+          const dirty = () => cron() !== saved().cron || enabled() !== saved().enabled;
+          async function mutate(run: boolean) {
+            controller = new AbortController();
+            const { signal } = controller;
+            setBusy(true);
+            setNotice('');
+            setProblem('');
+            const body = { ...target(), id: config.id };
+            try {
+              if (run) {
+                await json('plugins/schedule-run', body, signal);
+                if (!signal.aborted) setNotice('试跑完成');
+              } else {
+                const result = await json<ScheduleConfig[]>('plugins/schedule-save',
+                  { ...body, cron: cron(), enabled: enabled() }, signal);
+                const current = result.find((entry) => entry.id === config.id);
+                if (!signal.aborted && current) {
+                  setSaved(current);
+                  setCron(current.cron);
+                  setEnabled(current.enabled);
+                  setNotice('已保存');
+                }
+              }
+            } catch (error) {
+              if (!signal.aborted) setProblem(message(error));
+            } finally {
+              if (!signal.aborted) setBusy(false);
+            }
+          }
+          return (
+            <form class="stack" aria-label={config.label} onSubmit={(event) => {
+              event.preventDefault();
+              if (dirty() && !busy()) void mutate(false);
+            }}>
+              <h4>{config.label}</h4>
+              <Show when={config.description}><p>{config.description}</p></Show>
+              <label>
+                <input type="checkbox" checked={enabled()} disabled={busy()}
+                  onChange={(event) => setEnabled(event.currentTarget.checked)} />
+                启用定时任务
+              </label>
+              <label>
+                Cron（UTC，分 时 日 月 周）
+                <input required maxlength={128} spellcheck={false} disabled={busy()}
+                  value={cron()} onInput={(event) => setCron(event.currentTarget.value)} />
+              </label>
+              <div class="actions">
+                <button type="submit" class="primary" disabled={busy() || !dirty()}>保存定时设置</button>
+                <button type="button" class="secondary" disabled={busy()} onClick={() => void mutate(true)}>
+                  立即试跑一次
+                </button>
+              </div>
+              <Show when={problem()}><p role="alert">{problem()}</p></Show>
+              <Show when={notice()}><p role="status">{notice()}</p></Show>
+            </form>
+          );
+        }}
+      </For>
+    </section>
+  );
+}
 
 export default function PluginSettings(props: {
   app: App;
@@ -277,6 +371,9 @@ export default function PluginSettings(props: {
           <h3>账号与操作</h3>
           <div class="actions">{props.actions}</div>
         </section>
+      </Show>
+      <Show when={!!props.app.schedules?.length && props.app} keyed>
+        {(app) => <ScheduleSettings app={app} />}
       </Show>
       <div class="settings-body">
         <Show when={props.app.provider}>

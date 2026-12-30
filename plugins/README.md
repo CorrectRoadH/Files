@@ -385,3 +385,107 @@ extensions/
    ```bash
    make check-plugins && go vet ./... && go test -race -count=1 ./plugins/...
    ```
+
+## SDK v2 capabilities
+
+Existing extensions keep `api: 1` and `ctx.protocol === 1`. The following
+features are additive.
+
+### Interactive sessions and local path selection
+
+Use `ctx.session.get/set/delete/clear` from interactive `run`, `page`, and
+`onOpen` hooks. Keys follow the existing segment rules. A session holds 32
+JSON values of up to 16 KiB each. The host scopes it to the account, plugin,
+installed revision and current view flow, then drops it on close or after
+15 minutes of inactivity. Session values are transient. The client implements
+`back: true` by restoring the previous view without invoking a hook.
+
+```ts
+export function run(ctx: Files.Context) {
+  if (ctx.pickedPaths) {
+    const title = ctx.session.get<string>("title") || "Export";
+    return ctx.ui.message(ctx.pickedPaths.map((path) => path.join("/") || "/").join(", "), title);
+  }
+  ctx.session.set("title", "Export destination");
+  return ctx.ui.pickPath({
+    title: "Choose an export folder",
+    mode: "directory",
+    initialPath: ctx.directory,
+    submitLabel: "Use this folder",
+  });
+}
+```
+
+The picker works with `directory`, `file` and `any` modes. Set
+`multiple: true` to accept up to 128 paths. Submission calls the original
+hook and action with their original items and a new `ctx.pickedPaths` array.
+The root is represented as `[]`. The host checks each selected path against
+the account's read policy and scoped local root, including its entry type.
+Cancel restores the previous view or closes a first-step dialog. Filesystem
+SDK operations continue to apply their own path and permission checks.
+
+### Custom views
+
+Declare `ui.custom` in `permissions`, then return `ctx.ui.custom(spec)`.
+
+```ts
+export function run(ctx: Files.Context) {
+  if (ctx.input === "refresh") return ctx.ui.message("Refreshed");
+  return ctx.ui.custom({
+    title: "Item summary",
+    height: 240,
+    data: { count: ctx.items.length },
+    html: `<p id="summary"></p><button id="refresh">Refresh</button>
+      <script>
+        addEventListener('files:data', ({ detail }) => {
+          document.querySelector('#summary').textContent = String(detail.count);
+        });
+        document.querySelector('#refresh').onclick = () =>
+          parent.postMessage({ type: 'action', value: 'refresh' }, '*');
+      </script>`,
+    actions: [{ label: "Refresh", value: "refresh" }],
+  });
+}
+```
+
+The host renders a `srcdoc` iframe with an opaque origin and
+`sandbox="allow-scripts"`. The iframe CSP allows inline scripts and styles,
+data or blob images, and data fonts. It blocks network subresources. The
+sandbox blocks forms, popups and top-level navigation. A fixed host frame
+relays messages so the app's own CSP stays in effect. The iframe receives
+deep-frozen data through `files:data`. It can also read it from
+`window.filesData` after that event. The host checks the iframe source and
+looks up its action value in the view's declared actions. Pass only data the
+view should render. HTML is limited to 256 KiB. Height
+defaults to 480 px and supports 160–1200 px.
+
+### Schedules
+
+Declare `schedule` in `permissions` and list tasks in the manifest.
+
+```json
+{
+  "permissions": ["schedule", "store"],
+  "schedules": [
+    { "id": "daily-audit", "label": "Daily audit", "defaultCron": "0 3 * * *" }
+  ]
+}
+```
+
+```ts
+export function onSchedule(ctx: Files.Context) {
+  if (ctx.scheduleId === "daily-audit") {
+    ctx.store.set("lastAudit", new Date().toISOString());
+  }
+}
+```
+
+Administrators can configure and enable each task under **Plugins → Installed
+→ Settings**. Use five-field cron in UTC. A new installed revision requires
+explicit opt-in. **Run once** runs the hook independently of recurrence.
+Runs use the current permissions of the installing administrator, without
+interactive selections. Manual and timed runs share a per-task lock, and
+the host records the outcome in account activity. The timeout defaults to
+60 seconds. Operators can set `FILES_PLUGIN_SCHEDULE_TIMEOUT_SEC` to a whole
+number of seconds from 1 to 600. The scheduler checks each minute while the
+host is running.

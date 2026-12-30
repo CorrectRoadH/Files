@@ -48,7 +48,10 @@ export type FileTypeBadge = {
   label: string;
   tone: 'blue' | 'indigo' | 'purple' | 'orange' | 'amber' | 'green' | 'teal' | 'red' | 'pink' | 'slate';
 };
+export type Schedule = { id: string; label: string; description?: string; defaultCron: string };
+export type ScheduleConfig = Schedule & { enabled: boolean; cron: string };
 export type Manifest = {
+  schedules?: Schedule[];
   id: string;
   name: string;
   version: string;
@@ -128,6 +131,7 @@ export type UIToast = {
   tone?: 'info' | 'success' | 'warning' | 'danger';
 };
 export type UIAction = {
+  back?: true;
   label: string;
   value?: string;
   copy?: string;
@@ -249,8 +253,27 @@ export type EbookPreferences = {
   lineWidth: number;
 };
 export type EbookView = { position?: EbookPosition; preferences?: EbookPreferences };
+export type PickPathSpec = {
+  title: string;
+  description?: string;
+  mode: 'directory' | 'file' | 'any';
+  multiple?: boolean;
+  initialPath?: string[];
+  submitLabel?: string;
+  cancelLabel?: string;
+};
+export type CustomViewSpec = {
+  title?: string;
+  subtitle?: string;
+  html: string;
+  data?: unknown;
+  height?: number;
+  actions?: UIAction[];
+};
 export type UIView = {
-  kind: 'list' | 'detail' | 'form' | 'grid' | 'media' | 'ebook';
+  pickPath?: PickPathSpec;
+  custom?: CustomViewSpec;
+  kind: 'list' | 'detail' | 'form' | 'grid' | 'media' | 'ebook' | 'pickPath' | 'custom';
   list?: UIListView;
   detail?: UIDetailView;
   form?: UIFormView;

@@ -18,6 +18,7 @@ import (
 type Bridge func(context.Context, string, []json.RawMessage) (any, error)
 
 var methods = map[string][]string{
+	"session":     {"get", "set", "delete", "clear"},
 	"store":       {"get", "set", "delete", "keys", "batch", "compareAndSet"},
 	"collections": {"get", "set", "delete", "list"},
 	"cache":       {"get", "set", "delete"},
@@ -29,7 +30,7 @@ var methods = map[string][]string{
 	"services":    {"request"},
 	"exec":        {"run"},
 	"http":        {"fetch"},
-	"ui":          {"message", "table", "prompt", "copy", "list", "detail", "form", "grid", "media", "toast"},
+	"ui":          {"message", "table", "prompt", "copy", "list", "detail", "form", "grid", "media", "toast", "pickPath", "custom"},
 }
 
 type Program struct {
@@ -106,6 +107,9 @@ func compile(ctx context.Context, p Package, code string) (prog *Program, err er
 	if p.Page != "" {
 		required = append(required, "page")
 	}
+	if len(p.Schedules) > 0 {
+		required = append(required, "onSchedule")
+	}
 	if p.Search {
 		required = append(required, "onSearch")
 	}
@@ -159,8 +163,17 @@ func (p *Program) allowed(group, method, hook string) bool {
 		}
 	}
 	switch group {
+	case "session":
+		return interactiveHook(hook) || hook == "onBeforeClose" || hook == "onClose"
 	case "ui":
-		return true
+		switch method {
+		case "custom":
+			return interactiveHook(hook) && slices.Contains(p.manifest.Permissions, "ui.custom")
+		case "pickPath":
+			return interactiveHook(hook)
+		default:
+			return true
+		}
 	case "jobs":
 		if method == "enqueue" {
 			return hook == "run" || hook == "page"
@@ -169,15 +182,15 @@ func (p *Program) allowed(group, method, hook string) bool {
 	case "services", "vault":
 		return hook == "run" && slices.Contains(p.manifest.Permissions, group)
 	case "exec":
-		return (hook == "run" || hook == "page" || hook == "onOpen") && slices.Contains(p.manifest.Permissions, "exec")
+		return (hook == "run" || hook == "page" || hook == "onOpen" || hook == "onSchedule") && slices.Contains(p.manifest.Permissions, "exec")
 	case "http":
-		return (hook == "run" || hook == "page" || hook == "onOpen") && slices.Contains(p.manifest.Permissions, "network")
+		return (hook == "run" || hook == "page" || hook == "onOpen" || hook == "onSchedule") && slices.Contains(p.manifest.Permissions, "network")
 	case "storage":
 		return p.manifest.Provider && hook == method
 	case "files":
 		switch method {
 		case "writeText", "writeBase64", "mkdir", "rename":
-			return (hook == "run" || hook == "onOpen" || hook == "page") && slices.Contains(p.manifest.Permissions, "files.write")
+			return (hook == "run" || hook == "onOpen" || hook == "page" || hook == "onSchedule") && slices.Contains(p.manifest.Permissions, "files.write")
 		case "stat":
 			return slices.Contains(p.manifest.Permissions, "files.metadata") || slices.Contains(p.manifest.Permissions, "files.read")
 		}
@@ -372,6 +385,13 @@ func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out
 			return sdk.Result{}, ErrInvalid
 		}
 	}
+	if out.View != nil {
+		v := out.View
+		if (v.Custom != nil || v.Kind == "custom") && !p.allowed("ui", "custom", req.Hook) ||
+			(v.PickPath != nil || v.Kind == "pickPath") && !p.allowed("ui", "pickPath", req.Hook) {
+			return sdk.Result{}, ErrDenied
+		}
+	}
 	if err := validateView(out.View); err != nil {
 		return sdk.Result{}, err
 	}
@@ -423,9 +443,32 @@ func enqueueResult(args []json.RawMessage) (sdk.Result, error) {
 	return sdk.Result{Enqueue: &spec}, nil
 }
 
+func interactiveHook(hook string) bool { return hook == "run" || hook == "page" || hook == "onOpen" }
+
 func ui(name string, args []json.RawMessage) (sdk.Result, error) {
 	var r sdk.Result
 	switch name {
+	case "pickPath", "custom":
+		if len(args) != 1 {
+			return r, ErrInvalid
+		}
+		view := sdk.View{Kind: name}
+		if name == "pickPath" {
+			if json.Unmarshal(args[0], &view.PickPath) != nil || view.PickPath == nil {
+				return r, ErrInvalid
+			}
+			r.Title = view.PickPath.Title
+		} else {
+			if json.Unmarshal(args[0], &view.Custom) != nil || view.Custom == nil {
+				return r, ErrInvalid
+			}
+			r.Title = view.Custom.Title
+		}
+		if err := validateView(&view); err != nil {
+			return r, err
+		}
+		r.View = &view
+		return r, nil
 	case "list":
 		if len(args) != 1 {
 			return r, ErrInvalid

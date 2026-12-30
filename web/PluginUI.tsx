@@ -34,7 +34,10 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-solid';
+import { json, message } from './api';
 import type {
+  CustomViewSpec,
+  PickPathSpec,
   Entry,
   UIAction,
   UIDetailView,
@@ -51,6 +54,9 @@ import { createAppHotkey, createHotkey, createHotkeyScope } from './hotkeys';
 import './plugin-ui.css';
 
 type Handlers = {
+  back?: () => void;
+  cancel?: () => void;
+  pick?: (paths: string[][]) => void;
   busy?: boolean;
   choose?: (input: string) => void;
   visit?: (entry: Entry) => void;
@@ -117,6 +123,10 @@ function Tags(props: { tags?: UITag[] }) {
 function runAction(action: UIAction, h: Handlers) {
   if (h.busy) return;
   if (action.confirm && !confirm(action.confirm)) return;
+  if (action.back) {
+    h.back?.();
+    return;
+  }
   if (action.copy !== undefined && action.copy !== '') {
     if (navigator.clipboard) {
       void navigator.clipboard.writeText(action.copy).then(
@@ -150,7 +160,7 @@ function ActionBar(props: { actions?: UIAction[]; handlers: Handlers }) {
             <button
               type="button"
               class={act.primary ? 'primary' : act.danger ? 'danger' : 'secondary'}
-              disabled={props.handlers.busy}
+              disabled={props.handlers.busy || (act.back && !props.handlers.back)}
               onClick={() => runAction(act, props.handlers)}
             >
               <Show when={act.copy}>
@@ -940,7 +950,141 @@ function MediaRenderer(props: { spec: UIMediaView; handlers: Handlers }) {
   );
 }
 
+function PickPathRenderer(props: { spec: PickPathSpec; handlers: Handlers }) {
+  const [directory, setDirectory] = createSignal(props.spec.initialPath || []);
+  const [entries, setEntries] = createSignal<Entry[]>([]);
+  const [selected, setSelected] = createSignal<string[][]>([]);
+  const [problem, setProblem] = createSignal('');
+  const [loading, setLoading] = createSignal(true);
+  const samePath = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+  const isSelected = (path: string[]) => selected().some((p) => samePath(p, path));
+  const blocked = () => props.handlers.busy || loading();
+  const selectable = (dir: boolean) => props.spec.mode === 'any' || dir === (props.spec.mode === 'directory');
+  function select(path: string[]) {
+    if (isSelected(path)) {
+      setSelected((paths) => paths.filter((p) => !samePath(p, path)));
+    } else if (!props.spec.multiple) {
+      setSelected([path]);
+    } else if (selected().length < 128) {
+      setSelected((paths) => [...paths, path]);
+    }
+  }
+  createEffect(() => {
+    const path = directory();
+    const controller = new AbortController();
+    setProblem('');
+    setLoading(true);
+    setEntries([]);
+    void json<Entry[]>('providers/local/list', { path }, controller.signal)
+      .then((entries) => {
+        if (!controller.signal.aborted) setEntries(entries);
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setProblem(message(error));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    onCleanup(() => controller.abort());
+  });
+  return (
+    <section class="stack" aria-label={props.spec.title}>
+      <Show when={props.spec.description}><p>{props.spec.description}</p></Show>
+      <nav class="actions" aria-label="路径">
+        <button type="button" disabled={props.handlers.busy} onClick={() => setDirectory([])}>根目录</button>
+        <For each={directory()}>
+          {(name, index) => (
+            <button type="button" disabled={props.handlers.busy}
+              onClick={() => setDirectory(directory().slice(0, index() + 1))}>{name}</button>
+          )}
+        </For>
+      </nav>
+      <Show when={problem()}><p role="alert">{problem()}</p></Show>
+      <Show when={loading()}><p role="status">正在加载…</p></Show>
+      <Show when={selectable(true) && !problem() && !loading()}>
+        <label class="pui-path-row">
+          <input type="checkbox" checked={isSelected(directory())} disabled={blocked()}
+            onChange={() => select(directory())} />
+          选择当前目录
+        </label>
+      </Show>
+      <div class="stack pui-path-entries">
+        <For each={entries()}>
+          {(entry) => {
+            const path = () => [...directory(), entry.name];
+            return (
+              <div class="pui-path-row">
+                <Show when={selectable(entry.directory)}>
+                  <input type="checkbox" aria-label={'选择 ' + entry.name} checked={isSelected(path())}
+                    disabled={blocked()} onChange={() => select(path())} />
+                </Show>
+                <Show when={entry.directory} fallback={<span><File /> {entry.name}</span>}>
+                  <button type="button" disabled={blocked()} onClick={() => setDirectory(path())}>
+                    <Folder /> {entry.name}
+                  </button>
+                </Show>
+              </div>
+            );
+          }}
+        </For>
+      </div>
+      <Show when={selected().length > 0}>
+        <ul aria-label="已选择">
+          <For each={selected()}>
+            {(path) => <li><button type="button" disabled={props.handlers.busy}
+              aria-label={'取消选择 ' + (path.join('/') || '根目录')} onClick={() => select(path)}>
+              {path.join('/') || '根目录'} <span aria-hidden="true">×</span>
+            </button></li>}
+          </For>
+        </ul>
+      </Show>
+      <div class="actions">
+        <button type="button" class="secondary" disabled={!props.handlers.cancel || props.handlers.busy}
+          onClick={() => props.handlers.cancel?.()}>{props.spec.cancelLabel || '取消'}</button>
+        <button type="button" class="primary" disabled={blocked() || !props.handlers.pick || !selected().length}
+          onClick={() => props.handlers.pick?.(selected())}>{props.spec.submitLabel || '确认选择'}</button>
+      </div>
+    </section>
+  );
+}
+
+function CustomRenderer(props: { spec: CustomViewSpec; handlers: Handlers }) {
+  let frame!: HTMLIFrameElement;
+  let initialized = false;
+  const title = () => props.spec.title || '插件自定义视图';
+  const initialize = () => {
+    if (initialized) return;
+    initialized = true;
+    // The relay has an opaque origin. Its URL is fixed by the host.
+    frame.contentWindow?.postMessage({
+      type: 'files:render', title: title(), html: props.spec.html, data: props.spec.data ?? null,
+    }, '*');
+  };
+  const receive = (event: MessageEvent) => {
+    if (event.source !== frame?.contentWindow || event.origin !== 'null') return;
+    const payload = event.data;
+    if (payload?.type !== 'action' || typeof payload.value !== 'string' ||
+        !payload.value || payload.value.length > 4096 || event.ports.length) return;
+    const action = props.spec.actions?.find((a) => a.value === payload.value);
+    if (action) runAction(action, props.handlers);
+  };
+  window.addEventListener('message', receive);
+  onCleanup(() => window.removeEventListener('message', receive));
+  return (
+    <section class="stack">
+      <Show when={props.spec.subtitle}><p>{props.spec.subtitle}</p></Show>
+      <iframe ref={frame} class="pui-custom-frame" title={title()}
+        sandbox="allow-scripts" referrerpolicy="no-referrer" src="/plugin-custom-frame" onLoad={initialize}
+        height={props.spec.height ?? 480} />
+      <ActionBar actions={props.spec.actions} handlers={props.handlers} />
+    </section>
+  );
+}
+
 export default function PluginUI(props: {
+  back?: () => void;
+  cancel?: () => void;
+  pick?: (paths: string[][]) => void;
   view: UIView;
   busy?: boolean;
   choose?: (input: string) => void;
@@ -949,6 +1093,9 @@ export default function PluginUI(props: {
   notify?: (text: string) => void;
 }) {
   const handlers: Handlers = {
+    get back() { return props.back; },
+    get cancel() { return props.cancel; },
+    get pick() { return props.pick; },
     get busy() {
       return props.busy;
     },
@@ -967,6 +1114,12 @@ export default function PluginUI(props: {
   };
   return (
     <Switch>
+      <Match when={props.view.kind === 'pickPath' && props.view.pickPath} keyed>
+        {(spec) => <PickPathRenderer spec={spec} handlers={handlers} />}
+      </Match>
+      <Match when={props.view.kind === 'custom' && props.view.custom} keyed>
+        {(spec) => <CustomRenderer spec={spec} handlers={handlers} />}
+      </Match>
       <Match when={props.view.kind === 'list' && props.view.list}>
         {(spec) => <ListRenderer spec={spec()} handlers={handlers} />}
       </Match>

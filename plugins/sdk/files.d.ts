@@ -94,7 +94,10 @@ declare namespace Files {
     background?: boolean;
     threshold?: number;
   };
+  type Schedule = { id: string; label: string; description?: string; defaultCron: string };
   type Manifest = {
+    /** Requires the schedule grant. Every schedule starts disabled for each installed revision. */
+    schedules?: Schedule[];
     id: string;
     name: string;
     version: string;
@@ -143,6 +146,8 @@ declare namespace Files {
   type Tag = { text: string; tone?: TagTone };
   type ToastSpec = { title: string; tone?: ToastTone };
   type ActionItem = {
+    /** Restore the previous view without invoking the plugin. Use alone as the action behavior. */
+    back?: true;
     label: string;
     value?: string;
     copy?: string;
@@ -274,13 +279,35 @@ declare namespace Files {
   };
   /** Reader state for the official ebook preview. The host supplies the selected file. */
   type EbookSpec = { position?: EbookPosition; preferences?: EbookPreferences };
+  type PickPathSpec = {
+    title: string;
+    description?: string;
+    mode: 'directory' | 'file' | 'any';
+    multiple?: boolean;
+    initialPath?: Path;
+    submitLabel?: string;
+    cancelLabel?: string;
+  };
+  type CustomViewSpec = {
+    title?: string;
+    subtitle?: string;
+    /** Inline HTML and scripts, at most 256 KiB of UTF-8. */
+    html: string;
+    /** Read-only iframe data. Listen for the files:data event. */
+    data?: JSONValue;
+    /** Defaults to 480 px. Accepts 160 to 1200 px. */
+    height?: number;
+    actions?: ActionItem[];
+  };
   type View =
     | { kind: 'list'; list: ListSpec }
     | { kind: 'detail'; detail: DetailSpec }
     | { kind: 'form'; form: FormSpec }
     | { kind: 'grid'; grid: GridSpec }
     | { kind: 'media'; media: MediaSpec }
-    | { kind: 'ebook'; ebook: EbookSpec };
+    | { kind: 'ebook'; ebook: EbookSpec }
+    | { kind: 'pickPath'; pickPath: PickPathSpec }
+    | { kind: 'custom'; custom: CustomViewSpec };
   type EnqueueSpec = {
     input: string;
     label?: string;
@@ -354,6 +381,7 @@ declare namespace Files {
     [key: string]: JSONValue | undefined;
   };
   type OnThumbnailHook = (ctx: Context) => Result | { thumbnail: string } | null | undefined;
+  type OnScheduleHook = (ctx: Context) => Result | null | void;
   type OnSearchHook = (ctx: Context) => Result | { hits: SearchHit[] } | null | undefined;
   type Page = { prefix?: string; limit?: number; offset?: number };
   type Change = { key: string; value: JSONValue } | { key: string; delete: true };
@@ -376,6 +404,17 @@ declare namespace Files {
     readonly browse: Path;
     readonly profile: Record<string, string>;
     readonly event?: Event;
+    /** Local account-relative paths validated by the host after picker submission. */
+    readonly pickedPaths?: Path[];
+    /** Manifest schedule ID, available during onSchedule. */
+    readonly scheduleId?: string;
+    /** Interactive session storage. 32 keys, 16 KiB each, 15 minutes of inactivity. */
+    session: {
+      get<T = JSONValue>(key: string): T | null;
+      set(key: string, value: JSONValue): boolean;
+      delete(key: string): boolean;
+      clear(): boolean;
+    };
     store: {
       get<T = JSONValue>(key: string): T | null;
       set(key: string, value: JSONValue): boolean;
@@ -520,6 +559,9 @@ declare namespace Files {
       form(spec: FormSpec): Result;
       grid(spec: GridSpec): Result;
       media(spec: MediaSpec): Result;
+      pickPath(spec: PickPathSpec): Result;
+      /** Requires the ui.custom grant. */
+      custom(spec: CustomViewSpec): Result;
       toast(title: string, tone?: ToastTone): Result;
     };
   }

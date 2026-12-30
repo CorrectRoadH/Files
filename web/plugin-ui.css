@@ -870,3 +870,22 @@ dialog.surface.comic-reader[open] {
   height: 100%;
   object-fit: contain;
 }
+
+.pui-custom-frame {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.pui-path-entries {
+  max-height: 18rem;
+  overflow: auto;
+}
+
+.pui-path-row,
+.pui-path-row > span {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}

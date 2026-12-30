@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/CorrectRoadH/Files/internal/identity"
 	"github.com/CorrectRoadH/Files/plugins"
@@ -265,4 +266,19 @@ func openSource(ctx context.Context, src string) (*sql.DB, error) {
 		return nil, errors.New("expected populated Files SQLite database")
 	}
 	return db, nil
+}
+
+func recordScheduleActivity(ctx context.Context, db *sql.DB, key plugins.ScheduleKey, outcome string) error {
+	action := "Plugin schedule " + key.Plugin + "/" + key.ID + " " + outcome
+	if _, err := db.ExecContext(ctx, "INSERT INTO files_activity(id,username,action,created) VALUES($1,$2,$3,$4)",
+		randomID(), key.User, action, time.Now().Unix()); err != nil {
+		return err
+	}
+	var count int
+	const maxRows = 5000
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM files_activity").Scan(&count); err != nil || count <= maxRows {
+		return err
+	}
+	_, err := db.ExecContext(ctx, "DELETE FROM files_activity WHERE id NOT IN (SELECT id FROM files_activity ORDER BY created DESC,id DESC LIMIT $1)", maxRows)
+	return err
 }

@@ -56,7 +56,7 @@ var sourcePath = regexp.MustCompile(`^/[a-zA-Z0-9_./-]+/catalog\.json$`)
 var invalid = errors.New("插件目录或校验信息无效")
 var ErrUnavailable = errors.New("无法下载，请检查来源、访问权限和网络")
 var ErrStale = errors.New("插件版本或来源已变化，请重新检查更新")
-var grants = []string{"files.read", "files.write", "files.metadata", "store", "cache", "collections", "secrets", "storage.smb", "storage.webdav", "storage.s3", "storage.vault", "events", "vault", "services", "exec", "network"}
+var grants = []string{"files.read", "files.write", "files.metadata", "store", "cache", "collections", "secrets", "storage.smb", "storage.webdav", "storage.s3", "storage.vault", "events", "vault", "services", "exec", "network", "ui.custom", "schedule"}
 var Slots = []string{"menu", "selection", "background", "toolbar", "inspector", "preview", "result", "settings", "page", "command"}
 var Events = []string{"created", "updated", "moved", "trashed", "restored", "jobCompleted", "jobFailed"}
 var fileTypeTones = []string{"blue", "indigo", "purple", "orange", "amber", "green", "teal", "red", "pink", "slate"}
@@ -141,7 +141,7 @@ func validIcon(name string) bool {
 }
 
 func (p Package) valid() bool {
-	if p.API != sdk.Protocol || p.ID == "local" || !idPattern.MatchString(p.ID) || !versionPattern.MatchString(p.Version) || len(p.File) > 256 || !safeFile.MatchString(p.File) || !digestRE.MatchString(p.SHA256) || !validText(p.Name, 128) || len(p.Description) > 1024 || !validIcon(p.Icon) || !validIcon(p.MountIcon) || !validIcon(p.MountedIcon) || len(p.Tags) > 4 || !allowedAll(p.Tags, officialTagIDs) || len(p.I18n) > 16 || len(p.Fields) > 32 || len(p.Actions) > 32 || len(p.Page) > 128 || !allowedAll(p.Permissions, grants) || !allowedAll(p.Events, Events) {
+	if !validSchedules(p) || p.API != sdk.Protocol || p.ID == "local" || !idPattern.MatchString(p.ID) || !versionPattern.MatchString(p.Version) || len(p.File) > 256 || !safeFile.MatchString(p.File) || !digestRE.MatchString(p.SHA256) || !validText(p.Name, 128) || len(p.Description) > 1024 || !validIcon(p.Icon) || !validIcon(p.MountIcon) || !validIcon(p.MountedIcon) || len(p.Tags) > 4 || !allowedAll(p.Tags, officialTagIDs) || len(p.I18n) > 16 || len(p.Fields) > 32 || len(p.Actions) > 32 || len(p.Page) > 128 || !allowedAll(p.Permissions, grants) || !allowedAll(p.Events, Events) {
 		return false
 	}
 	transports := 0

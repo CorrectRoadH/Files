@@ -13,8 +13,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CorrectRoadH/Files/plugins"
+	"github.com/CorrectRoadH/Files/plugins/sdk"
 )
 
 func newTestDB(t *testing.T) (*sql.DB, string) {
@@ -82,6 +84,16 @@ func TestPostgresMigration(t *testing.T) {
 	}
 	rev := seedPlugin(t, db, "inspector")
 	seedData(t, db, "inspector", rev, false)
+	spec := sdk.Schedule{ID: "daily", Label: "Daily", DefaultCron: "0 0 * * *"}
+	timerRev := seedCustomPlugin(t, db, "a", sdk.Manifest{
+		ID: "timer", Name: "Timer", Version: "1.0.0", Permissions: []string{"schedule"}, Schedules: []sdk.Schedule{spec},
+	}, "export function onSchedule() {}", 1)
+	timerKey := plugins.ScheduleKey{User: "a", Plugin: "timer", Revision: timerRev, ID: spec.ID}
+	sourceManager := plugins.NewManager(db, "")
+	if err := sourceManager.SetSchedule(ctx, timerKey, "5 1 * * *", true); err != nil {
+		t.Fatal(err)
+	}
+	sourceManager.Close()
 	db.Close()
 	source, err := openSource(ctx, src)
 	if err != nil {
@@ -138,6 +150,27 @@ func TestPostgresMigration(t *testing.T) {
 	var mcpDigest string
 	if err := target.QueryRow("SELECT digest FROM files_mcp_tokens WHERE id='test-mcp'").Scan(&mcpDigest); err != nil || mcpDigest != tokenHash("files_mcp_migration") {
 		t.Fatal("MCP token digest migration", err)
+	}
+	manager := plugins.NewManager(target, "")
+	defer manager.Close()
+	configs, err := manager.ScheduleConfigs(ctx, timerKey, []sdk.Schedule{spec})
+	if err != nil || len(configs) != 1 || !configs[0].Enabled || configs[0].Cron != "5 1 * * *" {
+		t.Fatalf("plugin schedule migration: %+v (%v)", configs, err)
+	}
+	tick := time.Date(2027, time.January, 2, 1, 5, 0, 0, time.UTC)
+	tasks, err := manager.DueSchedules(ctx, tick)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("PostgreSQL due schedules: %+v (%v)", tasks, err)
+	}
+	unlock, err := manager.ClaimSchedule(ctx, tasks[0], spec.DefaultCron, tick, time.Now(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.ClaimSchedule(ctx, tasks[0], spec.DefaultCron, time.Time{}, time.Now(), time.Minute); !errors.Is(err, plugins.ErrScheduleBusy) {
+		t.Fatalf("PostgreSQL manual claim ignored the active lease: %v", err)
+	}
+	if err := unlock(ctx); err != nil {
+		t.Fatal(err)
 	}
 	checkStore(t, target)
 	seedData(t, target, "inspector", rev, true)

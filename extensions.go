@@ -3,8 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +20,20 @@ import (
 
 func (s *server) pluginAPI(w http.ResponseWriter, r *http.Request, a account) {
 	ctx, user, action := r.Context(), a.Username, r.PathValue("action")
+	if action == "schedules" || action == "schedule-save" || action == "schedule-run" {
+		s.scheduleAPI(w, r, a, action)
+		return
+	}
+	if action == "session-close" {
+		var in invocation
+		if !decode(r, &in) {
+			badInput(w)
+			return
+		}
+		s.pluginSessions.Close(in.sessionScope(user), in.SessionID)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if action == "invoke" {
 		s.invoke(w, r, a)
 		return
@@ -79,6 +97,7 @@ func (s *server) pluginAPI(w http.ResponseWriter, r *http.Request, a account) {
 	}
 	if action == "install" || action == "remove" || action == "enable" {
 		s.jobs.revoke(user, in.ID)
+		s.pluginSessions.Revoke(user, in.ID)
 		if in.ID == "veracrypt" || action == "remove" {
 			s.vaults.UnmountUser(user)
 		}
@@ -262,6 +281,9 @@ func (s *server) remoteAPI(w http.ResponseWriter, r *http.Request, a account, id
 }
 
 type invocation struct {
+	SessionID   string          `json:"sessionId,omitempty"`
+	PickerID    string          `json:"pickerId,omitempty"`
+	PickedPaths [][]string      `json:"pickedPaths,omitempty"`
 	Plugin      string          `json:"plugin"`
 	Revision    string          `json:"revision"`
 	Hook        string          `json:"hook"`
@@ -455,9 +477,55 @@ func matchAction(act sdk.Action, items []sdk.Item, locality string) bool {
 	return true
 }
 
+func (in invocation) sessionScope(user string) plugins.SessionScope {
+	return plugins.SessionScope{User: user, Plugin: in.Plugin, Revision: in.Revision}
+}
+
+func (in invocation) pickerTarget() string {
+	// Exclude mutable interaction inputs while retaining the original hook,
+	// selection, versions, and location.
+	base := in
+	base.SessionID, base.PickerID, base.Input, base.Locale = "", "", "", ""
+	base.PickedPaths, base.Browse = nil, nil
+	raw, _ := json.Marshal(base)
+	return plugins.Digest(string(raw))
+}
+
+func (a account) checkPickedPaths(paths [][]string, spec sdk.PickPathSpec) error {
+	if len(paths) == 0 || len(paths) > 128 || !spec.Multiple && len(paths) != 1 {
+		return plugins.ErrInvalid
+	}
+	for _, path := range paths {
+		if path == nil || !plugins.ValidPath(path) || !a.allow(path, "read") {
+			return plugins.ErrDenied
+		}
+		if len(path) == 0 {
+			if spec.Mode == "file" {
+				return plugins.ErrInvalid
+			}
+			continue
+		}
+		dir, name, err := a.local.parent(path)
+		if err != nil {
+			return plugins.ErrDenied
+		}
+		info, err := dir.Lstat(name)
+		dir.Close()
+		if err != nil || !info.IsDir() && !info.Mode().IsRegular() {
+			return plugins.ErrDenied
+		}
+		if spec.Mode == "file" && info.IsDir() || spec.Mode == "directory" && !info.IsDir() {
+			return plugins.ErrInvalid
+		}
+	}
+	return nil
+}
+
 type invocationResult struct {
-	Result sdk.Result `json:"result"`
-	Job    string     `json:"job,omitempty"`
+	SessionID string     `json:"sessionId,omitempty"`
+	PickerID  string     `json:"pickerId,omitempty"`
+	Result    sdk.Result `json:"result"`
+	Job       string     `json:"job,omitempty"`
 }
 
 func (s *server) invoke(w http.ResponseWriter, r *http.Request, a account) {
@@ -467,6 +535,13 @@ func (s *server) invoke(w http.ResponseWriter, r *http.Request, a account) {
 		return
 	}
 	in.Locale = plugins.RequestLocale(r)
+	interactive := in.Hook == "run" || in.Hook == "onOpen" || in.Hook == "page"
+	closing := in.Hook == "onBeforeClose" || in.Hook == "onClose"
+	if (in.SessionID != "" && !interactive && !closing) ||
+		((in.PickerID != "" || in.PickedPaths != nil) && (!interactive || in.SessionID == "")) {
+		pluginFailure(w, a.adminBrowser(), plugins.ErrInvalid)
+		return
+	}
 	out, e := s.execute(r.Context(), a, in, nil)
 	if e != nil {
 		pluginFailure(w, a.adminBrowser(), e)
@@ -508,6 +583,22 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 			}
 		}
 	}
+	var flow plugins.Session
+	scope := in.sessionScope(a.Username)
+	interactive := in.Hook == "run" || in.Hook == "page" || in.Hook == "onOpen"
+	openFlow := func() error {
+		if flow.ID() != "" {
+			return nil
+		}
+		var err error
+		flow, err = s.pluginSessions.Open(scope, in.SessionID, time.Now())
+		return err
+	}
+	defer func() {
+		if in.SessionID == "" && flow.ID() != "" && out.SessionID == "" {
+			s.pluginSessions.Close(scope, flow.ID())
+		}
+	}()
 	call := func(hook string) (sdk.Result, error) {
 		req.Hook = hook
 		c := ctx
@@ -526,7 +617,20 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 			c, cancel = context.WithTimeout(ctx, duration)
 			defer cancel()
 		}
-		return prog.Call(c, req, s.services(a, p.ID, req, data, progress, in.Revision))
+		bridge := s.services(a, p.ID, req, data, progress, in.Revision)
+		return prog.Call(c, req, func(ctx context.Context, method string, args []json.RawMessage) (any, error) {
+			if strings.HasPrefix(method, "session.") && progress == nil {
+				if interactive {
+					if err := openFlow(); err != nil {
+						return nil, err
+					}
+				}
+				if flow.ID() != "" {
+					return flow.Call(ctx, method, args)
+				}
+			}
+			return bridge(ctx, method, args)
+		})
 	}
 	var actionLabel string
 	switch in.Hook {
@@ -573,6 +677,7 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 			for _, item := range items {
 				in.Versions = append(in.Versions, item.Version)
 			}
+			in.SessionID, in.PickerID, in.PickedPaths = "", "", nil
 			out.Job, e = s.queuePlugin(a, in, p.Name+" · "+act.Label)
 			return out, e
 		}
@@ -604,6 +709,25 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 	default:
 		return out, plugins.ErrDenied
 	}
+	if progress == nil && in.SessionID != "" {
+		// An expired interactive flow still permits the preview's cleanup hook.
+		if err := openFlow(); err != nil && interactive {
+			return out, err
+		}
+	}
+	if in.PickedPaths != nil || in.PickerID != "" {
+		if flow.ID() == "" {
+			return out, plugins.ErrDenied
+		}
+		spec, err := flow.Picker(in.PickerID, in.pickerTarget())
+		if err != nil {
+			return out, err
+		}
+		if err := a.checkPickedPaths(in.PickedPaths, spec); err != nil {
+			return out, err
+		}
+		req.PickedPaths = in.PickedPaths
+	}
 	out.Result, e = call(in.Hook)
 	if e == nil && out.Result.Enqueue != nil {
 		if progress != nil {
@@ -615,6 +739,7 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 		queued := in
 		queued.Input = out.Result.Enqueue.Input
 		queued.Browse = nil
+		queued.SessionID, queued.PickerID, queued.PickedPaths = "", "", nil
 		if in.Provider == "" || in.Provider == "local" {
 			queued.Versions = nil
 			for _, item := range items {
@@ -634,6 +759,20 @@ func (s *server) execute(parent context.Context, a account, in invocation, progr
 			return invocationResult{}, qerr
 		}
 		return invocationResult{Job: jobID}, nil
+	}
+	if e == nil {
+		if view := out.Result.View; view != nil && view.Kind == "pickPath" {
+			if progress != nil {
+				return invocationResult{}, plugins.ErrDenied
+			}
+			if err := openFlow(); err != nil {
+				return invocationResult{}, err
+			}
+			out.PickerID, e = flow.AddPicker(in.pickerTarget(), *view.PickPath)
+		}
+		if e == nil {
+			out.SessionID = flow.ID()
+		}
 	}
 	return out, e
 }
@@ -848,3 +987,238 @@ func (s *server) searchPlugins(w http.ResponseWriter, r *http.Request, a account
 	}
 	send(w, 200, all)
 }
+
+type scheduleRequest struct {
+	Plugin   string `json:"plugin"`
+	Revision string `json:"revision"`
+	ID       string `json:"id,omitempty"`
+	Cron     string `json:"cron,omitempty"`
+	Enabled  bool   `json:"enabled,omitempty"`
+}
+
+func (s *server) scheduleAPI(w http.ResponseWriter, r *http.Request, a account, action string) {
+	var in scheduleRequest
+	if !decode(r, &in) {
+		badInput(w)
+		return
+	}
+	if a.Conservative() || a.ReadOnly {
+		deny(w)
+		return
+	}
+	key := plugins.ScheduleKey{User: a.Username, Plugin: in.Plugin, Revision: in.Revision, ID: in.ID}
+	if err := s.handleSchedule(w, r.Context(), action, key, in); err != nil {
+		pluginFailure(w, true, err)
+	}
+}
+
+func (s *server) handleSchedule(w http.ResponseWriter, parent context.Context, action string, key plugins.ScheduleKey, in scheduleRequest) error {
+	if action == "schedule-run" {
+		err := s.runSchedule(parent, plugins.ScheduledTask{ScheduleKey: key}, time.Time{})
+		if err == nil {
+			send(w, 200, map[string]bool{"ok": true})
+		}
+		return err
+	}
+	prog, ctx, release, err := s.apps.Acquire(parent, key.User, key.Plugin, key.Revision)
+	if err != nil {
+		return err
+	}
+	defer release()
+	specs := prog.Manifest().Schedules
+	if action == "schedule-save" {
+		if _, ok := scheduleSpec(specs, key.ID); !ok {
+			return plugins.ErrDenied
+		}
+		if err := s.apps.SetSchedule(ctx, key, in.Cron, in.Enabled); err != nil {
+			return err
+		}
+	}
+	configs, err := s.apps.ScheduleConfigs(ctx, key, specs)
+	if err == nil {
+		send(w, 200, configs)
+	}
+	return err
+}
+
+func scheduleSpec(specs []sdk.Schedule, id string) (sdk.Schedule, bool) {
+	i := slices.IndexFunc(specs, func(spec sdk.Schedule) bool { return spec.ID == id })
+	if i == -1 {
+		return sdk.Schedule{}, false
+	}
+	return specs[i], true
+}
+
+func configuredScheduleTimeout() time.Duration {
+	seconds, err := strconv.Atoi(os.Getenv("FILES_PLUGIN_SCHEDULE_TIMEOUT_SEC"))
+	if err != nil || seconds < 1 || seconds > 600 {
+		return time.Minute
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (s *server) runSchedule(parent context.Context, task plugins.ScheduledTask, tick time.Time) (err error) {
+	p, err := s.auth.Lookup(parent, task.User)
+	if err != nil || !p.Admin || p.ReadOnly || p.Conservative() {
+		return plugins.ErrDenied
+	}
+	a, err := s.scope(p)
+	if err != nil {
+		return err
+	}
+	defer a.local.root.Close()
+	prog, ctx, release, err := s.apps.Acquire(parent, task.User, task.Plugin, task.Revision)
+	if err != nil {
+		return err
+	}
+	defer release()
+	manifest := prog.Manifest()
+	spec, ok := scheduleSpec(manifest.Schedules, task.ID)
+	if !ok || !slices.Contains(manifest.Permissions, "schedule") {
+		return plugins.ErrDenied
+	}
+	timeout := configuredScheduleTimeout()
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	unlock, err := s.apps.ClaimSchedule(ctx, task, spec.DefaultCron, tick, time.Now(), timeout)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+		defer cancel()
+		outcome := "succeeded"
+		if err != nil {
+			outcome = "failed"
+			if errors.Is(err, context.DeadlineExceeded) {
+				outcome = "timed out"
+			}
+		}
+		if e := recordScheduleActivity(auditCtx, s.db, task.ScheduleKey, outcome); e != nil {
+			slog.Warn("plugin schedule activity write failed", "plugin", task.Plugin, "schedule", task.ID)
+		}
+		if e := unlock(auditCtx); e != nil {
+			slog.Warn("plugin schedule lease release failed", "plugin", task.Plugin, "schedule", task.ID)
+		}
+	}()
+	location, err := s.locationContext(ctx, a, "local", "")
+	if err != nil {
+		return err
+	}
+	data := s.apps.Data(task.User, task.Plugin, task.Revision)
+	req := sdk.Request{Hook: "onSchedule", ScheduleID: task.ID, User: task.User, Locale: "zh-CN", Location: location}
+	if !manifest.Provider && len(manifest.Fields) > 0 {
+		locs, err := data.Locations(ctx)
+		if err != nil {
+			return err
+		}
+		for _, loc := range locs {
+			if loc.ID == "settings" {
+				req.Profile = loc.Profile
+				break
+			}
+		}
+	}
+	_, err = prog.Call(ctx, req, s.services(a, task.Plugin, req, data, nil, task.Revision))
+	return err
+}
+
+func (s *server) scheduleLoop() {
+	ticks := time.NewTimer(time.Until(time.Now().Truncate(time.Minute).Add(time.Minute)))
+	defer ticks.Stop()
+	// Bound concurrent background invocations across minute boundaries.
+	slots := make(chan struct{}, 8)
+	var running sync.WaitGroup
+	defer running.Wait()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticks.C:
+			now := time.Now()
+			ticks.Reset(time.Until(now.Truncate(time.Minute).Add(time.Minute)))
+			s.pluginSessions.Expire(now)
+			ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+			tasks, err := s.apps.DueSchedules(ctx, now)
+			cancel()
+			if err != nil {
+				if s.ctx.Err() == nil {
+					slog.Warn("could not read due plugin schedules")
+				}
+				continue
+			}
+			for _, task := range tasks {
+				select {
+				case <-s.ctx.Done():
+					return
+				case slots <- struct{}{}:
+				}
+				running.Go(func() {
+					defer func() { <-slots }()
+					err := s.runSchedule(s.ctx, task, now)
+					if err != nil && !errors.Is(err, plugins.ErrDenied) &&
+						!errors.Is(err, plugins.ErrStale) && !errors.Is(err, plugins.ErrScheduleBusy) {
+						logPluginFailure(err)
+					}
+				})
+			}
+		}
+	}
+}
+
+// The fixed relay document has its own CSP. A srcdoc under the main app would
+// inherit the app's script-src 'self' and block the plugin's inline scripts.
+func customFrame(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
+	w.Write([]byte(customFrameHTML))
+}
+
+const customFrameHTML = `<!doctype html>
+<html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"></head>
+<body style="margin:0"><script>
+(() => {
+  let frame;
+  let ready = false;
+  const hostOrigin = location.origin;
+  const csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none';";
+  const key = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+  let data;
+  addEventListener("message", (event) => {
+    const payload = event.data;
+    if (!frame && event.source === parent && event.origin === hostOrigin &&
+        payload?.type === "files:render" && typeof payload.html === "string") {
+      data = payload.data;
+      frame = document.createElement("iframe");
+      frame.title = typeof payload.title === "string" ? payload.title : "Plugin view";
+      frame.style.cssText = "display:block;width:100%;height:100vh;border:0";
+      frame.setAttribute("sandbox", "allow-scripts");
+      frame.referrerPolicy = "no-referrer";
+      frame.srcdoc = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
+        csp + '"><script>(() => {' +
+        'const freeze = (v) => { if (v && typeof v === "object") {' +
+        'Object.values(v).forEach(freeze); Object.freeze(v); } return v; };' +
+        'const channel = new MessageChannel(); channel.port1.onmessage = (event) => {' +
+        'channel.port1.close(); const data = freeze(event.data);' +
+        'Object.defineProperty(window, "filesData", { value: data });' +
+        'dispatchEvent(new CustomEvent("files:data", { detail: data })); };' +
+        'parent.postMessage({type:"files:ready", key:' + JSON.stringify(key) +
+        '},"*",[channel.port2]); })();</' + 'script>' + payload.html;
+      document.body.append(frame);
+      return;
+    }
+    if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
+    if (payload?.type === "files:ready" && payload.key === key && !ready && event.ports.length === 1) {
+      ready = true;
+      const port = event.ports[0];
+      port.postMessage(data);
+      port.close();
+      data = undefined;
+    }
+    if (payload?.type === "action" && typeof payload.value === "string" &&
+        payload.value.length > 0 && payload.value.length <= 4096 && !event.ports.length) {
+      parent.postMessage({type:"action", value:payload.value}, hostOrigin);
+    }
+  });
+})();
+</script></body></html>`

@@ -247,3 +247,30 @@ settings actions are available from the installed plugin list. The existing
 address descendants of a selected local directory. Relative paths are segment
 arrays. Files checks the selected directory's revision and validates the
 descendant against the account root and access rules on each call.
+
+## SDK v2 additive capabilities
+
+The manifest API and runtime protocol stay at 1. Interactive invocation sessions
+belong to the server instance and are bound to the account, plugin and installed
+revision. The client releases the session when its dialog or plugin page closes.
+The host also expires sessions after 15 minutes of inactivity. Back restores the
+previous rendered view in the client. Plugins can update session state explicitly
+when they need an undo operation.
+
+The local path picker submits to the same hook and selection that produced it.
+The host binds the picker to the session and invocation target, verifies the
+declared mode and multiplicity, and checks every path against the scoped
+filesystem and account read policy before populating `ctx.pickedPaths`.
+
+Permission `ui.custom` allows an opaque-origin iframe with inline scripts and
+styles. Host data is limited to the result's explicit JSON data. Frame messages
+can invoke a declared action value through the host. The browser sandbox bars
+top-level navigation, forms and popups; the CSP restricts subresource requests.
+
+Permission `schedule` allows an installed plugin to declare recurring tasks. The
+host persists administrator opt-in and a five-field UTC cron expression per
+account, plugin revision and schedule. Reinstalling after removal or installing a
+different revision requires opt-in again. Manual runs and automatic runs share
+the same execution lock. Each run looks up the current administrator account
+and executes the pinned revision within its scoped root. Activity records
+contain the plugin ID, schedule ID and outcome.

@@ -4,6 +4,7 @@ import {
   json,
   mediaURL,
   message,
+  request,
   size,
   type Action,
   type App,
@@ -44,10 +45,17 @@ type Target = {
   action?: Action;
   location?: ActionLocation;
 };
-type Call = Target & { hook: string; input?: string; browse?: string[] };
-type Output = { job?: string; result: PluginResult };
+type Flow = { sessionId?: string; pickerId?: string };
+type Call = Target & Flow & {
+  hook: string;
+  input?: string;
+  browse?: string[];
+  pickedPaths?: string[][];
+};
+type Output = Flow & { job?: string; result: PluginResult };
 type Selection = { items: Entry[]; directory: string[] };
-type Active = {
+type Active = Flow & {
+  history?: Active[];
   selection?: Selection;
   target?: Target;
   result: PluginResult;
@@ -94,12 +102,24 @@ function invoke(c: Call, signal?: AbortSignal) {
       remoteItems: isRemote ? c.items : undefined,
       input: c.input || '',
       browse: c.browse || [],
+      sessionId: c.sessionId,
+      pickerId: c.pickerId,
+      pickedPaths: c.pickedPaths,
     },
     signal,
   );
 }
+function releaseSession(app: App, sessionId?: string) {
+  if (sessionId) {
+    void request('plugins/session-close', { plugin: app.id, revision: app.revision, sessionId }).catch(() => {});
+  }
+}
+
 export function ResultContent(props: {
   result: PluginResult;
+  back?: () => void;
+  cancel?: () => void;
+  pick?: (paths: string[][]) => void;
   choose?: (input: string) => void;
   visit?: (entry: Entry) => void;
   navigate?: (dir: string[]) => void;
@@ -121,6 +141,9 @@ export function ResultContent(props: {
           <PluginUI
             view={view()}
             busy={props.busy}
+            back={props.back}
+            cancel={props.cancel}
+            pick={props.pick}
             choose={props.choose}
             visit={props.visit}
             navigate={props.navigate}
@@ -267,9 +290,16 @@ export function contributions(
     secret = '';
     clearTimeout(expiry);
   }
-  function release(view?: Active) {
-    if (view?.preview && view.target)
-      void invoke({ ...view.target, hook: 'onClose' }).catch(() => {});
+  function release(view?: Active, cleanupPreview = true) {
+    if (!view?.target) return;
+    const { target, sessionId } = view;
+    if (view.preview && cleanupPreview) {
+      void invoke({ ...target, hook: 'onClose', sessionId })
+        .catch(() => {})
+        .finally(() => releaseSession(target.app, sessionId));
+    } else {
+      releaseSession(target.app, sessionId);
+    }
   }
   function clear() {
     controller?.abort();
@@ -294,7 +324,7 @@ export function contributions(
       try {
         await flushReader?.();
         if (active() !== view) return;
-        const r = await invoke({ ...view.target, hook: 'onBeforeClose' });
+        const r = await invoke({ ...view.target, hook: 'onBeforeClose', sessionId: view.sessionId });
         if (active() !== view) return;
         if (r.result.preventClose) {
           setError(r.result.text || '请先完成当前操作');
@@ -305,8 +335,11 @@ export function contributions(
       }
     }
     if (active() !== view) return;
+    dismiss(view);
+  }
+  function dismiss(view?: Active, cleanupPreview = true) {
     controller?.abort();
-    release(view);
+    release(view, cleanupPreview);
     forget();
     setPending(false);
     setActive(underlying);
@@ -319,6 +352,7 @@ export function contributions(
     input = '',
     browse: string[] = [],
     prior?: Active,
+    pickedPaths?: string[][],
   ) {
     controller?.abort();
     controller = new AbortController();
@@ -327,6 +361,7 @@ export function contributions(
     if (!prior) {
       forget();
       if (active()?.preview) underlying = active();
+      else release(active());
       setActive({ target, title, result: {}, preview });
     }
     if (prior?.result.password) {
@@ -339,14 +374,26 @@ export function contributions(
     setPending(true);
     setError('');
     try {
-      const comicOpen = preview && target.app.id === 'comic' && !input;
-      const call = { ...target, hook: preview ? 'onOpen' as const : 'run' as const, browse };
+      const comicOpen = preview && target.app.id === 'comic' && !input && !pickedPaths;
+      const call = {
+        ...target,
+        hook: preview ? 'onOpen' : 'run',
+        browse,
+        sessionId: prior?.sessionId,
+        pickerId: pickedPaths ? prior?.pickerId : undefined,
+        pickedPaths,
+      };
       let out = await invoke({ ...call, input: comicOpen ? 'reader' : input || secret }, signal);
       if (comicOpen && out.result.view?.media?.mode === 'scroll' && !out.result.view.media.src) {
-        out = await invoke({ ...call, input: 'mode:single' }, signal);
+        out = await invoke({ ...call, sessionId: out.sessionId, input: 'mode:single' }, signal);
       }
-      if (signal.aborted) return;
+      if (signal.aborted) {
+        if (!prior) releaseSession(target.app, out.sessionId);
+        return;
+      }
+      const sessionId = out.sessionId || prior?.sessionId;
       if (out.job) {
+        releaseSession(target.app, sessionId);
         setActive(underlying);
         underlying = undefined;
         forget();
@@ -355,6 +402,7 @@ export function contributions(
       }
       if (!out.result.entries?.length && !out.result.view?.list && !browse.length) forget();
       if (out.result.navigate?.length) {
+        if (sessionId !== active()?.sessionId) releaseSession(target.app, sessionId);
         clear();
         onNavigate?.(out.result.navigate);
         if (out.result.toast?.title) notify(out.result.toast.title);
@@ -372,13 +420,18 @@ export function contributions(
           out.result.entries?.length,
       );
       if (out.result.refresh && !hasBody) {
+        releaseSession(target.app, sessionId);
         setActive(underlying);
         underlying = undefined;
         setRevision((n) => n + 1);
         return true;
       }
+      const history = prior ? [...(prior.history || []), { ...prior, history: undefined }].slice(-31) : [];
       setActive({
         target,
+        sessionId,
+        pickerId: out.pickerId,
+        history,
         title: out.result.title || title,
         result: out.result,
         preview,
@@ -596,13 +649,25 @@ export function contributions(
     initialInput?: string;
     onConsumedInitial?: () => void;
   }) {
-    const [data, setData] = createSignal<PluginResult>();
+    type PageView = { result: PluginResult; browse: string[]; pickerId?: string };
+    const [data, setData] = createSignal<PageView>();
+    const [history, setHistory] = createSignal<PageView[]>([]);
+    let sessionId: string | undefined;
     const [problem, setProblem] = createSignal('');
     const [pageBusy, setPageBusy] = createSignal(false);
     const [browse, setBrowse] = createSignal<string[]>([]);
     let pageCtrl: AbortController | undefined;
 
-    async function loadPage(app: App, nextInput = '', nextBrowse: string[] = []) {
+    function backPage() {
+      const last = history().at(-1);
+      if (!last) return;
+      setBrowse(last.browse);
+      setData(last);
+      setHistory((views) => views.slice(0, -1));
+      setProblem('');
+    }
+
+    async function loadPage(app: App, nextInput = '', nextBrowse: string[] = [], pickedPaths?: string[][]) {
       pageCtrl?.abort();
       pageCtrl = new AbortController();
       const { signal } = pageCtrl;
@@ -610,10 +675,17 @@ export function contributions(
       setProblem('');
       try {
         const out = await invoke(
-          { app, hook: 'page', items: [], directory: [], input: nextInput, browse: nextBrowse },
+          {
+            app, hook: 'page', items: [], directory: [], input: nextInput, browse: nextBrowse,
+            sessionId, pickerId: pickedPaths ? data()?.pickerId : undefined, pickedPaths,
+          },
           signal,
         );
-        if (signal.aborted) return;
+        if (signal.aborted) {
+          if (out.sessionId !== sessionId) releaseSession(app, out.sessionId);
+          return;
+        }
+        sessionId = out.sessionId || sessionId;
         if (out.job) {
           onJob(out.job);
           return;
@@ -637,8 +709,10 @@ export function contributions(
         );
         setBrowse(nextBrowse);
         if (hasBody) {
-          setData(out.result);
-        } else if (nextInput !== '') {
+          const current = data();
+          if (current) setHistory((views) => [...views, current].slice(-31));
+          setData({ result: out.result, browse: nextBrowse, pickerId: out.pickerId });
+        } else if (nextInput !== '' || pickedPaths) {
           // Action returned toast/refresh only: reload current page view cleanly.
           void loadPage(app, '', nextBrowse);
         }
@@ -655,9 +729,14 @@ export function contributions(
       revision();
       setBrowse([]);
       setData();
+      setHistory([]);
       if (seed) props.onConsumedInitial?.();
       void loadPage(app, seed, []);
-      onCleanup(() => pageCtrl?.abort());
+      onCleanup(() => {
+        pageCtrl?.abort();
+        releaseSession(app, sessionId);
+        sessionId = undefined;
+      });
     });
     return (
       <div class="stack">
@@ -696,7 +775,10 @@ export function contributions(
         <Show when={data()}>
           {(d) => (
             <ResultContent
-              result={d()}
+              result={d().result}
+              back={history().length ? backPage : undefined}
+              cancel={history().length ? backPage : () => setData()}
+              pick={d().pickerId ? (paths) => void loadPage(props.app, '', browse(), paths) : undefined}
               busy={pageBusy()}
               notify={notify}
               navigate={(dir) => {
@@ -711,6 +793,17 @@ export function contributions(
       </div>
     );
   }
+  function backDialog(view: Active) {
+    const prior = view.history?.at(-1);
+    if (!prior) {
+      dismiss(view, false);
+      return;
+    }
+    forget();
+    setActive({ ...prior, sessionId: view.sessionId, history: view.history?.slice(0, -1) });
+    setError('');
+  }
+
   function Dialog() {
     return (
       <Show when={active()}>
@@ -806,7 +899,7 @@ export function contributions(
                       }}
                       load={async (index, signal) => {
                         const out = await invoke(
-                          { ...target, hook: 'onOpen', input: (media.comicPreferences ? 'image:' : 'p:') + index },
+                          { ...target, hook: 'onOpen', sessionId: v().sessionId, input: (media.comicPreferences ? 'image:' : 'p:') + index },
                           signal,
                         );
                         const image = out.result.view?.media;
@@ -815,7 +908,7 @@ export function contributions(
                         return image.src;
                       }}
                       save={async (update, signal) => {
-                        await invoke({ ...target, hook: 'onOpen', input: JSON.stringify(update) }, signal);
+                        await invoke({ ...target, hook: 'onOpen', sessionId: v().sessionId, input: JSON.stringify(update) }, signal);
                       }}
                     />
                   );
@@ -840,7 +933,7 @@ export function contributions(
                         flushReader = flush;
                       }}
                       save={async (update, signal) => {
-                        await invoke({ ...target, hook: 'onOpen', input: JSON.stringify(update) }, signal);
+                        await invoke({ ...target, hook: 'onOpen', sessionId: v().sessionId, input: JSON.stringify(update) }, signal);
                       }}
                     />
                   );
@@ -849,6 +942,11 @@ export function contributions(
               <Show when={hasBody() && !comic() && !book()}>
                 <ResultContent
                   result={v().result}
+                  back={v().history?.length ? () => backDialog(v()) : undefined}
+                  cancel={() => backDialog(v())}
+                  pick={v().pickerId && v().target
+                    ? (paths) => void present(v().target!, !!v().preview, '', v().browse || [], v(), paths)
+                    : undefined}
                   busy={pending()}
                   notify={notify}
                   navigate={(dir) => {

@@ -26,6 +26,51 @@ async function listen(server) {
   return server.address().port;
 }
 
+const sdkViewHTML = `<button id="apply" disabled>应用路径</button>
+<div id="chosen"></div>
+<script>
+  const apply = document.querySelector('#apply');
+  addEventListener('files:data', ({detail}) => {
+    document.querySelector('#chosen').textContent = detail.path;
+    apply.disabled = !Object.isFrozen(detail);
+  });
+  apply.onclick = () => parent.postMessage({type:'action',value:'apply'}, '*');
+</script>`;
+
+function sdkV2Fixture(version) {
+  const code = `
+    export function onSchedule(ctx: Files.Context) {
+      ctx.store.set('last', ctx.scheduleId || 'unknown');
+    }
+    export function run(ctx: Files.Context) {
+      if (ctx.action === 'schedule-status') return ctx.ui.message(ctx.store.get('last') || '未运行');
+      if (ctx.input === 'apply') return ctx.ui.message('已应用 ' + ctx.session.get('chosen'));
+      if (ctx.pickedPaths) {
+        const chosen = ctx.pickedPaths[0].join('/');
+        ctx.session.set('chosen', chosen);
+        return ctx.ui.custom({
+          title: '自定义路径预览', html: ${JSON.stringify(sdkViewHTML)}, data: {path: chosen}, height: 200,
+          actions: [{label:'返回上一步',back:true},{label:'应用路径',value:'apply'}]
+        });
+      }
+      if (ctx.input === 'pick') {
+        return ctx.ui.pickPath({title:'目标位置',mode:'directory',submitLabel:'确认目标',cancelLabel:'返回向导'});
+      }
+      ctx.session.set('chosen', null);
+      return ctx.ui.detail({title:'导出向导',actions:[{label:'选择目标位置',value:'pick'}]});
+    }
+  `;
+  return { code, manifest: {
+    api: 1, id: 'sdk-wizard', name: '导出测试插件', version, description: 'SDK v2 验收',
+    file: 'sdk-wizard/index.ts', sha256: digest(code), permissions: ['store', 'ui.custom', 'schedule'],
+    actions: [
+      { id: 'wizard', label: '打开导出向导', slots: ['toolbar'], kind: 'background' },
+      { id: 'schedule-status', label: '查看定时结果', slots: ['toolbar'], kind: 'background' },
+    ],
+    schedules: [{ id: 'daily', label: '每日检查', defaultCron: '0 0 * * *' }],
+  }};
+}
+
 function sourceServer(t, dir) {
   const cert = join(dir, 'cert.pem'),
     key = join(dir, 'key.pem');
@@ -93,6 +138,11 @@ function sourceServer(t, dir) {
         };
         res.setHeader('Content-Type', 'application/json');
         const plugins = [smb, counter];
+        if (fixture.sdkV2) {
+          const sdk = sdkV2Fixture(version);
+          files.set(sdk.manifest.file, sdk.code);
+          plugins.push(sdk.manifest);
+        }
         for (const id of fixture.readers || []) {
           const reader = JSON.parse(read('catalog.json')).plugins.find((p) => p.id === id);
           files.set(reader.file, read(reader.file));
@@ -1122,4 +1172,118 @@ test('MCP settings save service controls and manage one-time tokens', { timeout:
   await page.reload();
   await settings.getByText('暂无 MCP 令牌。', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
+});
+
+test('SDK v2 path picker, isolated custom view and schedule controls', { timeout: 45000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'files-browser-sdk-'));
+  const cleanup = [];
+  t.after(async () => {
+    try {
+      for (const stop of cleanup.reverse()) await stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  const resources = { after: (fn) => cleanup.push(fn) };
+  const fixture = sourceServer(resources, dir);
+  fixture.sdkV2 = true;
+  const { url, origin } = await start(resources, dir, fixture);
+  const executablePath =
+    process.env.CHROMIUM_PATH || execFileSync('which', ['chromium'], { encoding: 'utf8' }).trim();
+  const browser = await chromium.launch({ executablePath, headless: true });
+  resources.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1366, height: 860 }, locale: 'zh-CN' });
+  page.setDefaultTimeout(8000);
+  const click = (name, scope = page) => button(scope, name).click();
+  const modal = page.getByRole('dialog');
+  const password = randomBytes(18).toString('hex');
+  await page.goto(url);
+  await page.locator('[name=user]').fill('owner');
+  for (const name of ['password', 'confirm']) await page.locator('[name=' + name + ']').fill(password);
+  await click('创建管理员并进入');
+  await click('插件');
+  await page.getByRole('tab', { name: '来源' }).click();
+  await page.locator('input[placeholder*="owner"]').fill(origin + '/source/catalog.json');
+  await click('添加来源');
+  await page.getByText('3 个插件', { exact: false }).waitFor();
+  await page.getByRole('tab', { name: '插件市场' }).click();
+  await click('安装', page.locator('.market-card').filter({ hasText: '导出测试插件' }));
+  await modal.getByText('在隔离视图中运行插件 HTML 和脚本').waitFor();
+  await modal.getByText('允许管理员单独启用定时任务').waitFor();
+  await click('下载并安装', modal);
+  await modal.waitFor({ state: 'hidden' });
+
+  await page.getByRole('tab', { name: /已安装/ }).click();
+  await click('设置', page.locator('.installed-card').filter({ hasText: '导出测试插件' }));
+  const schedule = page.getByRole('form', { name: '每日检查' });
+  const enabled = schedule.getByRole('checkbox', { name: '启用定时任务' });
+  const cron = schedule.getByRole('textbox', { name: /Cron/ });
+  await enabled.waitFor();
+  assert.equal(await enabled.isChecked(), false);
+  assert.equal(await cron.inputValue(), '0 0 * * *');
+  await enabled.check();
+  await cron.fill('5 1 * * *');
+  await click('保存定时设置', schedule);
+  await schedule.getByText('已保存').waitFor();
+  await page.reload();
+  await enabled.waitFor();
+  assert.equal(await enabled.isChecked(), true);
+  assert.equal(await cron.inputValue(), '5 1 * * *');
+  await click('立即试跑一次', schedule);
+  await schedule.getByText('试跑完成').waitFor();
+
+  await click('本地文件', page.locator('aside'));
+  await click('查看定时结果');
+  await modal.getByText('daily', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+
+  await click('打开导出向导');
+  await click('选择目标位置', modal);
+  await click('返回向导', modal);
+  await click('选择目标位置', modal);
+  await click('Team', modal);
+  await modal.getByText('note.txt', { exact: true }).waitFor();
+  assert.equal(await modal.getByRole('checkbox', { name: '选择 note.txt' }).count(), 0);
+  await modal.getByRole('checkbox', { name: '选择当前目录' }).check();
+  await click('确认目标', modal);
+
+  const shell = modal.locator('iframe[title="自定义路径预览"]');
+  const inner = shell.contentFrame().locator('iframe[title="自定义路径预览"]');
+  assert.equal(await shell.getAttribute('sandbox'), 'allow-scripts');
+  assert.equal(await inner.getAttribute('sandbox'), 'allow-scripts');
+  assert.equal(await inner.getAttribute('referrerpolicy'), 'no-referrer');
+  assert.match(await inner.getAttribute('srcdoc'), /default-src 'none'/);
+  const custom = inner.contentFrame();
+  await custom.getByText('Team', { exact: true }).waitFor();
+  const isolation = await custom.locator('body').evaluate(async (_, host) => {
+    let parentAccess = true;
+    try { void top.document.body; } catch { parentAccess = false; }
+    let networkAccess = true;
+    try { await fetch(host + '/healthz'); } catch { networkAccess = false; }
+    return { origin: window.origin, parentAccess, networkAccess };
+  }, url);
+  assert.deepEqual(isolation, { origin: 'null', parentAccess: false, networkAccess: false });
+  await click('返回上一步', modal);
+  await modal.getByRole('checkbox', { name: '选择 Team', exact: true }).check();
+  await click('确认目标', modal);
+  await click('应用路径', custom);
+  await modal.getByText('已应用 Team', { exact: true }).waitFor();
+  const closed = page.waitForResponse((response) =>
+    response.url().endsWith('/plugins/session-close') && response.status() === 204,
+  );
+  await page.keyboard.press('Escape');
+  await closed;
+
+  fixture.version = '1.0.1';
+  await click('插件');
+  await page.getByRole('tab', { name: /已安装/ }).click();
+  await click('检查更新');
+  const installed = page.locator('.installed-card').filter({ hasText: '导出测试插件' });
+  await click('更新至 1.0.1', installed);
+  await click('确认更新', modal);
+  await modal.waitFor({ state: 'hidden' });
+  await click('设置', installed);
+  await enabled.waitFor();
+  assert.equal(await enabled.isChecked(), false);
+  assert.equal(await cron.inputValue(), '0 0 * * *');
 });

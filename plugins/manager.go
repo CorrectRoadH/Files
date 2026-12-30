@@ -28,6 +28,13 @@ CREATE TABLE IF NOT EXISTS files_extensions (
  id TEXT NOT NULL, source TEXT NOT NULL, descriptor TEXT NOT NULL, script TEXT NOT NULL,
  enabled BIGINT NOT NULL, revision TEXT NOT NULL, PRIMARY KEY(username,id)
 );
+CREATE TABLE IF NOT EXISTS files_plugin_schedules (
+ username TEXT NOT NULL REFERENCES files_accounts(username) ON DELETE CASCADE,
+ plugin TEXT NOT NULL, revision TEXT NOT NULL, schedule_id TEXT NOT NULL,
+ cron TEXT NOT NULL, enabled BOOLEAN NOT NULL DEFAULT FALSE,
+ last_minute BIGINT NOT NULL DEFAULT 0, lease TEXT NOT NULL DEFAULT '', lease_until BIGINT NOT NULL DEFAULT 0,
+ PRIMARY KEY(username,plugin,schedule_id)
+);
 CREATE TABLE IF NOT EXISTS files_documents (
  username TEXT NOT NULL REFERENCES files_accounts(username) ON DELETE CASCADE,
  plugin TEXT NOT NULL, bucket TEXT NOT NULL, name TEXT NOT NULL,
@@ -39,9 +46,10 @@ CREATE INDEX IF NOT EXISTS files_documents_ttl ON files_documents(expires);
 
 func MigrationTables() map[string][]string {
 	return map[string][]string{
-		"files_sources":    {"username", "source", "catalog", "checked"},
-		"files_extensions": {"username", "id", "source", "descriptor", "script", "enabled", "revision"},
-		"files_documents":  {"username", "plugin", "bucket", "name", "value", "expires"},
+		"files_plugin_schedules": {"username", "plugin", "revision", "schedule_id", "cron", "enabled", "last_minute", "lease", "lease_until"},
+		"files_sources":          {"username", "source", "catalog", "checked"},
+		"files_extensions":       {"username", "id", "source", "descriptor", "script", "enabled", "revision"},
+		"files_documents":        {"username", "plugin", "bucket", "name", "value", "expires"},
 	}
 }
 
@@ -449,6 +457,11 @@ func (m *Manager) Install(ctx context.Context, user string, c Change) error {
 	if e != nil {
 		return e
 	}
+	if revision != "" && revision != c.Revision {
+		if e = resetSchedules(ctx, tx, user, c.ID); e != nil {
+			return e
+		}
+	}
 	if e = tx.Commit(); e == nil {
 		m.cancel(scope{user, c.ID})
 		m.invalidateUserCacheLocked(user)
@@ -502,6 +515,11 @@ func (m *Manager) Change(ctx context.Context, user, op string, c Change) error {
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return ErrStale
+	}
+	if op == "remove" || op == "erase-retained" {
+		if e = resetSchedules(ctx, tx, user, c.ID); e != nil {
+			return e
+		}
 	}
 	if e = tx.Commit(); e == nil {
 		m.cancel(scope{user, c.ID})
