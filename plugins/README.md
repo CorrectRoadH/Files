@@ -1,24 +1,10 @@
 # Files 插件开发手册
 
-[官方目录](catalog.json) · [SDK v1 类型](sdk/files.d.ts) · [运行时契约](../docs/extension-runtime.md) · [官方插件源码](apps/)
+[设计与交互指南](../docs/plugin-hig.md) · [官方目录](catalog.json) · [SDK v1 类型](sdk/files.d.ts) · [运行时架构](../docs/extension-runtime.md) · [官方插件源码](apps/)
 
-Files 宿主只内置本地文件系统与基础媒体/文档能力；远程存储、加密卷、文件工具、预览器与工作区扩展均通过插件热安装。管理员在「设置 → 插件 → 插件市场」点击安装或更新后，宿主下载脚本、校验 SHA-256、编译检查导出钩子并落库生效，**无需重启服务**。断网时已安装插件依然正常运行。
+这份手册用于创建、安装并查阅插件 API。入口选型、界面、文案与发布评审见 [Files 插件人机界面与开发设计指南](../docs/plugin-hig.md)。
 
----
-
-## 0. 五类插件的设计最佳实践（什么该放在哪）
-
-编写插件前，先确定它属于哪一类，**不要把所有插件都塞进侧栏「设置」**：
-
-| 插件类型 | 代表插件 | 正确入口与交互 | 应该避免 |
-| --- | --- | --- | --- |
-| **1. 远程网络存储**（`provider: true`） | `smb`、`webdav`、`s3` | 侧栏「设置」管理连接，连接成功后出现在「位置」；支持流式下载（无 32 MiB 上限）、在线编辑/上传/重命名/删除，以及**远程 ↔ 本地双向后台任务复制** | 不要搞「仅保存 / 临时密码 5 分钟过期」两套模式；宿主已统一 ONE WAY 加密保存凭据 |
-| **2. 文件挂载型容器**（`provider: true` + `storage.vault`） | `veracrypt` | **完全走文件上下文**：本地目录 `+ 新建` / 右键空白创建 `.hc`，点击或右键 `.hc` 弹密码挂载；挂载后动态出现在左侧「位置」，顶栏提供「锁定并卸载」与「移除」 | **不要**出现在左侧「设置」或放空的 `+ 占位按钮`（宿主对 `storage.vault` 自动隐藏全局设置页） |
-| **3. 文件动作 / 后台任务插件**（`actions`） | `disk-usage`、`selection-size`、`checksum`、`duplicates`、Restic、Reader | 右键菜单（`menu`）、多选工具栏（`selection`）或详情面板（`inspector`）；即看即关的查询/统计直接在弹窗内 loading 展示，长耗时哈希或上传操作再通过 `background(ctx)` / `threshold` / `ctx.jobs.enqueue` 入队到「后台任务」 | 不要把即看即关的查询（如空间占用）做成后台任务；不要强占侧栏「位置」；无配置字段时不要显示空设置页 |
-| **4. 文件预览器 / 缩略图提供方**（`preview` / `thumbnails` / `fileTypes`） | `ebook`、`comic`、`adobe` | 按扩展名接管点击打开（`onOpen(ctx)`）并支持右键「打开方式」切换；可通过 `onThumbnail(ctx)` 提供列表/网格缩略图（自动复用宿主磁盘缓存），通过 `fileTypes` 注册统一 ZimaOS 风格文件徽章 | 不要占侧栏入口 |
-| **5. 工作区独立视图**（`page` + `events`） | `file-notes`、`inspector` | 注册到侧栏「工作区」作为独立页面，通过 `onEvent(ctx)` 在文件移动/删除时保持元数据同步 | 不要占「位置」 |
-
----
+管理员从「设置 → 插件 → 插件市场」安装或更新。宿主下载脚本、校验 SHA-256、编译并检查导出钩子，验证通过后热生效。已安装脚本可以离线加载，网络存储和在线服务依赖各自的连接。
 
 ## 1. 快速上手
 
@@ -45,6 +31,32 @@ export function run(ctx: Files.Context): Files.Result {
 }
 ```
 
+将上面的脚本保存为 `extensions/counter/index.ts`，并在同目录添加以下 `manifest.json`。
+
+```json
+{
+  "api": 1,
+  "id": "counter",
+  "version": "1.0.0",
+  "name": "计数器",
+  "description": "记录命令的累计运行次数。",
+  "tags": ["productivity"],
+  "permissions": ["store"],
+  "actions": [
+    { "id": "count", "label": "记录一次", "kind": "background", "slots": ["command"] }
+  ],
+  "i18n": {
+    "en": {
+      "name": "Counter",
+      "description": "Count how many times the command runs.",
+      "actions": { "count": "Record Run" }
+    }
+  }
+}
+```
+
+将仓库根目录设为 `FILES_PLUGIN_DEV`，在「本地开发目录」安装，再从 `⌘K` 触发「记录一次」。检查计数能否在再次运行后保留。
+
 ---
 
 ## 2. 清单规范（`manifest.json` / `catalog.json`）
@@ -64,15 +76,15 @@ export function run(ctx: Files.Context): Files.Result {
 | `i18n` | 清单静态文案的多语言覆盖表（见第 4 节） | — |
 | `permissions` | 权限白名单：`files.metadata`、`files.read`、`files.write`、`store`、`collections`、`cache`、`secrets`、`events`、`vault`、`services`、`exec`、`network`、`storage.{smb,webdav,s3,vault}` | — |
 | `fields` / `labelKey` | 声明设置/连接表单字段（≤32 项）；`labelKey` 指定默认连接显示名字段 | 可选 `settings(ctx)` |
-| `actions` | 命令数组（`id`、`label`、`submenu` 无限级子菜单路径、`kind`、`slots`、`localities`、`multiple`、`extensions`、`background`、`threshold`） | `run(ctx)`（可选 `matches(ctx)`、`background(ctx)`） |
+| `actions` | 命令数组（最多 32 项，字段包括 `id`、`label`、`submenu`、`hotkey`、`kind`、`slots`、`localities`、`multiple`、`extensions`、`background`、`threshold`） | `run(ctx)`（可选 `matches(ctx)`、`background(ctx)`） |
 | `preview` | 接管预览的扩展名列表（如 `["cbz", "cbr", "cbt"]`） | `onOpen(ctx)`（可选 `match(ctx)`、`onBeforeClose(ctx)`、`onClose(ctx)`） |
-| `thumbnails` | 提供列表/网格封面缩略图的扩展名列表（如 `["psd", "psb", "ai", "indd"]`），返回 `data:image/(png\|jpeg\|webp);base64,...` 自动复用宿主缓存与 ETag | `onThumbnail(ctx)` |
-| `fileTypes` | 声明 ZimaOS 统一风格文件徽章图标（`extensions`、`label` ≤6 字符、`tone` 10 种内置色板） | — |
+| `thumbnails` | 提供列表/网格封面缩略图的扩展名列表（如 `["psd", "psb", "ai", "indd"]`），返回 `data:image/(png\|jpeg\|webp);base64,...` （URL ≤3 MiB），自动复用宿主缓存与 ETag | `onThumbnail(ctx)` |
+| `fileTypes` | 声明 ZimaOS 统一风格文件徽章图标（`extensions`、`label` ≤6 字节、`tone` 10 种内置色板） | — |
 | `page` | 侧栏「工作区」页面标题 | `page(ctx)` |
 | `events` | 订阅事件：`created`、`updated`、`moved`、`trashed`、`restored`、`jobCompleted`、`jobFailed`（需声明 `"events"` 权限） | `onEvent(ctx)` |
 | `provider` | 声明存储提供方（需且仅需声明一项 `storage.*` 权限） | `list(ctx)`、`read(ctx)` |
 
-可用槽位 `slots`：`menu`（右键菜单）、`selection`（多选操作栏）、`background`（空白处菜单）、`toolbar`（顶部工具栏）、`inspector`（详情面板）、`preview`（预览操作栏）、`result`（任务结果后续操作）、`settings`（设置页）、`page`（独立页面顶栏）。
+可用槽位 `slots`：`menu`（右键菜单）、`selection`（多选操作栏）、`background`（空白处菜单）、`toolbar`（顶部工具栏）、`inspector`（详情面板）、`preview`（预览操作栏）、`result`（任务结果后续操作）、`settings`（设置页）、`page`（独立页面顶栏）、`command`（命令面板）。
 
 ### 存储位置上下文模型（`ctx.location`、`item.ext` 与 `action.localities`）
 
@@ -122,7 +134,7 @@ export function run(ctx: Files.Context): Files.Result {
 
 ## 3. 官方标签体系（`tags`）
 
-为了保证插件市场分类统一、不出现杂乱自造标签，Files 由官方维护**精选标签白名单**（定义于 [plugins/i18n.go](i18n.go)）。插件在清单中通过 `tags` 从下列 ID 中选择 **1–4 个**（宿主在解析目录时强制校验，非法标签会拒绝加载）：
+为了保证插件市场分类统一、不出现杂乱自造标签，Files 由官方维护**精选标签白名单**（定义于 [plugins/i18n.go](i18n.go)）。插件在清单中通过 `tags` 从下列 ID 中选择 **1–4 个**（推荐填写。宿主允许省略，最多 4 个，非法或重复标签会拒绝加载）：
 
 | 标签 ID | 中文显示名 | English | 适用插件示例 |
 | --- | --- | --- | --- |
@@ -252,14 +264,15 @@ function fmtCopied(ctx: Files.Context, count: number) {
 
 | 接口 | 用途与关键特性 |
 | --- | --- |
-| `ctx.ui.list(spec)` | 可搜索列表（≤2000 项或 ≤64 组 `sections`），支持 `icon`、`tags`（≤6 个）、行内 `action`/`actions`、右侧分栏 `detail`、`empty` 空状态 |
+| `ctx.ui.list(spec)` | 可搜索列表（合计 ≤2000 项，≤64 组 `sections`），支持 `icon`、`tags`（≤6 个）、行内 `action`/`actions`、右侧分栏 `detail`、`empty` 空状态 |
 | `ctx.ui.detail(spec)` | 结构化详情页，支持 `subtitle`、`metadata`（≤48 项，含一键 `copy`、`tags`、原生 `progress: 0..100` 进度条）、`body`（≤256 KiB，`code: true`）与底部 `actions`（≤12 个，支持 `confirm`） |
 | `ctx.ui.form(spec)` | 受控表单（1–32 项，`text`/`password`/`textarea`/`number`/`checkbox`/`select`），提交后以 JSON 字符串传入 `ctx.input` |
 | `ctx.ui.grid(spec)` | 2–4 列指标/卡片网格（≤500 项），支持 `value`、`progress`、`tags`、`searchPlaceholder` |
+| `ctx.ui.media(spec)` | 图片、漫画、视频与音频预览；使用符合校验的宿主媒体地址或图片 data URL，最多 64 个 `slides` |
 | `ctx.ui.toast(title, tone?)` | 顶部通知条（`info` / `success` / `warning` / `danger`），所有视图均支持附带 `toast` |
-| `ctx.ui.prompt` / `table` / `message` / `copy` | 轻量兼容接口（如 `veracrypt` 使用 `ctx.ui.prompt(msg, true)` 收集检查口令） |
+| `ctx.ui.prompt` / `table` / `message` / `copy` | 轻量兼容接口（如 `ctx.ui.prompt(msg, true)` 收集单个口令） |
 
-- **固定图标（17 种）**：`file`、`folder`、`book`、`archive`、`clock`、`tag`、`key`、`link`、`check`、`alert`、`code`、`server`、`search`、`info`、`image`、`layers`、`film`、`palette`。
+- **结构化视图图标（19 种）**：`file`、`folder`、`book`、`archive`、`clock`、`tag`、`key`、`link`、`check`、`alert`、`code`、`server`、`search`、`info`、`image`、`layers`、`film`、`palette`、`book-open`。
 - **标签色阶（5 种）**：`neutral`、`accent`、`success`、`warning`、`danger`。
 - **宿主联动指令**：
   - `ActionItem.navigate?: string[]`：点击行内按钮或详情按钮直接跳转至本地目标目录并关闭弹窗；
@@ -275,11 +288,11 @@ function fmtCopied(ctx: Files.Context, count: number) {
 
 ### 受控写文件、二进制读取与媒体元信息
 
-- **受控写操作（需声明高危权限 `"files.write"`）**：仅在 `run` / `onOpen` / `page` 阶段可用，严格限制在当前本地目录且禁止写入 `.files-*` 内部路径：
+- **受控写操作（需声明高危权限 `"files.write"`）**：仅在 `run` / `onOpen` / `page` 阶段可用，严格限制在当前本地选区或目录且禁止写入 `.files-*` 内部路径：
   - `ctx.files.writeText(name, content, overwrite?)`（≤ 4 MiB UTF-8，原子落盘）
   - `ctx.files.writeBase64(name, base64OrDataUrl, overwrite?)`（≤ 16 MiB 解码后字节，支持 `data:...;base64,`）
   - `ctx.files.mkdir(name)` / `ctx.files.rename(index, newName)`（完整触发 `created` / `updated` / `moved` 文件事件）
-- **二进制读取与媒体探测（`"files.read"` / `"files.metadata"`）**：
+- **二进制读取与媒体探测（`"files.read"`）**：
   - `ctx.files.readBase64(index, offset?, length?)`（单次最多 2 MiB 分块 Base64 读取）
   - `ctx.files.mediaInfo(index)`（通过宿主 `ffprobe` 返回音视频编解码、分辨率、时长与字幕轨信息）
 
@@ -288,11 +301,14 @@ function fmtCopied(ctx: Files.Context, count: number) {
 ## 7. 后台任务机制（`background` 与 `ctx.jobs`）
 
 ### 插件任务入队
+
+`kind: "background"` 匹配空选区。交互式动作在前台完成确认后再显式入队，自动入队动作不能在前台接收非空 `input`。完整流程见 [多步流程与确认](../docs/plugin-hig.md#多步流程与确认)。
+
 满足以下任一条件即进入 `jobs.go` 异步任务队列（持久化在 `files_jobs`，最多 3 个并发槽位，单任务 30 分钟超时，支持取消与重试）：
 1. 清单 `action` 设置 `"background": true`；
 2. 清单 `action` 设置 `"threshold": 8388608`（任意选中文件达到阈值自动入队）；
 3. 导出 `background(ctx): boolean` 动态决定；
-4. 在交互式表单或确认步骤完成后，由 `run(ctx)` / `page(ctx)` 返回 `ctx.jobs.enqueue(input, label?)` 主动转入后台队列（解决「先选书单/相册/参数，再执行大文件流式上传」的交互闭环）。
+4. 在交互式表单或确认步骤完成后，由 `run(ctx)` / `page(ctx)` 返回 `ctx.jobs.enqueue(input, label?)` 主动转入后台队列（`input` 非空，最多 8192 字节）。
 
 ### 网络流式上传（`ctx.http.fetch`）
 拥有 `"network"` 权限的插件可通过 `ctx.http.fetch(url, options)` 直接流式上传当前选中的本地文件（需 `localFD` 能力，不接受绝对路径）：
@@ -310,7 +326,7 @@ export function background(ctx: Files.Context): boolean {
 export function run(ctx: Files.Context): Files.Result {
   const items: Files.ListItem[] = [];
   for (let i = 0; i < ctx.items.length; i++) {
-    if (ctx.jobs.cancelled()) break;
+    if (ctx.jobs.cancelled()) return {};
     ctx.jobs.report(Math.floor((100 * i) / ctx.items.length), ctx.items[i].name);
     const hash = ctx.files.hash(i);
     items.push({ title: ctx.items[i].name, subtitle: hash, icon: 'check', action: { label: '复制', copy: hash } });
@@ -337,8 +353,8 @@ export function run(ctx: Files.Context): Files.Result {
 | `ctx.cache.get/set/delete` | 临时缓存 ≤64 条，TTL `1..86400` 秒 |
 | `ctx.secrets.get/set/delete` | 加密机密 ≤64 条，需 `"secrets"` 权限与 `FILES_MASTER_KEY` |
 
-- 每条 JSON 值 ≤ **16 KiB**；单次调用内存上限 **64 MiB**、宿主回调 ≤ **512 次**、累计回调传输 ≤ **24 MiB**（声明 `files.write` 时为 **48 MiB**）。
-- `files.*` 仅接受 `ctx.items` 索引（最多选中 128 项），不接受绝对路径；`exec`（通过 `{fd}`/`{file}` 只读传参）与 `network`（仅 HTTPS 或本机回环 HTTP）需在清单声明并在安装弹窗中由管理员明确确认。
+- 存储键必须是合法 UTF-8 单段名且 ≤ **128 字节**。每条 JSON 值 ≤ **16 KiB**；单次调用内存上限 **64 MiB**、宿主回调 ≤ **512 次**、累计回调传输 ≤ **24 MiB**（声明 `files.write` 时为 **48 MiB**）。
+- 读取和重命名使用 `ctx.items` 的索引（最多选中 128 项），新建和写入使用当前目录中的单段名；`exec`（通过 `{fd}`/`{file}` 只读传参）与 `network`（仅 HTTPS 或本机回环 HTTP）需在清单声明并在安装弹窗中由管理员明确确认。
 - 卸载插件默认保留数据并锁定原来源，防止恶意换源窃取数据；如需换源，可在「已安装」底部显式清除保留数据。
 
 ---
@@ -358,8 +374,8 @@ extensions/
 ```
 
 1. 管理员在「设置 → 插件 → 来源」添加 `owner/repo` 或 `https://git.example.com/owner/repo`（自建站点需在 `FILES_PLUGIN_ORIGINS` 配置对应 origin 或 `*`）。
-2. 私有仓库可在安装/检查更新时填写一次性访问令牌（不落库）。
-3. 发布新版本只需递增 `version` 并推送，管理员点击「检查更新」→ 绿色「更新」按钮即可热升级。
+2. 公开仓库可免令牌读取；私有仓库在刷新该来源时和安装或更新脚本时填写请求用访问令牌（不落库）。
+3. 发布时递增 `version` 并推送。管理员点击「检查更新」刷新来源，宿主根据安装 `revision` 的变化提示更新。
 
 ### 方式二：集中式 `catalog.json` 目录（官方目录）
 

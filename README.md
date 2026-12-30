@@ -201,4 +201,5 @@ DATABASE_URL="postgres://user:pass@host:5432/files?sslmode=require" \
 ## 进阶与开源许可
 
 - 架构说明、接口契约与开发测试方式见 [docs/design.md](docs/design.md)、[docs/extension-runtime.md](docs/extension-runtime.md) 与 [plugins/](plugins/)；从源码自行构建可执行 `make build` / `make test`。
+- 插件入口选型、界面与发布评审见 [Files 插件人机界面与开发设计指南](docs/plugin-hig.md)。
 - 本项目基于 [GPL-3.0](LICENSE) 协议开源。
