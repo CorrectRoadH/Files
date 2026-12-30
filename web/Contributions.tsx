@@ -339,15 +339,12 @@ export function contributions(
     setPending(true);
     setError('');
     try {
-      const out = await invoke(
-        {
-          ...target,
-          hook: preview ? 'onOpen' : 'run',
-          input: preview && target.app.id === 'comic' && !input ? 'mode:single' : input || secret,
-          browse,
-        },
-        signal,
-      );
+      const comicOpen = preview && target.app.id === 'comic' && !input;
+      const call = { ...target, hook: preview ? 'onOpen' as const : 'run' as const, browse };
+      let out = await invoke({ ...call, input: comicOpen ? 'reader' : input || secret }, signal);
+      if (comicOpen && out.result.view?.media?.mode === 'scroll' && !out.result.view.media.src) {
+        out = await invoke({ ...call, input: 'mode:single' }, signal);
+      }
       if (signal.aborted) return;
       if (out.job) {
         setActive(underlying);
@@ -449,7 +446,7 @@ export function contributions(
     }
     void present(target);
   }
-  function Command(props: { target: Target; done?: () => void }) {
+  function Command(props: { target: Target; done?: () => void; appearance?: string }) {
     const [visible, setVisible] = createSignal(props.target.app.probe === false);
     createEffect(() => {
       const target = props.target;
@@ -479,7 +476,8 @@ export function contributions(
             );
           return (
             <button
-              class="contribution"
+              type="button"
+              class={props.appearance || 'contribution'}
               title={
                 hk()
                   ? `${props.target.app.name} (${formatKey(hk())})`
@@ -577,7 +575,17 @@ export function contributions(
     return (
       <Show
         when={props.nested}
-        fallback={<For each={targets()}>{(t) => <Command target={t} done={props.done} />}</For>}
+        fallback={
+          <For each={targets()}>
+            {(t, i) => (
+              <Command
+                target={t}
+                done={props.done}
+                appearance={props.slot === 'settings' ? (i() === 0 ? 'primary' : 'secondary') : undefined}
+              />
+            )}
+          </For>
+        }
       >
         <NestedActions targets={targets()} done={props.done} />
       </Show>
@@ -798,13 +806,16 @@ export function contributions(
                       }}
                       load={async (index, signal) => {
                         const out = await invoke(
-                          { ...target, hook: 'onOpen', input: 'p:' + index },
+                          { ...target, hook: 'onOpen', input: (media.comicPreferences ? 'image:' : 'p:') + index },
                           signal,
                         );
                         const image = out.result.view?.media;
                         if (!image?.src || (image.current ?? 0) !== index)
                           throw Error('无法读取漫画页');
                         return image.src;
+                      }}
+                      save={async (update, signal) => {
+                        await invoke({ ...target, hook: 'onOpen', input: JSON.stringify(update) }, signal);
                       }}
                     />
                   );
@@ -958,6 +969,7 @@ export function contributions(
     commands,
     hasSearchPlugins,
     runHotkeyAction,
+    revision,
     Actions,
     Dialog,
     Page,

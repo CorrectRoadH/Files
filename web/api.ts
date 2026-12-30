@@ -108,6 +108,7 @@ export type Session = {
   rights: Right[];
   restricted: boolean;
 };
+export type PluginStatus = { label: string; tone?: UITag['tone']; detail?: string };
 export type UITag = {
   text: string;
   tone?: 'neutral' | 'accent' | 'success' | 'warning' | 'danger';
@@ -208,7 +209,13 @@ export type UIMediaSlide = {
   width?: number;
   height?: number;
 };
+export type ComicPreferences = {
+  mode: 'scroll' | 'single' | 'spread';
+  direction: 'ltr' | 'rtl';
+  fit: 'page' | 'width' | 'height';
+};
 export type UIMediaView = {
+  comicPreferences?: ComicPreferences;
   title?: string;
   subtitle?: string;
   kind?: 'image' | 'comic' | 'video' | 'audio';

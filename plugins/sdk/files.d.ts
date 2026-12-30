@@ -138,6 +138,8 @@ declare namespace Files {
     | 'layers'
     | 'palette'
     | 'book-open';
+  type SettingsStatus = { label: string; tone?: TagTone; detail?: string };
+  type StatusHook = (ctx: Context) => SettingsStatus;
   type Tag = { text: string; tone?: TagTone };
   type ToastSpec = { title: string; tone?: ToastTone };
   type ActionItem = {
@@ -241,7 +243,13 @@ declare namespace Files {
     width?: number;
     height?: number;
   };
+  type ComicPreferences = {
+    mode: 'scroll' | 'single' | 'spread';
+    direction: 'ltr' | 'rtl';
+    fit: 'page' | 'width' | 'height';
+  };
   type MediaSpec = {
+    comicPreferences?: ComicPreferences;
     title?: string;
     subtitle?: string;
     kind?: 'image' | 'comic' | 'video' | 'audio';
@@ -400,7 +408,7 @@ declare namespace Files {
     /** Every index addresses ctx.items. No absolute paths are accepted. */
     files: {
       text(index: number): string;
-      hash(index: number): string;
+      hash(index: number, relativePath?: string[]): string;
       stat(index: number): {
         size: number;
         files: number;
@@ -412,7 +420,7 @@ declare namespace Files {
         total?: number;
         kind?: string;
       };
-      list(index: number): Entry[];
+      list(index: number, relativePath?: string[]): Entry[];
       archive(index: number): Entry[];
       ebook(index: number, chapter?: number): Result;
       comic(index: number, op: 'info'): ComicInfo;

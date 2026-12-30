@@ -459,11 +459,11 @@
       "api": 1,
       "id": "comic",
       "name": "漫画阅读器",
-      "description": "浏览并阅读 CBZ、CBR、CBT 漫画归档，提供封面缩略图、单页/条漫模式、键盘翻页、页码目录与阅读进度记忆。",
+      "description": "阅读 CBZ、CBR、CBT 漫画，保存进度、条漫或单页／双页模式、翻页方向及缩放偏好。",
       "icon": "image",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "file": "apps/comic/index.ts",
-      "sha256": "63f99db7bad708678a2848ace2110229adc20bcb861576f7e9b2acf306fdf9d1",
+      "sha256": "29edec80312fed8f9801335098f55a0b82122d7a73f549746f32d32f8f663780",
       "permissions": [
         "files.read",
         "store"
@@ -507,7 +507,7 @@
       "i18n": {
         "en": {
           "name": "Comic Reader",
-          "description": "Read CBZ, CBR, and CBT comic archives with cover thumbnails, single-page/webtoon modes, keyboard navigation, and saved progress."
+          "description": "Read CBZ, CBR, and CBT comics with saved progress, continuous or single/spread layouts, reading direction, and zoom preferences."
         }
       }
     },
@@ -752,11 +752,11 @@
       "api": 1,
       "id": "duplicates",
       "name": "重复文件查找",
-      "description": "对选中的多个文件先按大小快筛，再以 SHA-256 精确分组，列出重复项、可释放空间并一键跳转所在目录。",
+      "description": "扫描文件夹或选中的多个文件，按大小快筛并用 SHA-256 精确分组，查看重复项及可释放空间。",
       "icon": "layers",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "file": "apps/duplicates/index.ts",
-      "sha256": "db53cb73690046d40fa11c9689fff5bf8c7921c387d2b22c89efeb921dccd395",
+      "sha256": "0da75254e667087d8390a3e92601639e1a68b822c8fd33f37893ae00f934574e",
       "permissions": [
         "files.read"
       ],
@@ -769,6 +769,14 @@
             "selection"
           ],
           "multiple": true
+        },
+        {
+          "id": "scan-directory",
+          "label": "查找文件夹中的重复文件",
+          "kind": "directory",
+          "slots": [
+            "menu"
+          ]
         }
       ],
       "tags": [
@@ -778,9 +786,10 @@
       "i18n": {
         "en": {
           "name": "Duplicate Finder",
-          "description": "Quick-filter selected files by size, then group exact duplicates by SHA-256.",
+          "description": "Scan a folder or selected files and group exact duplicates by size and SHA-256.",
           "actions": {
-            "scan": "Scan Duplicates"
+            "scan": "Scan Duplicates",
+            "scan-directory": "Find Duplicates in Folder"
           }
         }
       }

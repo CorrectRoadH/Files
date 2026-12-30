@@ -293,6 +293,12 @@ func validateMedia(m *sdk.MediaView) error {
 	if m.Src != "" && !validMediaURL(m.Src, 10<<20) {
 		return ErrInvalid
 	}
+	if p := m.ComicPreferences; p != nil && (m.Kind != "comic" ||
+		!slices.Contains([]string{"scroll", "single", "spread"}, p.Mode) ||
+		!slices.Contains([]string{"ltr", "rtl"}, p.Direction) ||
+		!slices.Contains([]string{"page", "width", "height"}, p.Fit)) {
+		return ErrInvalid
+	}
 	if len(m.Slides) > 64 {
 		return ErrInvalid
 	}

@@ -595,7 +595,7 @@ func (s *server) library(w http.ResponseWriter, r *http.Request, a account) {
 		}
 		result(w, true, e)
 	case "zip":
-		if a.Conservative() || len(in.Paths) == 0 || len(in.Paths) > 500 {
+		if len(in.Paths) == 0 || len(in.Paths) > 500 {
 			httpx.Deny(w)
 			return
 		}
@@ -609,16 +609,7 @@ func (s *server) library(w http.ResponseWriter, r *http.Request, a account) {
 				return
 			}
 		}
-		attachment(w, "Files.zip")
-		w.Header().Set("Content-Type", "application/zip")
-		out := &zipResponse{ResponseWriter: w}
-		if e := library.Zip(ctx, root, in.Paths, out); e != nil {
-			if out.sent {
-				panic(http.ErrAbortHandler)
-			}
-			w.Header().Del("Content-Disposition")
-			result(w, nil, e)
-		}
+		a.streamZip(w, ctx, in.Paths, "Files.zip")
 	default:
 		httpx.Fail(w, 404, "未知操作")
 	}
@@ -918,6 +909,20 @@ type zipResponse struct {
 
 func (z *zipResponse) Write(b []byte) (int, error) { z.sent = true; return z.ResponseWriter.Write(b) }
 
+func (a account) streamZip(w http.ResponseWriter, ctx context.Context, paths [][]string, name string) {
+	attachment(w, name)
+	w.Header().Set("Content-Type", "application/zip")
+	out := &zipResponse{ResponseWriter: w}
+	allow := func(path []string) bool { return a.allow(path, "download") }
+	if e := library.ZipAllowed(ctx, a.local.root, paths, out, allow); e != nil {
+		if out.sent {
+			panic(http.ErrAbortHandler)
+		}
+		w.Header().Del("Content-Disposition")
+		result(w, nil, e)
+	}
+}
+
 func (s *server) media(w http.ResponseWriter, r *http.Request) {
 	a, ok := s.authenticate(w, r)
 	if !ok {
@@ -940,6 +945,12 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 	if !a.allow(path, "download") {
 		httpx.Deny(w)
 		return
+	}
+	if r.PathValue("action") == "download" {
+		if entry, err := a.local.stat(path); err == nil && entry.Directory {
+			a.streamZip(w, r.Context(), [][]string{path}, entry.Name+".zip")
+			return
+		}
 	}
 	f, item, e := a.local.open(path)
 	if e != nil {
@@ -1116,6 +1127,7 @@ func (s *server) pluginThumbnail(ctx context.Context, a account, locale string, 
 	res, err := prog.Call(callCtx, req, s.services(a, app.ID, req, data, nil, app.Revision))
 	if err != nil || res.Thumbnail == "" {
 		if err != nil {
+			logPluginFailure(err)
 			return nil, "", err
 		}
 		return nil, "", plugins.ErrInvalid

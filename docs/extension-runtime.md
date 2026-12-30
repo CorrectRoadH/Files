@@ -217,3 +217,33 @@ the selected read-only file or directory. Standard input carries one JSON object
 and credentials belong outside FILES_ROOT. The adapter enforces its own operation
 policy. Only explicitly submitted choices can authorize outbound delivery. No
 service may process downloaded code, accept an unscoped path, or log input.
+
+## Plugin settings status
+
+An enabled plugin may export `status(ctx): SettingsStatus` to show its current
+connection or authorization state. Return a short `label`, an optional
+`TagTone`, and optional explanatory `detail`. Keep all three safe to show to
+the administrator. The host calls the hook on demand through the revision-bound
+provider settings endpoint, with a two-second deadline and read-only access to
+declared plugin data. Use local authorization records for this check. For example:
+
+```ts
+export function status(ctx: Files.Context): Files.SettingsStatus {
+  return ctx.store.get('authorized')
+    ? { label: '已授权', tone: 'success' }
+    : { label: '未授权', tone: 'warning', detail: '请在账号与操作中完成授权。' };
+}
+```
+
+Avoid putting credential values in status text. The server reports a classified
+failure and a host-written explanation in development mode, without including
+JavaScript exception messages or credential values.
+
+Remote provider settings are available in the sidebar. Tool settings and
+settings actions are available from the installed plugin list. The existing
+`#/settings/<plugin>` route opens either kind.
+
+`files.list(index, relativePath?)` and `files.hash(index, relativePath?)` can
+address descendants of a selected local directory. Relative paths are segment
+arrays. Files checks the selected directory's revision and validates the
+descendant against the account root and access rules on each call.

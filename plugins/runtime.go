@@ -41,6 +41,26 @@ var errScript = errors.New("插件执行失败，请检查版本、权限和输�
 var ErrDenied = errors.New("插件没有此权限")
 var ErrMissing = errors.New("插件没有对应的处理函数")
 
+// HookFailure carries validated manifest identifiers, never plugin exception text.
+type HookFailure struct {
+	Plugin, Hook, Action string
+	Err                  error
+}
+
+func (e *HookFailure) Error() string { return e.Err.Error() }
+func (e *HookFailure) Unwrap() error { return e.Err }
+
+type diagnosticError struct {
+	cause  error
+	reason string
+}
+
+func (e diagnosticError) Error() string      { return e.cause.Error() }
+func (e diagnosticError) Unwrap() error      { return e.cause }
+func (e diagnosticError) SafeReason() string { return e.reason }
+
+func IsScriptError(err error) bool { return errors.Is(err, errScript) }
+
 func compile(ctx context.Context, p Package, code string) (prog *Program, err error) {
 	if len(code) == 0 || len(code) > MaxScript || !utf8.ValidString(code) || strings.ContainsRune(code, 0) || Digest(code) != p.SHA256 {
 		return nil, invalid
@@ -90,7 +110,13 @@ func compile(ctx context.Context, p Package, code string) (prog *Program, err er
 		required = append(required, "onSearch")
 	}
 	if len(required) == 0 && len(p.Fields) == 0 {
-		return nil, invalid
+		h, e := mod.Hook("status")
+		if e != nil {
+			return nil, invalid
+		}
+		if ok, e := rt.Has(h); e != nil || !ok {
+			return nil, invalid
+		}
 	}
 	for _, name := range required {
 		h, e := mod.Hook(name)
@@ -124,6 +150,14 @@ func (p *Program) Has(name string) bool {
 }
 
 func (p *Program) allowed(group, method, hook string) bool {
+	if hook == "status" {
+		switch group {
+		case "store", "cache", "secrets", "collections":
+			return (method == "get" || method == "keys" || method == "list") && slices.Contains(p.manifest.Permissions, group)
+		default:
+			return false
+		}
+	}
 	switch group {
 	case "ui":
 		return true
@@ -162,6 +196,18 @@ func (p *Program) allowed(group, method, hook string) bool {
 }
 
 func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out sdk.Result, err error) {
+	defer func() {
+		if err != nil {
+			action := ""
+			for _, declared := range p.manifest.Actions {
+				if declared.ID == req.Action {
+					action = declared.ID
+					break
+				}
+			}
+			err = &HookFailure{Plugin: p.manifest.ID, Hook: req.Hook, Action: action, Err: err}
+		}
+	}()
 	if ctx.Err() != nil {
 		return out, ctx.Err()
 	}
@@ -289,7 +335,17 @@ func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out
 		if cause != nil {
 			return out, cause
 		}
-		return out, errScript
+		return out, diagnosticError{errScript, "JavaScript 钩子执行异常"}
+	}
+	if req.Hook == "status" {
+		var status sdk.SettingsStatus
+		if rt.UnmarshalWith(v, &status, moejs.DecodeOptions{MaxBytes: 4096, MaxNodes: 32}) != nil ||
+			!validText(status.Label, 64) || !slices.Contains(uiTones, status.Tone) ||
+			(status.Detail != "" && !validText(status.Detail, 512)) {
+			return out, diagnosticError{ErrInvalid, "status 必须返回有效的 label、tone 和 detail"}
+		}
+		out.Status = &status
+		return out, nil
 	}
 	if v.IsUndefined() || v.IsNull() {
 		return out, nil
@@ -305,8 +361,9 @@ func (p *Program) Call(ctx context.Context, req sdk.Request, bridge Bridge) (out
 		return out, nil
 	}
 	if e = rt.UnmarshalWith(v, &out, opts); e != nil {
-		return sdk.Result{}, errScript
+		return sdk.Result{}, diagnosticError{errScript, "JavaScript 钩子的返回值不符合 SDK 格式"}
 	}
+	out.Status = nil
 	if len(out.Entries) > 10000 || len(out.Rows) > 10000 || len(out.Choices) > 128 || len(out.Title) > 256 || len(out.Prompt) > 1024 || len(out.Columns) > 64 {
 		return sdk.Result{}, ErrInvalid
 	}

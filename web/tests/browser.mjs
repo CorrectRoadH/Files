@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { createServer as portProbe } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -68,7 +68,7 @@ function sourceServer(t, dir) {
         const version = fixture.version;
         const path = 'counter/' + version + '.ts';
         const code =
-          "export function run(ctx: Files.Context) { if (ctx.action === 'ui') { if (!ctx.input) return ctx.ui.list({ title: '组件库验收', searchPlaceholder: '搜索演示项…', items: [{ title: 'Alpha', subtitle: '第一项', icon: 'tag', tags: [{ text: '核心', tone: 'accent' }], action: { label: '打开表单', value: 'form' } }, { title: 'Beta', subtitle: '第二项', icon: 'file' }] }); if (ctx.input === 'form') return ctx.ui.form({ title: '填写备注', fields: [{ id: 'note', label: '内容', type: 'text', defaultValue: '初始内容', required: true }], submitLabel: '提交表单' }); const data = JSON.parse(ctx.input); return ctx.ui.detail({ title: '提交结果', metadata: [{ label: '内容', value: data.note, copy: true }], toast: { title: '表单已提交', tone: 'success' } }); } const n=(ctx.store.get<number>('count') || 0)+1; ctx.store.set('count',n); return ctx.ui.message('v" +
+          "export function status(ctx: Files.Context): Files.SettingsStatus { return ctx.store.get('authorized') ? { label: '已授权', tone: 'success', detail: '测试账号已连接' } : { label: '未授权', tone: 'warning' }; } export function run(ctx: Files.Context) { if (ctx.action === 'authorize') { ctx.store.set('authorized', true); return { refresh: true }; } if (ctx.action === 'ui') { if (!ctx.input) return ctx.ui.list({ title: '组件库验收', searchPlaceholder: '搜索演示项…', items: [{ title: 'Alpha', subtitle: '第一项', icon: 'tag', tags: [{ text: '核心', tone: 'accent' }], action: { label: '打开表单', value: 'form' } }, { title: 'Beta', subtitle: '第二项', icon: 'file' }] }); if (ctx.input === 'form') return ctx.ui.form({ title: '填写备注', fields: [{ id: 'note', label: '内容', type: 'text', defaultValue: '初始内容', required: true }], submitLabel: '提交表单' }); const data = JSON.parse(ctx.input); return ctx.ui.detail({ title: '提交结果', metadata: [{ label: '内容', value: data.note, copy: true }], toast: { title: '表单已提交', tone: 'success' } }); } const n=(ctx.store.get<number>('count') || 0)+1; ctx.store.set('count',n); return ctx.ui.message('v" +
           version +
           " / '+n); }";
         files.set(path, code);
@@ -81,7 +81,12 @@ function sourceServer(t, dir) {
           version,
           file: path,
           sha256: digest(code),
+          fields: [
+            { key: 'prefix', label: '前缀', type: 'text', default: '默认前缀' },
+            { key: 'suffix', label: '后缀', type: 'text', default: '' },
+          ],
           actions: [
+            { id: 'authorize', label: '授权测试账号', slots: ['settings'], kind: 'background' },
             { id: 'count', label: '累计次数', slots: ['toolbar'], kind: 'background' },
             { id: 'ui', label: '组件库演示', slots: ['toolbar'], kind: 'background' },
           ],
@@ -245,7 +250,30 @@ test(
     }
     assert.deepEqual(fixture.requests, [fixture.smb.file, 'counter/1.0.0.ts']);
 
+    assert.equal(await button(page.locator('aside'), '本机计数器 设置').count(), 0);
+    await tab(/已安装/);
+    await click('设置', installed('本机计数器'));
+    await page.waitForURL(/#\/settings\/counter$/);
+    await page.getByText('未授权', { exact: true }).waitFor();
+    await click('授权测试账号', page.getByRole('region', { name: '账号与操作' }));
+    await page.getByText('测试账号已连接', { exact: true }).waitFor();
+    const prefix = page.getByLabel('前缀');
+    await prefix.fill('自定义前缀');
+    await page.getByLabel('后缀').fill('自定义后缀');
+    await click('保存设置');
+    await page.getByText('设置已保存', { exact: true }).waitFor();
+    await click('恢复默认');
+    assert.equal(await prefix.inputValue(), '默认前缀');
+    assert.equal(await page.getByLabel('后缀').inputValue(), '');
+    await click('保存设置');
+    await page.getByText('设置已保存', { exact: true }).waitFor();
+    await page.reload();
+    await page.waitForURL(/#\/settings\/counter$/);
+    await page.getByText('已授权', { exact: true }).waitFor();
+    assert.equal(await prefix.inputValue(), '默认前缀');
+
     await click('SMB 共享 设置');
+    assert.equal(await page.getByText('设置已保存', { exact: true }).count(), 0);
     await page.getByLabel('显示名称').fill('测试 NAS');
     const connect = await button(page, '连接并浏览').boundingBox();
     assert.ok(connect && connect.y + connect.height <= page.viewportSize().height);
@@ -360,6 +388,7 @@ test(
     await button(counter, '启用').waitFor();
     fixture.version = '1.0.1';
     await click('检查更新');
+    await button(page.locator('aside'), '插件').locator('b').getByText('1', { exact: true }).waitFor();
     await click('更新至 1.0.1', counter);
     assert.equal(fixture.requests.length, 2);
     fixture.corrupt = true;
@@ -438,11 +467,81 @@ test(
     assert.ok(readFileSync(join(root, 'resume.bin')).equals(bytes));
     await click('关闭', page.locator('dialog'));
 
+    fixture.readers = ['duplicates'];
+    await click('插件');
+    await click('检查更新');
+    await tab('插件市场');
+    await click('安装', card('重复文件查找'));
+    await click('下载并安装');
+    await page.locator('dialog').waitFor({ state: 'hidden' });
+
+    const folderName = '资料夹';
+    mkdirSync(join(root, folderName, 'nested'), { recursive: true });
+    writeFileSync(join(root, folderName, '原件.txt'), 'duplicate content');
+    writeFileSync(join(root, folderName, '.included'), 'hidden user data');
+    writeFileSync(join(root, folderName, 'nested', '副本.txt'), 'duplicate content');
+    symlinkSync('../resume.bin', join(root, folderName, 'skip-link'));
+    await click('本地文件', page.locator('aside'));
+    await click('显示');
+    await page.getByTitle('分栏视图').click();
+    await page.keyboard.press('Escape');
+    await click(folderName);
+    await click('nested');
+    const menu = page.getByRole('menu');
+    const sideFolder = button(page.locator('.path-column'), folderName);
+    await sideFolder.click({ button: 'right' });
+    for (const name of ['下载', '打开', '复制', '重命名', '收藏', '详细信息', '移入回收站']) {
+      await button(menu, name).waitFor();
+    }
+    const download = page.waitForEvent('download');
+    await click('下载', menu);
+    const directoryZip = await download;
+    assert.equal(directoryZip.suggestedFilename(), folderName + '.zip');
+    const directoryZipPath = join(dir, 'directory.zip');
+    await directoryZip.saveAs(directoryZipPath);
+    assert.match(execFileSync('unzip', ['-t', directoryZipPath], { encoding: 'utf8' }), /No errors detected/);
+    const entries = execFileSync('unzip', ['-Z1', directoryZipPath], { encoding: 'utf8' });
+    assert.equal(entries.trim().split('\n').length, 5);
+    assert.match(entries, /\.included$/m);
+    assert.doesNotMatch(entries, /skip-link/);
+
+    await sideFolder.click({ button: 'right' });
+    const scanResponse = page.waitForResponse((response) =>
+      response.url().endsWith('/plugins/invoke') && response.request().postDataJSON()?.hook === 'run',
+    );
+    await click('查找文件夹中的重复文件', menu);
+    const scan = await (await scanResponse).json();
+    assert.ok(scan.job, JSON.stringify(scan));
+    await click('后台任务', page.locator('aside'));
+    await click('查看结果');
+    await page.locator('dialog').getByText('副本.txt', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+
+    await click('本地文件', page.locator('aside'));
+    for (const name of [folderName, 'resume.bin']) {
+      await page.getByRole('checkbox', { name: '选择 ' + name, exact: true }).click();
+    }
+    const multiple = page.waitForEvent('download');
+    await click('下载', page.getByRole('toolbar', { name: '批量操作' }));
+    const multiZip = await multiple;
+    assert.equal(multiZip.suggestedFilename(), 'Files.zip');
+    const multiZipPath = join(dir, 'selection.zip');
+    await multiZip.saveAs(multiZipPath);
+    assert.match(execFileSync('unzip', ['-t', multiZipPath], { encoding: 'utf8' }), /No errors detected/);
+
+    mkdirSync(join(root, 'Team', 'shared', 'private'), { recursive: true });
+    writeFileSync(join(root, 'Team', 'shared', 'public.txt'), 'public');
+    writeFileSync(join(root, 'Team', 'shared', 'private', 'secret.txt'), 'private');
     const memberNewPassword = randomBytes(18).toString('hex');
     assert.equal(
       (
         await api('admin/create', {
-          account: { user: 'member', root: ['Team'], grants: ['read', 'download'] },
+          account: {
+            user: 'member',
+            root: ['Team'],
+            grants: ['read', 'download'],
+            rules: [{ path: ['shared', 'private'], deny: ['download'] }],
+          },
           password,
         })
       ).status,
@@ -459,6 +558,7 @@ test(
     await page.setViewportSize({ width: 390, height: 844 });
     await click('打开侧栏');
     await click('插件');
+    await tab('插件市场');
     await card('本机计数器').waitFor();
     assert.ok(
       await page.evaluate(() => document.querySelector('main').scrollWidth <= window.innerWidth),
@@ -476,6 +576,14 @@ test(
       (await api('jobs/submit', { operation: 'trash', paths: [['note.txt']] })).status,
       403,
     );
+
+    const memberArchive = await page.request.get(url + '/api/media/download', {
+      params: { path: JSON.stringify(['shared']) },
+    });
+    assert.equal(memberArchive.status(), 200);
+    const memberZip = join(dir, 'member.zip');
+    writeFileSync(memberZip, await memberArchive.body());
+    assert.equal(execFileSync('unzip', ['-Z1', memberZip], { encoding: 'utf8' }), 'shared/\nshared/public.txt\n');
 
     // Non-admin member rooted at Team must only see files under Team in Cmd+K search.
     await page.setViewportSize({ width: 1366, height: 860 });
@@ -839,8 +947,24 @@ test('ebook and continuous comic readers render and restore progress', { timeout
   await strip.waitFor({ state: 'hidden' });
   await button(page, 'volume.cbz').click();
   await page.locator('.comic-position[aria-valuetext="8 / 20"]').waitFor();
+  await page.getByLabel('阅读模式').selectOption('spread');
+  await page.locator('.comic-position').fill('8');
+  await page.getByLabel('翻页方向').selectOption('rtl');
+  await page.getByLabel('缩放').selectOption('width');
+  await page.locator('.comic-spread[dir=rtl]').getByAltText('第 9 页', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
-  await strip.waitFor({ state: 'hidden' });
+  await page.locator('dialog').waitFor({ state: 'hidden' });
+  await button(page, 'volume.cbz').click();
+  await page.locator('.comic-paged[data-fit=width] .comic-spread[dir=rtl]').waitFor();
+  assert.equal(await page.getByLabel('阅读模式').inputValue(), 'spread');
+  assert.equal(await page.getByLabel('翻页方向').inputValue(), 'rtl');
+  assert.equal(await page.getByLabel('缩放').inputValue(), 'width');
+  const position = page.locator('.comic-position');
+  assert.equal(await position.getAttribute('aria-valuetext'), '8 / 20');
+  await page.locator('.comic-paged').press('ArrowLeft');
+  assert.equal(await position.getAttribute('aria-valuetext'), '10 / 20');
+  await page.keyboard.press('Escape');
+  await page.locator('dialog').waitFor({ state: 'hidden' });
 });
 
 test('task history filters, retries selected jobs and clears only completed records', { timeout: 35000 }, async (t) => {

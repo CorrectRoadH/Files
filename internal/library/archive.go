@@ -445,17 +445,22 @@ func isPrecompressedZipExt(name string) bool {
 }
 
 func Zip(ctx context.Context, root *os.Root, paths [][]string, out io.Writer) error {
+	return ZipAllowed(ctx, root, paths, out, valid)
+}
+
+// ZipAllowed streams the selected paths and skips descendants rejected by allow.
+func ZipAllowed(ctx context.Context, root *os.Root, paths [][]string, out io.Writer, allow func([]string) bool) error {
 	if len(paths) == 0 || len(paths) > maxEntries {
 		return errUnsafe
 	}
 	zw := zip.NewWriter(out)
-	limits := archiveLimits{seen: make(map[string]entryKind)}
+	limits := archiveLimits{seen: make(map[string]entryKind), ignoreSize: true}
 	remaining := 100000
 	for _, parts := range paths {
-		if len(parts) == 0 {
+		if len(parts) == 0 || !allow(parts) {
 			return errUnsafe
 		}
-		f, err := open(ctx, root, parts)
+		f, err := openLocal(ctx, root, parts)
 		if err != nil {
 			return err
 		}
@@ -490,7 +495,7 @@ func Zip(ctx context.Context, root *os.Root, paths [][]string, out io.Writer) er
 			err = write(parts, f, info)
 		}
 		if err == nil && info.IsDir() {
-			err = walk(ctx, f, parts, &remaining, nil, write)
+			err = walk(ctx, f, parts, &remaining, allow, write)
 		}
 		f.Close()
 		if err != nil {

@@ -43,7 +43,7 @@ import {
   type Session,
 } from './api';
 import { Modal } from './ui';
-import Catalog from './Catalog';
+import Catalog, { type Source, type Tab } from './Catalog';
 import PluginSettings, { type Remote } from './PluginSettings';
 import { contributions, type ActionLocation, type PaletteCommand } from './Contributions';
 import { Browser, entryKind, type EntryKind, type GroupBy } from './Browser';
@@ -103,7 +103,7 @@ type Dialog =
 type Focus = {
   kind: Dialog;
   items: Entry[];
-  trashPath?: string[];
+  directory?: string[];
   uploads?: UploadFile[];
   destination?: string[];
   vaultLocation?: Connection;
@@ -202,6 +202,14 @@ export default function Workspace(props: {
   const [notice, setNotice] = createSignal('');
   const [jobs, setJobs] = createSignal<Job[]>([]);
   const [uploadBusy, setUploadBusy] = createSignal(false);
+  const [pluginSources, setPluginSources] = createSignal<Source[]>([]);
+  const [catalogTab, setCatalogTab] = createSignal<Tab>('插件市场');
+  let lastCatalogCheck = 0;
+  const pluginUpdates = () => props.session.apps.filter((app) =>
+    pluginSources().some((source) => source.packages.some((pkg) =>
+      pkg.source === app.source && pkg.id === app.id && pkg.update,
+    )),
+  ).length;
 
   const local = () => view() === 'local';
   const files = () => local() || view() === 'remote';
@@ -405,11 +413,11 @@ export default function Workspace(props: {
     if (location.hash.startsWith('#/open/'))
       history.replaceState(null, '', '#/browse/' + scoped(path()));
   }
-  function dialog(kind: Dialog, items: Entry[] = []) {
+  function dialog(kind: Dialog, items: Entry[] = [], directory?: string[]) {
     setMenu();
     setAdd(false);
     setSidebar(false);
-    setFocus({ kind, items });
+    setFocus({ kind, items, directory });
   }
   function pick(entry: Entry, event?: MouseEvent) {
     if (event?.shiftKey && anchor) {
@@ -469,6 +477,9 @@ export default function Workspace(props: {
     if (page === 'jobs') void loadJobs();
   }
   function configure(id: string, connection = '') {
+    if (!props.session.providers.find((provider) => provider.id === id)?.manifest?.provider) {
+      setCatalogTab('已安装');
+    }
     navigate('settings', id, connection);
   }
   function connected(next: Remote, rows: Entry[]) {
@@ -681,11 +692,11 @@ export default function Workspace(props: {
       directory ? '' : parts.at(-1) || '',
     );
   }
-  function download(entry: Entry) {
+  function download(entry: Entry, directory = path()) {
     if (local()) {
       const a = document.createElement('a');
-      a.href = mediaURL('download', pathOf(entry));
-      a.download = entry.name;
+      a.href = mediaURL('download', [...directory, entry.name]);
+      a.download = entry.directory ? entry.name + '.zip' : entry.name;
       a.click();
       return;
     }
@@ -699,8 +710,8 @@ export default function Workspace(props: {
     a.download = entry.name;
     a.click();
   }
-  function downloadMany(items: Entry[]) {
-    items.forEach(download);
+  function downloadMany(items: Entry[], directory = path()) {
+    items.forEach((item) => download(item, directory));
   }
   function currentLocation(): ActionLocation {
     const r = remote();
@@ -775,11 +786,11 @@ export default function Workspace(props: {
       openEntryDefault(entry);
     });
   }
-  function zip(items: Entry[]) {
+  function zip(items: Entry[], directory = path()) {
     setMenu();
     void run(async (signal) => {
       const blob = await (
-        await request('library/zip', { paths: items.map(pathOf) }, signal)
+        await request('library/zip', { paths: items.map((entry) => [...directory, entry.name]) }, signal)
       ).blob();
       if (!signal.aborted) saveAs(blob, 'Files.zip');
     });
@@ -982,8 +993,8 @@ export default function Workspace(props: {
     }
   }
 
-  function copyItems(items: Entry[], move: boolean) {
-    setClipboard({ items, directory: path(), move, source: currentClipboardSource() });
+  function copyItems(items: Entry[], move: boolean, directory = path()) {
+    setClipboard({ items, directory, move, source: currentClipboardSource() });
     setMenu();
     notify((move ? '已剪切 ' : '已复制 ') + items.length + ' 项，可在目标文件夹粘贴');
   }
@@ -1383,12 +1394,12 @@ export default function Workspace(props: {
     if (preview()?.url) URL.revokeObjectURL(preview()!.url!);
   });
 
-  function copyPaths(items: Entry[]) {
+  function copyPaths(items: Entry[], directory = path()) {
     const formatOne = (segs: string[]) =>
       local()
         ? '/' + segs.join('/')
         : [remote()?.location.label || rootLabel(), ...segs].filter(Boolean).join('/');
-    const paths = items.length ? items.map((e) => formatOne(pathOf(e))) : [formatOne(path())];
+    const paths = items.length ? items.map((e) => formatOne([...directory, e.name])) : [formatOne(directory)];
     const text = paths.join('\n');
     const fallbackCopy = () => {
       const ta = document.createElement('textarea');
@@ -1421,7 +1432,7 @@ export default function Workspace(props: {
     }
   }
 
-  const menuCtx: MenuContext = {
+  const menuContext = (directory = path): MenuContext => ({
     local,
     writable,
     vaultEnabled,
@@ -1431,17 +1442,17 @@ export default function Workspace(props: {
     restricted: () => !!props.session.restricted,
     separate: () => prefs().separate,
     hasClipboard: () => !!clipboard(),
-    path,
-    pathOf,
+    path: directory,
+    pathOf: (entry) => [...directory(), entry.name],
     isFavorite,
     closeMenu: () => setMenu(),
-    openDialog: (kind, items = []) => dialog(kind, items),
-    openFolder: (dir) => void list(dir),
-    trashFolder: (entry, dir) => {
-      setMenu();
-      setFocus({ kind: 'trash', items: [entry], trashPath: dir });
+    openDialog: (kind, items = []) => dialog(kind, items, directory()),
+    openEntry: (entry) => {
+      if (entry.directory) {
+        setMenu();
+        void list([...directory(), entry.name]);
+      } else void openEntry(entry);
     },
-    openEntry: (entry) => void openEntry(entry),
     openEntryDefault,
     editEntry,
     mountedVaultFor,
@@ -1460,36 +1471,40 @@ export default function Workspace(props: {
       if (clipboard()) void transfer(clipboard()!, path(), currentRemoteTarget()).catch(alert);
     },
     reload,
-    zip,
-    downloadMany,
-    copyItems,
-    copyPaths,
+    zip: (items) => zip(items, directory()),
+    downloadMany: (items) => downloadMany(items, directory()),
+    copyItems: (items, move) => copyItems(items, move, directory()),
+    copyPaths: (items) => copyPaths(items, directory()),
     star,
     renderExtensions: (slot, items, nested) => (
       <ext.Actions
         slot={slot}
         items={items}
-        directory={path()}
+        directory={directory()}
         location={currentLocation()}
         nested={nested}
         done={() => setMenu()}
       />
     ),
-  };
+  });
+  const menuCtx = menuContext();
 
   function DialogContent(p: { kind: Dialog }) {
     const current = () => focus();
     const items = () => current()?.items || [];
+    const directory = () => current()?.directory ?? path();
     const entry = () => {
       const item = items()[0];
       if (!item) return undefined;
-      return local() ? entries().find((e) => e.name === item.name) || item : item;
+      return local() && same(directory(), path())
+        ? entries().find((e) => e.name === item.name) || item
+        : item;
     };
     const mode = p.kind;
     const [problem, setProblem] = createSignal('');
     const openPath = () => {
       const e = entry();
-      return e ? pathOf(e) : path();
+      return e ? [...directory(), e.name] : directory();
     };
     const extra = (slot: 'inspector' | 'preview') => (
       <div class="actions">
@@ -1499,7 +1514,7 @@ export default function Workspace(props: {
               <ArrowDownToLine />
             </button>
           </Show>
-          <ext.Actions slot={slot} items={entry() ? [entry()!] : []} directory={path()} />
+          <ext.Actions slot={slot} items={entry() ? [entry()!] : []} directory={directory()} />
         </Show>
       </div>
     );
@@ -1791,7 +1806,7 @@ export default function Workspace(props: {
             allowUnchanged={mode === 'new'}
             close={() => closeDialog()}
             submit={async (name) => {
-              const next = [...path(), name];
+              const next = [...directory(), name];
               if (isWritableRemote()) {
                 const r = remote()!;
                 const base = { id: r.location.id, revision: r.provider.revision };
@@ -1856,6 +1871,10 @@ export default function Workspace(props: {
                         : f,
                     ),
                   });
+                }
+                if (oldPath.every((part, i) => path()[i] === part)) {
+                  await list([...next, ...path().slice(oldPath.length)]);
+                  return;
                 }
               }
               reload();
@@ -2074,7 +2093,7 @@ export default function Workspace(props: {
             close={() => closeDialog()}
             onChoose={(dest, target) =>
               transfer(
-                { items: items(), directory: path(), move: mode === 'move', source: src },
+                { items: items(), directory: directory(), move: mode === 'move', source: src },
                 dest,
                 target || fixed,
               )
@@ -2083,7 +2102,7 @@ export default function Workspace(props: {
         );
       }
       case 'trash': {
-        const trashPath = current()?.trashPath;
+        const trashPath = same(directory(), path()) ? undefined : openPath();
         return (
           <Modal title="移入回收站" onClose={() => closeDialog()}>
             <div class="stack">
@@ -2113,7 +2132,7 @@ export default function Workspace(props: {
                         notify('已加入后台任务');
                         void loadJobs();
                       } else {
-                        const target = trashPath ?? openPath();
+                        const target = openPath();
                         await json('providers/local/trash', { path: target });
                         if (
                           prefs().favorites.some(
@@ -2300,6 +2319,7 @@ export default function Workspace(props: {
         favorites={prefs().favorites}
         locationIcons={prefs().locationIcons}
         activeJobs={activeJobs().length}
+        pluginUpdates={pluginUpdates()}
         sidebarOpen={sidebar()}
         theme={prefs().theme || 'system'}
         onCloseMobile={() => setSidebar(false)}
@@ -2550,16 +2570,27 @@ export default function Workspace(props: {
             />
           </Match>
           <Match when={view() === 'plugins' && props.session.admin}>
-            <Catalog session={props.session} update={props.update} configure={configure} />
+            <Catalog
+              session={props.session}
+              update={props.update}
+              configure={configure}
+              sources={pluginSources()}
+              setSources={setPluginSources}
+              tab={catalogTab()}
+              setTab={setCatalogTab}
+              shouldCheck={() => Date.now() - lastCatalogCheck >= 5 * 60_000}
+              checked={() => { lastCatalogCheck = Date.now(); }}
+            />
           </Match>
           <Match when={view() === 'settings' && activeApp() && currentProvider()}>
-            <Show when={plugin() + '|' + initial()} keyed>
+            <Show when={plugin() + '|' + activeApp()!.revision + '|' + initial()} keyed>
               {(_key) => (
                 <PluginSettings
                   app={activeApp()!}
                   provider={currentProvider()!}
                   session={props.session}
                   initial={initial()}
+                  actionRevision={ext.revision()}
                   connected={connected}
                   update={props.update}
                   actions={
@@ -2596,7 +2627,7 @@ export default function Workspace(props: {
         </Switch>
       </main>
       <Show when={menu()} keyed>
-        {(m) => <ContextMenu m={m} ctx={menuCtx} />}
+        {(m) => <ContextMenu m={m} ctx={m.parent ? menuContext(() => m.parent!) : menuCtx} />}
       </Show>
       <Show when={focus()?.kind} keyed>
         {(kind) => <DialogContent kind={kind} />}

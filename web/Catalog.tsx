@@ -16,7 +16,7 @@ import { json, message, type App, type Package, type Session, type Slot } from '
 import { AppIcon, Modal } from './ui';
 
 type Listing = Package & { installed?: string; update?: boolean; conflict?: boolean };
-type Source = {
+export type Source = {
   url: string;
   official: boolean;
   checked?: number;
@@ -37,7 +37,7 @@ type PluginCommitLog = {
   sinceLast?: boolean;
   baseCommit?: string;
 };
-type Tab = '插件市场' | '已安装' | '来源';
+export type Tab = '插件市场' | '已安装' | '来源';
 
 const grants: Record<string, string> = {
   'files.read': '读取选中文件',
@@ -97,9 +97,17 @@ export default function Catalog(props: {
   session: Session;
   update: (s: Session) => void;
   configure: (id: string) => void;
+  sources: Source[];
+  setSources: (sources: Source[]) => void;
+  tab: Tab;
+  setTab: (tab: Tab) => void;
+  shouldCheck: () => boolean;
+  checked: () => void;
 }) {
-  const [tab, setTab] = createSignal<Tab>('插件市场');
-  const [sources, setSources] = createSignal<Source[]>([]);
+  const tab = () => props.tab;
+  const setTab = props.setTab;
+  const sources = () => props.sources;
+  const setSources = props.setSources;
   const [filter, setFilter] = createSignal('');
   const [activeTag, setActiveTag] = createSignal('');
   const [newSource, setNewSource] = createSignal('');
@@ -149,7 +157,7 @@ export default function Catalog(props: {
     setError('');
   }
   let check: AbortController | undefined;
-  async function refresh(online: boolean, only?: string, credential = '') {
+  async function refresh(online: boolean, only?: string, credential = '', silent = false) {
     check?.abort();
     check = new AbortController();
     const { signal } = check;
@@ -192,9 +200,12 @@ export default function Catalog(props: {
         await Promise.all(Array.from({ length: Math.min(urls.length, 3) }, worker));
       }
       await round(false);
-      if (online && !signal.aborted) await round(true);
+      if (online && !signal.aborted) {
+        await round(true);
+        if (!only && !signal.aborted) props.checked();
+      }
     } catch (e) {
-      if (!signal.aborted) setError(message(e));
+      if (!silent && !signal.aborted) setError(message(e));
     } finally {
       if (!signal.aborted) setChecking(false);
     }
@@ -265,7 +276,7 @@ export default function Catalog(props: {
     }
     loadCommits(pkg);
   });
-  onMount(() => void refresh(true));
+  onMount(() => void refresh(props.shouldCheck(), undefined, '', true));
   onCleanup(() => {
     setToken('');
     check?.abort();
@@ -475,7 +486,7 @@ export default function Catalog(props: {
                       }
                     >
                       <Show
-                        when={own()?.enabled && isConfigurable(p.id)}
+                        when={own()?.enabled && own()?.provider && isConfigurable(p.id)}
                         fallback={
                           <button
                             class="secondary"

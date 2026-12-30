@@ -30,7 +30,7 @@ func (s *server) pluginAPI(w http.ResponseWriter, r *http.Request, a account) {
 	case "retained":
 		records, e := s.apps.Retained(ctx, user)
 		if e != nil {
-			pluginFailure(w, e)
+			pluginFailure(w, a.adminBrowser(), e)
 			return
 		}
 		send(w, 200, records)
@@ -38,7 +38,7 @@ func (s *server) pluginAPI(w http.ResponseWriter, r *http.Request, a account) {
 	case "sources":
 		urls, e := s.apps.Sources(ctx, user)
 		if e != nil {
-			pluginFailure(w, e)
+			pluginFailure(w, a.adminBrowser(), e)
 			return
 		}
 		send(w, 200, urls)
@@ -46,7 +46,7 @@ func (s *server) pluginAPI(w http.ResponseWriter, r *http.Request, a account) {
 	case "catalog", "check-updates":
 		cat, e := s.apps.Catalog(ctx, user, in.Source, in.Token, action == "check-updates")
 		if e != nil {
-			pluginFailure(w, e)
+			pluginFailure(w, a.adminBrowser(), e)
 			return
 		}
 		locale := plugins.RequestLocale(r)
@@ -58,7 +58,7 @@ func (s *server) pluginAPI(w http.ResponseWriter, r *http.Request, a account) {
 	case "commits":
 		commits, e := s.apps.Commits(ctx, user, in.Source, in.ID, in.Token)
 		if e != nil {
-			pluginFailure(w, e)
+			pluginFailure(w, a.adminBrowser(), e)
 			return
 		}
 		send(w, 200, commits)
@@ -74,7 +74,7 @@ func (s *server) pluginAPI(w http.ResponseWriter, r *http.Request, a account) {
 		return
 	}
 	if err != nil {
-		pluginFailure(w, err)
+		pluginFailure(w, a.adminBrowser(), err)
 		return
 	}
 	if action == "install" || action == "remove" || action == "enable" {
@@ -89,12 +89,46 @@ func (s *server) pluginAPI(w http.ResponseWriter, r *http.Request, a account) {
 func (s *server) remoteAPI(w http.ResponseWriter, r *http.Request, a account, id string, in plugins.Input) {
 	prog, ctx, release, e := s.apps.Acquire(r.Context(), a.Username, id, in.Revision)
 	if e != nil {
-		pluginFailure(w, e)
+		pluginFailure(w, a.adminBrowser(), e)
 		return
 	}
 	defer release()
 	p, action := prog.Manifest(), r.PathValue("action")
 	data := s.apps.Data(a.Username, p.ID, in.Revision)
+	if action == "status" {
+		if !prog.Has("status") {
+			send(w, 200, nil)
+			return
+		}
+		statusCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		req := sdk.Request{Hook: "status", User: a.Username, Locale: plugins.RequestLocale(r)}
+		profileID := in.ID
+		if !p.Provider {
+			profileID = "settings"
+		}
+		if profileID != "" && plugins.TransportKind(p) != "vault" {
+			locations, err := data.Locations(statusCtx)
+			if err != nil {
+				pluginFailure(w, a.adminBrowser(), &plugins.HookFailure{Plugin: p.ID, Hook: "status", Err: err})
+				return
+			}
+			for _, location := range locations {
+				if location.ID == profileID {
+					req.Profile = location.Profile
+					break
+				}
+			}
+		}
+		res, err := prog.Call(statusCtx, req, data.Call)
+		if err != nil {
+			pluginFailure(w, a.adminBrowser(), err)
+			return
+		}
+		send(w, 200, res.Status)
+		return
+	}
+
 	if p.Provider && plugins.TransportKind(p) == "vault" {
 		s.vaultAPI(w, r, a, prog, data, in)
 		return
@@ -105,7 +139,7 @@ func (s *server) remoteAPI(w http.ResponseWriter, r *http.Request, a account, id
 	}
 	if action == "forget" {
 		if e = data.Forget(ctx, in.ID); e != nil {
-			pluginFailure(w, e)
+			pluginFailure(w, a.adminBrowser(), e)
 			return
 		}
 		send(w, 200, true)
@@ -131,21 +165,21 @@ func (s *server) remoteAPI(w http.ResponseWriter, r *http.Request, a account, id
 	}
 	in, e = data.Resolve(ctx, p, in, action != "save")
 	if e != nil {
-		pluginFailure(w, e)
+		pluginFailure(w, a.adminBrowser(), e)
 		return
 	}
 	req := sdk.Request{User: a.Username, Locale: plugins.RequestLocale(r), Profile: in.Profile, Directory: in.Path}
 	if (action == "save" || action == "connect") && prog.Has("settings") {
 		req.Hook = "settings"
 		if _, e = prog.Call(ctx, req, data.Call); e != nil {
-			pluginFailure(w, e)
+			pluginFailure(w, a.adminBrowser(), e)
 			return
 		}
 	}
 	if action == "save" {
 		l, e := data.Save(ctx, p, in)
 		if e != nil {
-			pluginFailure(w, e)
+			pluginFailure(w, a.adminBrowser(), e)
 			return
 		}
 		send(w, 200, l)
@@ -181,7 +215,11 @@ func (s *server) remoteAPI(w http.ResponseWriter, r *http.Request, a account, id
 		return data.Call(ctx, method, args)
 	}
 	output, e := prog.Call(ctx, req, bridge)
-	if e != nil || !called || ctx.Err() != nil {
+	if e != nil {
+		pluginFailure(w, a.adminBrowser(), e)
+		return
+	}
+	if !called || ctx.Err() != nil {
 		fail(w, 422, "连接失败，请检查服务地址、凭据、权限及 rclone 安装")
 		return
 	}
@@ -192,7 +230,7 @@ func (s *server) remoteAPI(w http.ResponseWriter, r *http.Request, a account, id
 		if action == "connect" {
 			loc, e := data.Save(ctx, p, in)
 			if e != nil {
-				pluginFailure(w, e)
+				pluginFailure(w, a.adminBrowser(), e)
 				return
 			}
 			send(w, 200, map[string]any{"location": loc, "entries": output.Entries})
@@ -431,7 +469,7 @@ func (s *server) invoke(w http.ResponseWriter, r *http.Request, a account) {
 	in.Locale = plugins.RequestLocale(r)
 	out, e := s.execute(r.Context(), a, in, nil)
 	if e != nil {
-		pluginFailure(w, e)
+		pluginFailure(w, a.adminBrowser(), e)
 		return
 	}
 	send(w, 200, out)
@@ -656,8 +694,11 @@ func (s *server) emit(user, kind string, event any) {
 			continue
 		}
 		req := sdk.Request{Hook: "onEvent", User: user, Locale: "zh-CN", Event: raw}
-		_, _ = program.Call(life, req, s.apps.Data(user, app.ID, app.Revision).Call)
+		_, err := program.Call(life, req, s.apps.Data(user, app.ID, app.Revision).Call)
 		release()
+		if err != nil {
+			logPluginFailure(err)
+		}
 	}
 }
 
@@ -711,7 +752,7 @@ func (s *server) searchPlugins(w http.ResponseWriter, r *http.Request, a account
 	ctx := r.Context()
 	apps, err := s.apps.Installed(ctx, a.Username)
 	if err != nil {
-		pluginFailure(w, err)
+		pluginFailure(w, a.adminBrowser(), err)
 		return
 	}
 	var targets []plugins.Installed
@@ -766,7 +807,11 @@ func (s *server) searchPlugins(w http.ResponseWriter, r *http.Request, a account
 				Profile:   profile,
 			}
 			res, err := prog.Call(life, req, readOnlyDataBridge(data))
-			if err != nil || len(res.Hits) == 0 {
+			if err != nil {
+				logPluginFailure(err)
+				return
+			}
+			if len(res.Hits) == 0 {
 				return
 			}
 			pluginName := plugins.LocalizeManifest(app.Manifest, locale).Name

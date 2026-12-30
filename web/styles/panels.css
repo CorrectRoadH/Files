@@ -459,8 +459,21 @@ a.commit-sha:hover {
   margin-top: 2px;
 }
 
-.settings-form > .contribution {
-  margin-top: 12px;
+.plugin-settings-actions {
+  display: grid;
+  gap: 12px;
+}
+
+.plugin-settings-actions .actions {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+.plugin-connection-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .loc-actions {

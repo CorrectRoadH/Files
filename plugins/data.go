@@ -262,7 +262,7 @@ func (d Data) Call(ctx context.Context, method string, args []json.RawMessage) (
 	}
 	var key string
 	if !decodeArg(args, 0, &key) || !Segment(key) || len(key) > 128 {
-		return nil, ErrInvalid
+		return nil, diagnosticError{ErrInvalid, "存储键名必须是单个有效路径段，且不得超过 128 字节"}
 	}
 	if op == "get" {
 		return d.read(ctx, d.db, bucket, key)

@@ -52,6 +52,14 @@ export function onThumbnail(ctx: Files.Context): Files.Result | null {
   return { thumbnail: cover.dataUrl };
 }
 
+function comicPreferences(value?: Partial<Files.ComicPreferences> | null): Files.ComicPreferences {
+  return {
+    mode: value?.mode === 'single' || value?.mode === 'spread' ? value.mode : 'scroll',
+    direction: value?.direction === 'rtl' ? 'rtl' : 'ltr',
+    fit: value?.fit === 'width' || value?.fit === 'height' ? value.fit : 'page',
+  };
+}
+
 export function onOpen(ctx: Files.Context): Files.Result {
   const en = isEn(ctx);
   const item = ctx.items[0];
@@ -70,6 +78,35 @@ export function onOpen(ctx: Files.Context): Files.Result {
   let mode: 'single' | 'scroll' = saved?.mode === 'scroll' ? 'scroll' : 'single';
 
   const cmd = (ctx.input || '').trim();
+  if (cmd.startsWith('{')) {
+    const update = JSON.parse(cmd) as { page: number; preferences?: Partial<Files.ComicPreferences> };
+    if (update.preferences) {
+      const before = comicPreferences(ctx.store.get<Files.ComicPreferences>('preferences'));
+      ctx.store.set('preferences', comicPreferences({ ...before, ...update.preferences }));
+    }
+    if (Number.isInteger(update.page)) {
+      const position = Math.min(info.total - 1, Math.max(0, update.page));
+      map[key] = { page: position, mode, updated: Date.now() };
+      ctx.store.set('progress', prune(map));
+    }
+    return {};
+  }
+  if (cmd === 'reader' || cmd.startsWith('image:')) {
+    const requested = cmd === 'reader' ? page : Number(cmd.slice(6));
+    const current = Number.isInteger(requested) ? Math.max(0, Math.min(info.total - 1, requested)) : 0;
+    const rendered = ctx.files.comic(0, 'page', current, 1800);
+    return ctx.ui.media({
+      title: item.name,
+      kind: 'comic',
+      current,
+      total: info.total,
+      src: rendered.dataUrl,
+      comicPreferences: cmd === 'reader'
+        ? comicPreferences(ctx.store.get<Files.ComicPreferences>('preferences'))
+        : undefined,
+    });
+  }
+
   if (cmd === 'toc') {
     const items: Files.ListItem[] = info.pages.map((p) => ({
       id: String(p.index),

@@ -159,8 +159,7 @@ func openChecked(ctx context.Context, root *os.Root, parts []string, check func(
 
 type visitor func([]string, *os.File, os.FileInfo) error
 
-// A denied directory is pruned before opening it. Search tolerates concurrent
-// removal and unreadable entries. Counts and downloads propagate I/O errors.
+// Prune denied paths before opening them and skip links and unreadable entries.
 func walk(ctx context.Context, dir *os.File, parts []string, remaining *int, allow func([]string) bool, visit visitor) error {
 	for {
 		entries, err := dir.ReadDir(128)
@@ -182,18 +181,18 @@ func walk(ctx context.Context, dir *os.File, parts []string, remaining *int, all
 			if len(p) > 64 {
 				return errLimit
 			}
-			if !valid(p) || (allow != nil && !allow(p)) {
+			if !fsroot.LocalPath(p) || !allow(p) {
 				continue
 			}
 			f, err := child(dir, entry.Name())
 			if err != nil {
-				if errors.Is(err, errUnsafe) || errors.Is(err, os.ErrNotExist) || (allow != nil && errors.Is(err, os.ErrPermission)) {
+				if errors.Is(err, errUnsafe) || errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
 					continue
 				}
 				return err
 			}
 			info, err := f.Stat()
-			if err == nil && allow != nil && info.Mode().Perm() == 0 {
+			if err == nil && info.Mode().Perm() == 0 {
 				f.Close()
 				continue
 			}

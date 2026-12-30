@@ -165,6 +165,22 @@ func (s *server) services(a account, pluginID string, req sdk.Request, data plug
 		if e != nil || current.Version != item.Version {
 			return nil, plugins.ErrStale
 		}
+		if (method == "files.list" || method == "files.hash") && len(args) > 1 {
+			var relative []string
+			if !item.Directory || len(args) != 2 || json.Unmarshal(args[1], &relative) != nil ||
+				len(relative) == 0 || !fsroot.LocalPath(relative) {
+				return nil, plugins.ErrInvalid
+			}
+			path := append(slices.Clone(item.Path), relative...)
+			if !a.allow(path, "download") {
+				return nil, plugins.ErrDenied
+			}
+			entry, err := a.local.stat(path)
+			if err != nil {
+				return nil, err
+			}
+			item.Path, item.Entry = path, entry
+		}
 		switch method {
 		case "files.stat":
 			return library.Stat(ctx, a.local.root, item.Path, true)
@@ -172,7 +188,14 @@ func (s *server) services(a account, pluginID string, req sdk.Request, data plug
 			if !item.Directory {
 				return nil, plugins.ErrInvalid
 			}
-			return a.local.List(ctx, plugins.Input{Path: item.Path})
+			rows, err := a.local.List(ctx, plugins.Input{Path: item.Path})
+			if err != nil {
+				return nil, err
+			}
+			rows = slices.DeleteFunc(rows, func(entry plugins.Entry) bool {
+				return !a.allow(appendCopy(item.Path, entry.Name), "download")
+			})
+			return rows, nil
 		case "files.archive":
 			entries, e := library.Archive(ctx, a.local.root, item.Path)
 			if e != nil {

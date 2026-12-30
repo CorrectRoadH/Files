@@ -59,8 +59,6 @@ export type MenuContext = {
   isFavorite: (dir: string[]) => boolean;
   closeMenu: () => void;
   openDialog: (kind: MenuDialogKind, items?: Entry[]) => void;
-  openFolder: (dir: string[]) => void;
-  trashFolder: (entry: Entry, dir: string[]) => void;
   openEntry: (entry: Entry) => void;
   openEntryDefault?: (entry: Entry) => void;
   editEntry?: (entry: Entry) => void;
@@ -100,7 +98,7 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
       : !props.ctx.restricted();
   const zipped = () =>
     props.ctx.local() &&
-    (props.items.some((x) => x.directory) || (many() && !props.ctx.separate()));
+    (many() && (!props.ctx.separate() || props.items.some((x) => x.directory)));
   const previewers = () =>
     !many() && !props.compact && one() && !one().directory
       ? (props.ctx.previewersFor?.(one()) ?? [])
@@ -275,7 +273,7 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             />
           </Show>
         </Show>
-        <Show when={downloadOK() && (!zipped() || !props.ctx.restricted())}>
+        <Show when={downloadOK()}>
           <button
             onClick={() => {
               props.ctx.closeMenu();
@@ -284,7 +282,7 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             }}
           >
             <ArrowDownToLine />
-            {zipped() ? '下载 ZIP' : '下载'}
+            下载
           </button>
         </Show>
         <Show
@@ -292,7 +290,6 @@ export function MenuActions(props: { items: Entry[]; compact?: boolean; ctx: Men
             many() &&
             props.ctx.local() &&
             downloadOK() &&
-            !props.ctx.restricted() &&
             !props.items.some((x) => x.directory)
           }
         >
@@ -442,32 +439,7 @@ export function ContextMenu(props: { m: MenuState; ctx: MenuContext }) {
         buttons[(i + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
       }}
     >
-      <Show when={props.m.parent} fallback={<MenuActions items={props.m.items} ctx={props.ctx} />}>
-        {(parent) => {
-          const entry = props.m.items[0];
-          const dir = [...parent(), entry.name];
-          return (
-            <>
-              <button onClick={() => props.ctx.openFolder(dir)}>
-                <Folder />打开
-              </button>
-              <button
-                onClick={() => {
-                  props.ctx.star(dir);
-                  props.ctx.closeMenu();
-                }}
-              >
-                <Star />{props.ctx.isFavorite(dir) ? '取消收藏' : '收藏'}
-              </button>
-              <Show when={props.ctx.removable() && can(entry, 'delete')}>
-                <button class="subtle-danger" onClick={() => props.ctx.trashFolder(entry, dir)}>
-                  <Trash2 />移入回收站
-                </button>
-              </Show>
-            </>
-          );
-        }}
-      </Show>
+      <MenuActions items={props.m.items} ctx={props.ctx} />
     </div>
   );
 }

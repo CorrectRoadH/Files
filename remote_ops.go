@@ -50,7 +50,7 @@ func (s *server) providerUpload(w http.ResponseWriter, r *http.Request, a accoun
 	}
 	prog, ctx, release, e := s.apps.Acquire(r.Context(), a.Username, id, rev)
 	if e != nil {
-		pluginFailure(w, e)
+		pluginFailure(w, a.adminBrowser(), e)
 		return
 	}
 	defer release()
@@ -63,7 +63,7 @@ func (s *server) providerUpload(w http.ResponseWriter, r *http.Request, a accoun
 	data := s.apps.Data(a.Username, p.ID, rev)
 	in, e := data.Resolve(ctx, p, plugins.Input{ID: locID, Revision: rev, Path: relPath}, true)
 	if e != nil {
-		pluginFailure(w, e)
+		pluginFailure(w, a.adminBrowser(), e)
 		return
 	}
 	if !plugins.CanMutateRemotePath(kind, in.Profile, relPath) {
@@ -116,7 +116,7 @@ func (s *server) remoteMedia(w http.ResponseWriter, r *http.Request, a account, 
 	data := s.apps.Data(a.Username, app.ID, app.Revision)
 	in, e := data.Resolve(ctx, app.Manifest, plugins.Input{ID: locID, Revision: app.Revision, Path: relPath}, true)
 	if e != nil {
-		pluginFailure(w, e)
+		pluginFailure(w, a.adminBrowser(), e)
 		return
 	}
 	action := r.PathValue("action")
@@ -200,7 +200,7 @@ func (s *server) remoteWriteAPI(w http.ResponseWriter, r *http.Request, a accoun
 	var e error
 	in, e = data.Resolve(ctx, p, in, true)
 	if e != nil {
-		pluginFailure(w, e)
+		pluginFailure(w, a.adminBrowser(), e)
 		return
 	}
 	switch action {

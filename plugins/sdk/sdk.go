@@ -15,7 +15,39 @@ type Field struct {
 	Hint     string   `json:"hint,omitempty"`
 	Required bool     `json:"required,omitempty"`
 	Options  []Choice `json:"options,omitempty"`
+
+	explicitDefault bool
 }
+
+func (f *Field) UnmarshalJSON(data []byte) error {
+	type field Field
+	var input struct {
+		field
+		Default *string `json:"default"`
+	}
+	if err := json.Unmarshal(data, &input); err != nil {
+		return err
+	}
+	*f = Field(input.field)
+	if input.Default != nil {
+		f.Default = *input.Default
+		f.explicitDefault = true
+	}
+	return nil
+}
+
+func (f Field) MarshalJSON() ([]byte, error) {
+	type field Field
+	if f.Default != "" || !f.explicitDefault {
+		return json.Marshal(field(f))
+	}
+	// Preserve a declared empty default so the UI can distinguish it from omission.
+	return json.Marshal(struct {
+		field
+		Default string `json:"default"`
+	}{field(f), ""})
+}
+
 type Action struct {
 	ID         string   `json:"id"`
 	Label      string   `json:"label"`
@@ -130,6 +162,11 @@ type Tag struct {
 	Text string `json:"text"`
 	Tone string `json:"tone,omitempty"`
 }
+type SettingsStatus struct {
+	Label  string `json:"label"`
+	Tone   string `json:"tone,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
 type Toast struct {
 	Title string `json:"title"`
 	Tone  string `json:"tone,omitempty"`
@@ -239,19 +276,25 @@ type MediaSlide struct {
 	Width    int    `json:"width,omitempty"`
 	Height   int    `json:"height,omitempty"`
 }
+type ComicPreferences struct {
+	Mode      string `json:"mode"`
+	Direction string `json:"direction"`
+	Fit       string `json:"fit"`
+}
 type MediaView struct {
-	Title    string       `json:"title,omitempty"`
-	Subtitle string       `json:"subtitle,omitempty"`
-	Kind     string       `json:"kind,omitempty"` // "image" | "comic" | "video" | "audio"
-	Mode     string       `json:"mode,omitempty"` // "single" | "scroll"
-	Current  int          `json:"current,omitempty"`
-	Total    int          `json:"total,omitempty"`
-	Src      string       `json:"src,omitempty"`
-	Slides   []MediaSlide `json:"slides,omitempty"`
-	Caption  string       `json:"caption,omitempty"`
-	Metadata []MetaField  `json:"metadata,omitempty"`
-	Actions  []ActionItem `json:"actions,omitempty"`
-	Toast    *Toast       `json:"toast,omitempty"`
+	ComicPreferences *ComicPreferences `json:"comicPreferences,omitempty"`
+	Title            string            `json:"title,omitempty"`
+	Subtitle         string            `json:"subtitle,omitempty"`
+	Kind             string            `json:"kind,omitempty"` // "image" | "comic" | "video" | "audio"
+	Mode             string            `json:"mode,omitempty"` // "single" | "scroll"
+	Current          int               `json:"current,omitempty"`
+	Total            int               `json:"total,omitempty"`
+	Src              string            `json:"src,omitempty"`
+	Slides           []MediaSlide      `json:"slides,omitempty"`
+	Caption          string            `json:"caption,omitempty"`
+	Metadata         []MetaField       `json:"metadata,omitempty"`
+	Actions          []ActionItem      `json:"actions,omitempty"`
+	Toast            *Toast            `json:"toast,omitempty"`
 }
 type EbookPosition struct {
 	Chapter  int     `json:"chapter"`
@@ -284,25 +327,26 @@ type EnqueueSpec struct {
 	Label string `json:"label,omitempty"`
 }
 type Result struct {
-	Text         string       `json:"text,omitempty"`
-	Matched      bool         `json:"matched,omitempty"`
-	Background   bool         `json:"background,omitempty"`
-	PreventClose bool         `json:"preventClose,omitempty"`
-	Refresh      bool         `json:"refresh,omitempty"`
-	Navigate     []string     `json:"navigate,omitempty"`
-	Hits         []SearchHit  `json:"hits,omitempty"`
-	Password     bool         `json:"password,omitempty"`
-	Prompt       string       `json:"prompt,omitempty"`
-	Choices      []Choice     `json:"choices,omitempty"`
-	Columns      []string     `json:"columns,omitempty"`
-	Rows         [][]string   `json:"rows,omitempty"`
-	Entries      []Entry      `json:"entries,omitempty"`
-	Title        string       `json:"title,omitempty"`
-	Copy         string       `json:"copy,omitempty"`
-	View         *View        `json:"view,omitempty"`
-	Toast        *Toast       `json:"toast,omitempty"`
-	Thumbnail    string       `json:"thumbnail,omitempty"`
-	Enqueue      *EnqueueSpec `json:"enqueue,omitempty"`
+	Status       *SettingsStatus `json:"status,omitempty"`
+	Text         string          `json:"text,omitempty"`
+	Matched      bool            `json:"matched,omitempty"`
+	Background   bool            `json:"background,omitempty"`
+	PreventClose bool            `json:"preventClose,omitempty"`
+	Refresh      bool            `json:"refresh,omitempty"`
+	Navigate     []string        `json:"navigate,omitempty"`
+	Hits         []SearchHit     `json:"hits,omitempty"`
+	Password     bool            `json:"password,omitempty"`
+	Prompt       string          `json:"prompt,omitempty"`
+	Choices      []Choice        `json:"choices,omitempty"`
+	Columns      []string        `json:"columns,omitempty"`
+	Rows         [][]string      `json:"rows,omitempty"`
+	Entries      []Entry         `json:"entries,omitempty"`
+	Title        string          `json:"title,omitempty"`
+	Copy         string          `json:"copy,omitempty"`
+	View         *View           `json:"view,omitempty"`
+	Toast        *Toast          `json:"toast,omitempty"`
+	Thumbnail    string          `json:"thumbnail,omitempty"`
+	Enqueue      *EnqueueSpec    `json:"enqueue,omitempty"`
 }
 type Document struct {
 	Key   string          `json:"key"`

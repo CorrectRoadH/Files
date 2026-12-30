@@ -337,12 +337,19 @@ printf '%s|%s|%s' "$line" "$(basename "$1")" "$content"
 		"name": "Demo CLI+HTTP",
 		"description": "Test exec and network",
 		"version": "1.0.0",
-		"permissions": ["exec", "network"],
+		"permissions": ["exec", "network", "store"],
 		"actions": [{"id": "go", "label": "Run", "kind": "file", "slots": ["menu"]}]
 	}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	script := `export function run(ctx: Files.Context) {
+	script := `export function status(ctx: Files.Context): Files.SettingsStatus {
+		if (ctx.store.get('broken')) ctx.store.set('forbidden', true);
+		return {label:'已授权', tone:'success', detail:'账号状态来自插件存储'};
+	}
+	export function run(ctx: Files.Context) {
+		if (ctx.input === 'enable-broken-status') { ctx.store.set('broken', true); return; }
+		if (ctx.input.startsWith('bad/')) ctx.store.get(ctx.input);
+		if (ctx.input) throw Error(ctx.input);
 		const res = ctx.http.fetch(` + "`" + apiServer.URL + "`" + `);
 		if (!res.ok) throw Error('http failed');
 		const data = JSON.parse(res.text);
@@ -419,6 +426,26 @@ printf '%s|%s|%s' "$line" "$(basename "$1")" "$content"
 	if !strings.Contains(out, "hello-http|book.epub|epub-bytes") {
 		t.Fatalf("unexpected invoke output: %s", out)
 	}
+	statusRoute := "providers/demo/status"
+	statusInput := `{"revision":"` + revs["demo"] + `"}`
+	if status := post(statusRoute, statusInput, 200); !strings.Contains(status, "已授权") || !strings.Contains(status, "success") {
+		t.Fatalf("unexpected status: %s", status)
+	}
+	invokeWith := func(input string, code int) string {
+		return post("plugins/invoke", `{"plugin":"demo","revision":"`+revs["demo"]+`","hook":"run","action":"go","directory":[],"paths":[["book.epub"]],"input":"`+input+`"}`, code)
+	}
+	for _, tc := range []struct{ input, diagnostic string }{
+		{"bad/test-password", "invalid_input"},
+		{"test-token-from-js", "script_error"},
+	} {
+		body := invokeWith(tc.input, 422)
+		if !strings.Contains(body, tc.diagnostic) || strings.Contains(body, tc.input) {
+			t.Fatalf("development error must diagnose without leaking input: %s", body)
+		}
+	}
+	invokeWith("enable-broken-status", 200)
+	post(statusRoute, statusInput, 403)
+
 	// Plugin without exec permission must be denied with 403.
 	post("plugins/invoke", `{"plugin":"noperms","revision":"`+revs["noperms"]+`","hook":"run","action":"try","directory":[],"paths":[]}`, 403)
 }

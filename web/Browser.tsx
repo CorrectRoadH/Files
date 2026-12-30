@@ -918,7 +918,8 @@ export function Browser(props: {
             entries.length === col.entries.length &&
             entries.every((e, i) =>
               e.name === col.entries[i].name &&
-              e.rights?.includes('delete') === col.entries[i].rights?.includes('delete'),
+              e.version === col.entries[i].version &&
+              e.rights?.join() === col.entries[i].rights?.join(),
             )
           ) return;
           setColumns((cols) => cols.map((c) => c === col ? { dir: col.dir, entries } : c));

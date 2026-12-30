@@ -326,6 +326,7 @@ func (s *server) process(ctx context.Context, user string, rec *jobRecord) {
 			defer a.local.root.Close()
 			out, e := s.execute(ctx, a, *input.Invocation, progress)
 			if e != nil {
+				logPluginFailure(e)
 				return e
 			}
 			raw, _ := json.Marshal(out.Result)
@@ -526,7 +527,7 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 			}
 			p, baseIn, kind, _, release, err := s.resolveRemoteJob(r.Context(), a, rt)
 			if err != nil {
-				pluginFailure(w, err)
+				pluginFailure(w, a.adminBrowser(), err)
 				return
 			}
 			release()
@@ -586,7 +587,7 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 			}
 			id, e := s.enqueue(a, label, req)
 			if e != nil {
-				pluginFailure(w, e)
+				pluginFailure(w, a.adminBrowser(), e)
 				return
 			}
 			send(w, 202, map[string]string{"id": id})
@@ -623,7 +624,7 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 		}
 		id, e := s.enqueue(a, labels[in.Operation]+" · "+in.Paths[0][len(in.Paths[0])-1], req)
 		if e != nil {
-			pluginFailure(w, e)
+			pluginFailure(w, a.adminBrowser(), e)
 			return
 		}
 		send(w, 202, map[string]string{"id": id})
@@ -719,7 +720,7 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 							return
 						}
 						if _, err := a.local.stat(path); err != nil {
-							pluginFailure(w, plugins.ErrStale)
+							pluginFailure(w, a.adminBrowser(), plugins.ErrStale)
 							return
 						}
 					}
@@ -731,7 +732,7 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 					}
 					st, err := a.local.stat(path)
 					if err != nil || i >= len(req.Versions) || st.Version != req.Versions[i] {
-						pluginFailure(w, plugins.ErrStale)
+						pluginFailure(w, a.adminBrowser(), plugins.ErrStale)
 						return
 					}
 					if !a.canQueue(req, path, st) {
@@ -746,7 +747,7 @@ func (s *server) jobAPI(w http.ResponseWriter, r *http.Request, a account) {
 				return
 			}
 			if e != nil {
-				pluginFailure(w, e)
+				pluginFailure(w, a.adminBrowser(), e)
 				return
 			}
 			send(w, 202, map[string]string{"id": id})

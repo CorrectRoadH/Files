@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"mime"
 	"net/http"
 	"os"
@@ -642,23 +643,59 @@ func (s *server) session(ctx context.Context, w http.ResponseWriter, r *http.Req
 				}
 			}
 			m := app.Manifest
-			caps = append(caps, plugins.Capability{ID: app.ID, Label: m.Name, Manifest: &m, Enabled: true, Configurable: !isVault && (len(m.Fields) > 0 || m.Provider), Locations: locations, Importable: m.Provider, Writable: m.Provider && a.allow(nil, "write") && !a.Conservative(), Mountable: isVault, Revision: app.Revision})
+			caps = append(caps, plugins.Capability{ID: app.ID, Label: m.Name, Manifest: &m, Enabled: true, Configurable: !isVault, Locations: locations, Importable: m.Provider, Writable: m.Provider && a.allow(nil, "write") && !a.Conservative(), Mountable: isVault, Revision: app.Revision})
 		}
 	}
 	httpx.Send(w, 200, map[string]any{"user": p.Username, "admin": a.adminBrowser(), "providers": caps, "apps": apps, "pluginTags": plugins.LocalizedTags(locale), "locale": locale, "canRemember": a.adminBrowser() && plugins.CanRemember(), "rights": a.rights(nil), "restricted": a.Conservative()})
 }
 
-func pluginFailure(w http.ResponseWriter, e error) {
+func logPluginFailure(e error) (int, string, string) {
+	code, category, reason := 422, "operation_failed", "插件操作失败，请检查来源、版本、输入和权限"
 	switch {
 	case errors.Is(e, plugins.ErrStale):
-		httpx.Fail(w, 409, e.Error())
+		code, category, reason = 409, "stale", plugins.ErrStale.Error()
 	case errors.Is(e, plugins.ErrDenied):
-		httpx.Deny(w)
-	case errors.Is(e, plugins.ErrUnavailable), errors.Is(e, plugins.ErrQuota), errors.Is(e, plugins.ErrSecret):
-		httpx.Fail(w, 422, e.Error())
+		code, category, reason = 403, "denied", plugins.ErrDenied.Error()
+	case errors.Is(e, plugins.ErrUnavailable):
+		category, reason = "unavailable", plugins.ErrUnavailable.Error()
+	case errors.Is(e, plugins.ErrQuota):
+		category, reason = "quota", plugins.ErrQuota.Error()
+	case errors.Is(e, plugins.ErrSecret):
+		category, reason = "secret_unavailable", plugins.ErrSecret.Error()
+	case errors.Is(e, plugins.ErrInvalid):
+		category, reason = "invalid_input", "插件输入、配置或返回值无效"
+	case errors.Is(e, plugins.ErrMissing):
+		category, reason = "missing_hook", plugins.ErrMissing.Error()
 	case errors.Is(e, context.Canceled), errors.Is(e, context.DeadlineExceeded):
-		httpx.Fail(w, 408, "插件请求已取消或超时")
+		code, category, reason = 408, "timeout", "插件请求已取消或超时"
+	case plugins.IsScriptError(e):
+		category, reason = "script_error", "JavaScript 插件执行异常"
+	}
+	var diagnostic interface{ SafeReason() string }
+	if errors.As(e, &diagnostic) {
+		reason = diagnostic.SafeReason()
+	}
+	var hook *plugins.HookFailure
+	if !errors.As(e, &hook) {
+		hook = &plugins.HookFailure{}
+	}
+	slog.Warn("plugin operation failed", "plugin", hook.Plugin, "hook", hook.Hook, "action", hook.Action, "err", category, "reason", reason)
+	return code, category, reason
+}
+
+func pluginFailure(w http.ResponseWriter, admin bool, e error) {
+	code, category, reason := logPluginFailure(e)
+	// Plugin mutation and invocation APIs are authenticated administrator endpoints.
+	if admin && strings.TrimSpace(os.Getenv("FILES_PLUGIN_DEV")) != "" {
+		httpx.Fail(w, code, category+" · "+reason)
+		return
+	}
+	switch category {
+	case "denied":
+		httpx.Deny(w)
+	case "invalid_input", "script_error", "missing_hook", "operation_failed":
+		httpx.Fail(w, code, "插件操作失败，请检查来源、版本、输入和权限")
 	default:
-		httpx.Fail(w, 422, "插件操作失败，请检查来源、版本、输入和权限")
+		httpx.Fail(w, code, reason)
 	}
 }

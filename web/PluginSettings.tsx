@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, Show, type JSX } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from 'solid-js';
 import { Check, Cloud, Lock, Plus, Server, Shield, ShieldCheck, Trash2 } from 'lucide-solid';
 import {
   json,
@@ -6,6 +6,7 @@ import {
   type App,
   type Connection,
   type Entry,
+  type PluginStatus,
   type Profile,
   type Provider,
   type Session,
@@ -28,10 +29,12 @@ export default function PluginSettings(props: {
   session: Session;
   initial?: string;
   actions?: JSX.Element;
+  actionRevision: number;
   update: (session: Session) => void;
   connected: (remote: Remote, entries: Entry[]) => void;
 }) {
-  const isVault = () => props.app.id === 'veracrypt';
+  const isVault = () => props.app.permissions.includes('storage.vault');
+  const hasActions = () => props.app.actions?.some((action) => action.slots.includes('settings'));
   const fields = () => props.app.fields || [];
   const conn = () => props.provider.locations || [];
   const first = () =>
@@ -42,6 +45,10 @@ export default function PluginSettings(props: {
         .filter((f) => f.type !== 'password')
         .map((f) => [f.key, f.default || '']),
     );
+  const defaultFields = () => fields().filter((f) => f.type !== 'password' && f.default !== undefined);
+  const [status, setStatus] = createSignal<PluginStatus | null>(null);
+  const [statusError, setStatusError] = createSignal('');
+  const [statusRefresh, setStatusRefresh] = createSignal(0);
   const [selected, setSelected] = createSignal(first()?.id || '');
   const [profile, setProfile] = createSignal<Profile>({ ...defaults(), ...first()?.profile });
   const [passwords, setPasswords] = createSignal<Profile>({});
@@ -67,7 +74,35 @@ export default function PluginSettings(props: {
   );
 
   let ctrl: AbortController | undefined;
-  let form!: HTMLFormElement;
+  createEffect(() => {
+    const app = props.app;
+    props.actionRevision;
+    statusRefresh();
+    const controller = new AbortController();
+    void json<PluginStatus | null>(
+      'providers/' + app.id + '/status',
+      { revision: app.revision, id: selected() },
+      controller.signal,
+    ).then((value) => {
+      if (controller.signal.aborted) return;
+      setStatusError('');
+      setStatus(value);
+    }).catch((e) => {
+      if (controller.signal.aborted) return;
+      setStatus(null);
+      setStatusError(message(e));
+    });
+    onCleanup(() => controller.abort());
+  });
+
+  function restoreDefaults() {
+    setProfile((previous) => ({
+      ...previous,
+      ...Object.fromEntries(defaultFields().map((f) => [f.key, f.default!])),
+    }));
+    setError('');
+    setNotice('已填入默认值，保存后生效');
+  }
 
   function load(l?: Connection) {
     ctrl?.abort();
@@ -123,6 +158,7 @@ export default function PluginSettings(props: {
       if (signal.aborted) return;
       if (!provider) throw Error('插件已变更，请刷新页面');
       setPasswords({});
+      setStatusRefresh((n) => n + 1);
       if (mode === 'connect' && typeof response === 'object' && response && 'location' in response) {
         props.connected(
           {
@@ -175,7 +211,7 @@ export default function PluginSettings(props: {
     setError('');
     try {
       const response = await json<{ location: Connection; entries: Entry[] }>(
-        'providers/veracrypt/create',
+        'providers/' + props.app.id + '/create',
         {
           revision: props.app.revision,
           path: fullPath,
@@ -222,11 +258,26 @@ export default function PluginSettings(props: {
             <small>v{props.app.version} · 已启用</small>
           </div>
         </div>
+        <Show when={status()}>
+          {(state) => (
+            <div class="plugin-connection-status" role="status">
+              <span class={'pui-tag tone-' + (state().tone || 'neutral')}>{state().label}</span>
+              <Show when={state().detail}><small>{state().detail}</small></Show>
+            </div>
+          )}
+        </Show>
+        <Show when={statusError()}><p role="alert">{statusError()}</p></Show>
         <p>{props.app.description}</p>
         <div class="badges">
           <For each={props.app.permissions}>{(v) => <span>{grantLabel(v)}</span>}</For>
         </div>
       </div>
+      <Show when={hasActions()}>
+        <section class="panel plugin-settings-actions" aria-label="账号与操作">
+          <h3>账号与操作</h3>
+          <div class="actions">{props.actions}</div>
+        </section>
+      </Show>
       <div class="settings-body">
         <Show when={props.app.provider}>
           <div class="locations">
@@ -286,7 +337,6 @@ export default function PluginSettings(props: {
           </div>
         </Show>
         <form
-          ref={form}
           class="settings-form"
           {...NO_AUTOFILL}
           onSubmit={(e) => {
@@ -391,6 +441,9 @@ export default function PluginSettings(props: {
             </Show>
             <Show when={fields().length} fallback={<p>此插件无需额外配置。</p>}>
               <div class="actions">
+                <Show when={!props.app.provider && defaultFields().length}>
+                  <button type="button" class="secondary" onClick={restoreDefaults}>恢复默认</button>
+                </Show>
                 <Show when={props.app.provider && current()}>
                   <Show when={isVault() && current()?.mounted}>
                     <button
@@ -424,7 +477,6 @@ export default function PluginSettings(props: {
               </div>
             </Show>
           </fieldset>
-          {props.actions}
         </form>
       </div>
       <Show when={remove()}>

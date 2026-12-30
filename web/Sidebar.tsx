@@ -77,6 +77,7 @@ export default function Sidebar(props: {
   favorites: string[][];
   locationIcons?: Record<string, string>;
   activeJobs: number;
+  pluginUpdates: number;
   sidebarOpen: boolean;
   theme: ThemeMode;
   onCloseMobile: () => void;
@@ -173,6 +174,8 @@ export default function Sidebar(props: {
       <button
         classList={{ active: active() }}
         aria-current={active() ? 'page' : undefined}
+        aria-label={p.label}
+        aria-description={p.page === 'plugins' && p.count ? p.count + ' 个插件可更新' : undefined}
         onClick={() => props.onNavigate(p.page, p.id)}
       >
         {p.icon}
@@ -395,8 +398,8 @@ export default function Sidebar(props: {
         <SideGroup id="settings" label="设置">
           <Nav page="preferences" label="偏好设置" icon={<Settings2 />} />
           <Show when={props.session.admin}>
-            <Nav page="plugins" label="插件" icon={<Plug />} />
-            <For each={enabled().filter((p) => p.configurable)}>
+            <Nav page="plugins" label="插件" icon={<Plug />} count={props.pluginUpdates} />
+            <For each={enabled().filter((p) => p.configurable && p.manifest?.provider && !p.manifest.permissions.includes('storage.vault'))}>
               {(provider) => (
                 <Nav
                   page="settings"
