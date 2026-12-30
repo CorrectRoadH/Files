@@ -1,0 +1,160 @@
+.mcp-settings {
+  width: min(100%, 740px);
+  align-self: flex-start;
+  padding: 20px;
+  display: grid;
+  gap: 16px;
+}
+
+.mcp-settings fieldset {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 16px;
+}
+
+.mcp-settings section {
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.mcp-settings h2,
+.mcp-settings h3 {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: 15px;
+}
+
+.mcp-settings h3 {
+  font-size: 13px;
+}
+
+.mcp-settings p,
+.mcp-settings small {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.mcp-settings .mcp-error {
+  color: var(--danger);
+}
+
+.mcp-heading,
+.mcp-row,
+.mcp-toggle {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.mcp-settings .mcp-badge {
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: var(--panel-hover);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.mcp-settings .mcp-badge.enabled {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mcp-settings .mcp-row,
+.mcp-toggle,
+.mcp-field,
+.mcp-example {
+  margin-top: 14px;
+  min-width: 0;
+}
+
+.mcp-row > div {
+  min-width: 0;
+}
+
+.mcp-row button {
+  flex-shrink: 0;
+}
+
+.mcp-row small,
+.mcp-toggle small,
+.mcp-row code {
+  display: block;
+}
+
+.mcp-row code,
+.mcp-row strong {
+  overflow-wrap: anywhere;
+}
+
+.mcp-field {
+  display: grid;
+  gap: 4px;
+}
+
+.mcp-field input,
+.mcp-field textarea,
+.mcp-secret input {
+  min-width: 0;
+  width: 100%;
+}
+
+.mcp-field textarea {
+  resize: vertical;
+}
+
+.mcp-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+
+.mcp-token-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.mcp-tokens {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.mcp-tokens li {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.mcp-example {
+  border-top: 1px solid var(--line);
+}
+
+.mcp-example pre {
+  overflow-x: auto;
+  max-width: 100%;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--panel-hover);
+}
+
+.mcp-secret input {
+  margin-top: 10px;
+}
+
+@media (max-width: 550px) {
+  .mcp-settings {
+    padding: 10px;
+  }
+
+  .mcp-token-form {
+    grid-template-columns: 1fr;
+  }
+}

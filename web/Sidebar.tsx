@@ -13,6 +13,7 @@ import {
   PanelLeftClose,
   Plug,
   Plus,
+  RadioTower,
   RotateCcw,
   Search,
   Settings2,
@@ -37,6 +38,7 @@ export type Page =
   | 'trash'
   | 'account'
   | 'preferences'
+  | 'mcp'
   | 'jobs';
 
 type LocMenu = {
@@ -399,6 +401,7 @@ export default function Sidebar(props: {
           <Nav page="preferences" label="偏好设置" icon={<Settings2 />} />
           <Show when={props.session.admin}>
             <Nav page="plugins" label="插件" icon={<Plug />} count={props.pluginUpdates} />
+            <Nav page="mcp" label="MCP 服务" icon={<RadioTower />} />
             <For each={enabled().filter((p) => p.configurable && p.manifest?.provider && !p.manifest.permissions.includes('storage.vault'))}>
               {(provider) => (
                 <Nav

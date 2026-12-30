@@ -991,3 +991,22 @@ func pdfTextRaw(ctx context.Context, f *os.File) (string, bool) {
 	}
 	return strings.ToValidUTF8(string(data), ""), true
 }
+
+// ReadPDFText extracts bounded UTF-8 text from an already opened PDF.
+func ReadPDFText(ctx context.Context, f *os.File, size int64) (string, error) {
+	if size <= 0 || size > maxDocument {
+		return "", errors.New("PDF must be between 1 byte and 32 MiB")
+	}
+	var magic [5]byte
+	if _, err := f.ReadAt(magic[:], 0); err != nil || string(magic[:]) != "%PDF-" {
+		return "", errors.New("invalid PDF header")
+	}
+	if _, err := findPDFToText(); err != nil {
+		return "", errors.New("PDF text extraction requires pdftotext")
+	}
+	text := pdfText(ctx, f)
+	if text == "" {
+		return "", errors.New("no extractable PDF text")
+	}
+	return text, nil
+}

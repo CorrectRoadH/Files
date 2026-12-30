@@ -1043,3 +1043,83 @@ test('task history filters, retries selected jobs and clears only completed reco
   assert.equal(readFileSync(join(root, 'archive', 'two.txt'), 'utf8'), 'existing');
   assert.deepEqual(errors, []);
 });
+
+test('MCP settings save service controls and manage one-time tokens', { timeout: 35000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'files-mcp-'));
+  const cleanup = [];
+  t.after(async () => {
+    try {
+      for (const stop of cleanup.reverse()) await stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  const resources = { after: (fn) => cleanup.push(fn) };
+  const fixture = sourceServer(resources, dir);
+  const { url } = await start(resources, dir, fixture);
+  const executablePath =
+    process.env.CHROMIUM_PATH || execFileSync('which', ['chromium'], { encoding: 'utf8' }).trim();
+  const browser = await chromium.launch({ executablePath, headless: true });
+  resources.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1366, height: 860 } });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(url);
+  const password = randomBytes(18).toString('hex');
+  await page.locator('[name=user]').fill('owner');
+  for (const name of ['password', 'confirm'])
+    await page.locator('[name=' + name + ']').fill(password);
+  await button(page, '创建管理员并进入').click();
+
+  await button(page.locator('aside'), 'MCP 服务').click();
+  const settings = page.locator('.mcp-settings');
+  await settings.getByText('已停用', { exact: true }).waitFor();
+  assert.equal(await settings.getByRole('switch', { name: '启用 MCP 服务' }).isChecked(), false);
+  assert.equal(await page.request.get(url + '/mcp').then((res) => res.status()), 404);
+  await settings.getByRole('switch', { name: '启用 MCP 服务' }).check();
+  await settings.getByRole('switch', { name: /允许写入/ }).check();
+  await settings.getByLabel(/目录白名单/).fill('Team');
+  await settings.getByLabel(/允许的 Origin/).fill('https://agent.example.test');
+  await button(settings, '保存 MCP 设置').click();
+  await settings.getByText('MCP 设置已保存', { exact: true }).waitFor();
+  await page.reload();
+  await settings.getByText('已启用', { exact: true }).waitFor();
+  assert.ok(await settings.getByRole('switch', { name: '启用 MCP 服务' }).isChecked());
+  assert.ok(await settings.getByRole('switch', { name: /允许写入/ }).isChecked());
+  assert.equal(await settings.getByRole('switch', { name: /允许移入回收站/ }).isChecked(), false);
+  assert.equal(await settings.getByLabel(/目录白名单/).inputValue(), 'Team');
+  assert.equal(await settings.getByLabel(/允许的 Origin/).inputValue(), 'https://agent.example.test');
+  await settings.getByText(url + '/mcp', { exact: true }).waitFor();
+
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await button(settings, '复制端点').click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), url + '/mcp');
+  await button(settings, '复制 Codex 配置').click();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /\[mcp_servers\.files\]/);
+  await settings.getByLabel('令牌名称').fill('Browser client');
+  await settings.getByLabel('有效天数').fill('7');
+  await button(settings, '创建令牌').click();
+  const dialog = page.getByRole('dialog', { name: 'MCP 令牌已创建' });
+  const token = await dialog.getByLabel('MCP 令牌明文').inputValue();
+  assert.match(token, /^files_mcp_/);
+  await button(dialog, '复制令牌').click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), token);
+  await button(dialog, '关闭').click();
+  assert.equal(await dialog.count(), 0);
+  await settings.getByText('Browser client', { exact: true }).waitFor();
+  const tools = () => page.request.post(url + '/mcp', {
+    headers: { Authorization: 'Bearer ' + token, Accept: 'application/json, text/event-stream' },
+    data: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+  });
+  const authorized = await tools();
+  assert.equal(authorized.status(), 200);
+  assert.equal(authorized.headers()['mcp-session-id'], undefined);
+  assert.match(await authorized.text(), /write_file/);
+  await button(settings, '撤销 Browser client').click();
+  await settings.getByText('令牌已撤销', { exact: true }).waitFor();
+  assert.equal((await tools()).status(), 401);
+  await page.reload();
+  await settings.getByText('暂无 MCP 令牌。', { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});

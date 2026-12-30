@@ -165,6 +165,12 @@ Files 默认只监听本机回环地址，不直接裸露到公网。
 - **域名公网访问（推荐）**：在前面放置 Nginx、Caddy 等 HTTPS 反向代理转发到 `127.0.0.1:8317`，并设置环境变量 `FILES_PUBLIC_URL=https://files.example.com`（通行密钥与 OIDC 登录会使用该地址）。
 - **局域网访问**：可按需设置 `FILES_PUBLIC_URL=http://<机器IP>:8317`；Docker 方式可在 `.env` 中加 `FILES_BIND=0.0.0.0`，宿主机安装可设置 `FILES_HOST=0.0.0.0` 并放行对应防火墙端口。
 
+### 接入 MCP 客户端
+
+管理员打开「设置 → MCP 服务」，启用并保存后创建专用令牌。复制页面上的端点和 Claude Code、Codex 或 Cursor 配置，将令牌放在客户端环境变量或密钥设置中。令牌在创建时显示一次，也可以在设置页撤销。
+
+MCP 默认停用，启用后默认只读。目录白名单按 `FILES_ROOT` 下的相对路径配置，账号权限继续生效。写入和移入回收站可以分别开启。文本读取单次最多 256 KiB，PDF 正文提取使用 Poppler 的 `pdftotext`。配置 `FILES_PUBLIC_URL` 与 `FILES_OIDC_ISSUER` 后，服务同时提供 RFC 9728 元数据。
+
 ### 开启双重验证（TOTP）
 
 生成一条 32 字节 Base64 密钥并写入 `FILES_MASTER_KEY`：

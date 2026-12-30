@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS files_identity_init(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS files_identity(username TEXT PRIMARY KEY REFERENCES files_accounts(username) ON DELETE CASCADE, policy TEXT NOT NULL, security TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS files_groups(name TEXT PRIMARY KEY, rules TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS files_api_tokens(id TEXT PRIMARY KEY,username TEXT NOT NULL REFERENCES files_accounts(username) ON DELETE CASCADE,digest TEXT UNIQUE NOT NULL,label TEXT NOT NULL,expires BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS files_mcp_tokens(id TEXT PRIMARY KEY,username TEXT NOT NULL REFERENCES files_accounts(username) ON DELETE CASCADE,digest TEXT UNIQUE NOT NULL,label TEXT NOT NULL,expires BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS files_mcp_tokens_user ON files_mcp_tokens(username);
 CREATE TABLE IF NOT EXISTS files_passkeys(id TEXT PRIMARY KEY,username TEXT NOT NULL REFERENCES files_accounts(username) ON DELETE CASCADE,credential TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS files_activity(id TEXT PRIMARY KEY,username TEXT NOT NULL,action TEXT NOT NULL,created BIGINT NOT NULL);
 CREATE INDEX IF NOT EXISTS files_activity_time ON files_activity(created);
@@ -35,7 +37,7 @@ CREATE INDEX IF NOT EXISTS files_activity_time ON files_activity(created);
 func MigrationTables() map[string][]string {
 	return map[string][]string{
 		"files_identity_init": {"id"}, "files_identity": {"username", "policy", "security"}, "files_groups": {"name", "rules"},
-		"files_api_tokens": {"id", "username", "digest", "label", "expires"}, "files_passkeys": {"id", "username", "credential"}, "files_activity": {"id", "username", "action", "created"},
+		"files_api_tokens": {"id", "username", "digest", "label", "expires"}, "files_mcp_tokens": {"id", "username", "digest", "label", "expires"}, "files_passkeys": {"id", "username", "credential"}, "files_activity": {"id", "username", "action", "created"},
 	}
 }
 

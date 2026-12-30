@@ -10,6 +10,14 @@ Files 是独立的 Linux 应用。Go 服务将 SolidJS 的静态构建产物嵌�
 - 使用 HTTPS 域名或 localhost 注册通行密钥。OIDC 配置项为 `FILES_OIDC_ISSUER`、`FILES_OIDC_CLIENT_ID`、`FILES_OIDC_CLIENT_SECRET`。在身份提供方登记 `FILES_PUBLIC_URL` 加 `/api/account/oidc/callback`。已有账号需要绑定对应的身份。
 - 分享链接的令牌在 URL fragment 中，访问请求将令牌或接收记录 ID 放在请求体中。分享按所有者当前权限和文件身份重新校验，可设置接收人、口令、到期时间、下载和目录上传权限。对代理关闭请求体和敏感请求头日志。
 
+## MCP 服务
+
+管理员通过设置页管理服务和专用令牌。`POST /api/mcp/{settings,save,tokens,create-token,revoke-token}` 使用现有浏览器会话与 CSRF 检查。全局设置存入 `files_mcp_settings`，缺省关闭。令牌存入身份模块的 `files_mcp_tokens`，绑定创建者账号，只存摘要，可选择有效期。令牌适用于 `/mcp`，账号状态和 ACL 在每个请求中重新检查。
+
+`/mcp` 在现有进程内提供无状态 Streamable HTTP。Origin 检查使用配置的公开地址和白名单。配置公开地址与 OIDC issuer 后提供 RFC 9728 元数据。客户端使用设置页签发的 Bearer 令牌接入。
+
+工具路径和 `files:///` URI 相对令牌账号根目录，使用斜杠分段。全局允许目录相对 `FILES_ROOT`，取白名单与账号 ACL 的交集。写入和回收独立授权，遵循账号受限模式与现有移动权限。删除复用账号根目录内的回收站。调用日志记录账号、工具、目标路径和结果。禁用服务或撤销令牌对后续请求生效。
+
 ## 文件操作
 
 路径使用逐段的字符串数组。宿主通过已打开的目录描述符访问文件，拒绝软链接、特殊文件、穿越路径和保留的 `.files-*` 名称。业务目录应由可信系统用户管理，避免并发外部改写。使用支持 `renameat2(RENAME_NOREPLACE)`、硬链接和匿名临时文件的 Linux 文件系统。跨设备移动会失败。

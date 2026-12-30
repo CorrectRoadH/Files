@@ -28,7 +28,7 @@ func validName(name string) bool {
 }
 
 func revoke(ctx context.Context, tx *sql.Tx, user string) error {
-	for _, q := range []string{"DELETE FROM files_sessions WHERE username=$1", "DELETE FROM files_api_tokens WHERE username=$1"} {
+	for _, q := range []string{"DELETE FROM files_sessions WHERE username=$1", "DELETE FROM files_api_tokens WHERE username=$1", "DELETE FROM files_mcp_tokens WHERE username=$1"} {
 		if _, err := tx.ExecContext(ctx, q, user); err != nil {
 			return err
 		}

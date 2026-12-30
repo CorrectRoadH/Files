@@ -44,6 +44,7 @@ import {
 } from './api';
 import { Modal } from './ui';
 import Catalog, { type Source, type Tab } from './Catalog';
+import McpSettings from './McpSettings';
 import PluginSettings, { type Remote } from './PluginSettings';
 import { contributions, type ActionLocation, type PaletteCommand } from './Contributions';
 import { Browser, entryKind, type EntryKind, type GroupBy } from './Browser';
@@ -128,6 +129,7 @@ const translated: Record<Page, string> = {
   trash: '回收站',
   account: '账号与安全',
   preferences: '偏好设置',
+  mcp: 'MCP 服务',
   jobs: '后台任务',
 };
 const scoped = (path: string[]) => path.map(encodeURIComponent).join('/');
@@ -1328,7 +1330,7 @@ export default function Workspace(props: {
       return;
     }
     if (
-      (page === 'plugins' && props.session.admin) ||
+      ((page === 'plugins' || page === 'mcp') && props.session.admin) ||
       page === 'jobs' ||
       page === 'account' ||
       page === 'preferences' ||
@@ -2606,6 +2608,9 @@ export default function Workspace(props: {
               initialInput={pageInput()}
               onConsumedInitial={() => setPageInput('')}
             />
+          </Match>
+          <Match when={view() === 'mcp' && props.session.admin}>
+            <McpSettings />
           </Match>
           <Match when={view() === 'preferences'}>
             <PreferencesPanel prefs={prefs()} apps={props.session.apps} save={save} />

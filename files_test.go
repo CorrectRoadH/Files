@@ -73,6 +73,13 @@ func TestPostgresMigration(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO files_sessions VALUES ('key','a',111); INSERT INTO files_plugin_data VALUES ('a','smb','profile','{}')"); err != nil {
 		t.Fatal(err)
 	}
+	// MCP configuration and scoped token digests are durable across backends.
+	if _, err := db.Exec("INSERT INTO files_mcp_settings VALUES('global',$1)", `{"enabled":true,"allowedRoots":["Team"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO files_mcp_tokens VALUES('test-mcp','a',$1,'Migration check',0)", tokenHash("files_mcp_migration")); err != nil {
+		t.Fatal(err)
+	}
 	rev := seedPlugin(t, db, "inspector")
 	seedData(t, db, "inspector", rev, false)
 	db.Close()
@@ -123,6 +130,14 @@ func TestPostgresMigration(t *testing.T) {
 	var n int
 	if err = target.QueryRow("SELECT count(*) FROM files_sessions").Scan(&n); err != nil || n != 0 {
 		t.Fatal("migrated sessions", err)
+	}
+	settings, err := (&server{db: target}).loadMCPSettings(ctx)
+	if err != nil || !settings.Enabled || len(settings.AllowedRoots) != 1 || settings.AllowedRoots[0] != "Team" {
+		t.Fatalf("MCP settings migration: %+v (%v)", settings, err)
+	}
+	var mcpDigest string
+	if err := target.QueryRow("SELECT digest FROM files_mcp_tokens WHERE id='test-mcp'").Scan(&mcpDigest); err != nil || mcpDigest != tokenHash("files_mcp_migration") {
+		t.Fatal("MCP token digest migration", err)
 	}
 	checkStore(t, target)
 	seedData(t, target, "inspector", rev, true)

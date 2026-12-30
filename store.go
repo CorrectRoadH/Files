@@ -25,6 +25,7 @@ const schema = `
 CREATE TABLE IF NOT EXISTS files_accounts (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS files_sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES files_accounts(username) ON DELETE CASCADE, expires BIGINT NOT NULL);
 CREATE INDEX IF NOT EXISTS files_expiry ON files_sessions(expires);
+CREATE TABLE IF NOT EXISTS files_mcp_settings (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS files_plugin_data (
  username TEXT NOT NULL REFERENCES files_accounts(username) ON DELETE CASCADE,
  plugin TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL,
@@ -159,11 +160,12 @@ func migrate(ctx context.Context, src, dst *sql.DB, backup string) error {
 	}
 	defer tx.Rollback()
 	tables := map[string][]string{
-		"files_accounts":    {"username", "password_hash"},
-		"files_plugin_data": {"username", "plugin", "name", "value"},
-		"files_jobs":        {"id", "username", "created", "data"},
+		"files_accounts":     {"username", "password_hash"},
+		"files_plugin_data":  {"username", "plugin", "name", "value"},
+		"files_jobs":         {"id", "username", "created", "data"},
+		"files_mcp_settings": {"id", "data"},
 	}
-	order := []string{"files_accounts", "files_plugin_data", "files_jobs"}
+	order := []string{"files_accounts", "files_plugin_data", "files_jobs", "files_mcp_settings"}
 	var companions []string
 	for _, group := range []map[string][]string{identity.MigrationTables(), plugins.MigrationTables()} {
 		for name, cols := range group {
@@ -202,7 +204,7 @@ func migrate(ctx context.Context, src, dst *sql.DB, backup string) error {
 			return err
 		}
 		if n == 0 && name != "files_accounts" && name != "files_plugin_data" {
-			if _, required := identity.MigrationTables()[name]; required && identityTables > 0 {
+			if _, required := identity.MigrationTables()[name]; required && identityTables > 0 && name != "files_mcp_tokens" {
 				return errors.New("incomplete identity schema")
 			}
 			continue

@@ -97,6 +97,16 @@ export type Provider = {
   locations?: Connection[];
 };
 export type PluginTag = { id: string; label: string };
+export type McpSettings = {
+  enabled: boolean;
+  allowWrite: boolean;
+  allowDelete: boolean;
+  allowedRoots: string[];
+  allowedOrigins: string[];
+};
+export type McpSettingsView = McpSettings & { endpoint: string };
+export type McpToken = { id: string; label: string; expires: number };
+
 export type Session = {
   user: string;
   admin: boolean;

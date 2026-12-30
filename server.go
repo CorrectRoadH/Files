@@ -131,15 +131,19 @@ func (s *server) handler() http.Handler {
 		httpx.Send(w, 200, map[string]string{"status": "ready"})
 	})
 	s.auth.Register(mux)
+	mcpHandler := s.mcpHandler(mux)
 	mux.HandleFunc("POST /api/{action}", s.api)
 	mux.HandleFunc("POST /api/providers/{id}/{action}", s.api)
-	for _, group := range []string{"plugins", "library", "documents", "jobs", "workspace", "uploads"} {
+	for _, group := range []string{"plugins", "library", "documents", "jobs", "workspace", "uploads", "mcp"} {
 		mux.HandleFunc("POST /api/"+group+"/{action}", s.api)
 	}
 	mux.HandleFunc("GET /api/media/{action}", s.media)
 	static, _ := fs.Sub(assets, "web/dist")
 	mux.Handle("GET /", http.FileServerFS(static))
-	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	originProtection := http.NewCrossOriginProtection()
+	// The bearer-only MCP endpoint applies its own configured Origin policy.
+	originProtection.AddInsecureBypassPattern("/mcp")
+	return originProtection.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; connect-src 'self' blob:; style-src 'self' 'unsafe-inline' blob:; font-src 'self' blob: data:; img-src 'self' blob: data:; media-src 'self' blob:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
@@ -149,6 +153,10 @@ func (s *server) handler() http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		applyRouteDeadlines(w, r)
+		if r.URL.EscapedPath() == "/mcp" {
+			mcpHandler.ServeHTTP(w, r)
+			return
+		}
 		if shouldGzipRequest(r) {
 			gzw := newGzipResponseWriter(w)
 			defer gzw.Close()
@@ -531,6 +539,8 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.Pattern {
+	case "POST /api/mcp/{action}":
+		s.mcpAdmin(w, r, a)
 	case "POST /api/documents/{action}":
 		var path []string
 		if action == "create" || action == "save" || action == "restore" {
