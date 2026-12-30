@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack }
 import { ArrowLeft, Clipboard, File, Folder, Plug, RefreshCw, Shield, X } from 'lucide-solid';
 import {
   json,
+  mediaURL,
   message,
   size,
   type Action,
@@ -14,6 +15,7 @@ import {
 import { CopyButton, Modal } from './ui';
 import PluginUI from './PluginUI';
 import ComicReader from './ComicReader';
+import EbookReader from './EbookReader';
 import { buildMenuTree, RecursiveMenuItems } from './Submenu';
 import { formatKey, getEffectivePluginHotkey } from './hotkeys';
 import type { AppHotkeyBinding } from '@tanstack/hotkeys';
@@ -285,12 +287,12 @@ export function contributions(
     const view = active();
     if (view?.target && !list.some((a) => a.revision === view.target?.app.revision)) untrack(clear);
   });
-  let flushComic: (() => Promise<void>) | undefined;
+  let flushReader: (() => Promise<void>) | undefined;
   async function close() {
     const view = active();
     if (view?.preview && view.target && !pending()) {
       try {
-        await flushComic?.();
+        await flushReader?.();
         if (active() !== view) return;
         const r = await invoke({ ...view.target, hook: 'onBeforeClose' });
         if (active() !== view) return;
@@ -717,7 +719,9 @@ export function contributions(
               ? media
               : undefined;
           };
-          const book = () => v().preview && v().target?.app.id === 'ebook';
+          const ebookPreview = () => v().preview && v().target?.app.id === 'ebook';
+          const book = () =>
+            ebookPreview() && v().result.view?.kind === 'ebook' ? v().result.view?.ebook : undefined;
           const hasBody = () =>
             Boolean(
               v().result.view ||
@@ -736,14 +740,16 @@ export function contributions(
                 comic()
                   ? 'full-reader comic-reader'
                   : book()
-                    ? 'full-reader reading book-reader'
-                    : v().result.view?.kind === 'media'
-                      ? 'pui-modal pui-media-modal'
-                      : v().preview
-                        ? 'reading'
-                        : v().result.view
-                          ? 'pui-modal'
-                          : ''
+                    ? 'full-reader book-reader'
+                    : ebookPreview()
+                      ? 'full-reader reading book-reader'
+                      : v().result.view?.kind === 'media'
+                        ? 'pui-modal pui-media-modal'
+                        : v().preview
+                          ? 'reading'
+                          : v().result.view
+                            ? 'pui-modal'
+                            : ''
               }
             >
               <Show when={pending()}>
@@ -788,7 +794,7 @@ export function contributions(
                     <ComicReader
                       media={media}
                       beforeClose={(flush) => {
-                        flushComic = flush;
+                        flushReader = flush;
                       }}
                       load={async (index, signal) => {
                         const out = await invoke(
@@ -804,7 +810,32 @@ export function contributions(
                   );
                 }}
               </Show>
-              <Show when={hasBody() && !comic()}>
+              <Show when={book()} keyed>
+                {(initial) => {
+                  const target = v().target!;
+                  const item = target.items[0];
+                  const loc = target.location;
+                  const source = mediaURL('download', [...target.directory, item.name], {
+                    provider: loc?.locality !== 'local' ? loc?.provider : undefined,
+                    location: loc?.locality !== 'local' ? loc?.locationId : undefined,
+                  });
+                  return (
+                    <EbookReader
+                      name={item.name}
+                      source={source}
+                      initial={initial}
+                      close={() => void close()}
+                      beforeClose={(flush) => {
+                        flushReader = flush;
+                      }}
+                      save={async (update, signal) => {
+                        await invoke({ ...target, hook: 'onOpen', input: JSON.stringify(update) }, signal);
+                      }}
+                    />
+                  );
+                }}
+              </Show>
+              <Show when={hasBody() && !comic() && !book()}>
                 <ResultContent
                   result={v().result}
                   busy={pending()}
@@ -851,7 +882,7 @@ export function contributions(
                   </div>
                 )}
               </Show>
-              <Show when={v().target && v().preview && !comic()}>
+              <Show when={v().target && v().preview && !comic() && !book()}>
                 <div class="actions">
                   <Actions
                     slot="preview"

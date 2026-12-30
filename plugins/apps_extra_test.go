@@ -3,6 +3,7 @@ package plugins
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -524,46 +525,54 @@ func TestEbookProgressQuotaAndMigration(t *testing.T) {
 	}
 	data := m.Data("a", pkg.ID, "r1")
 
-	// Seed a legacy per-version progress key and confirm migration works.
-	if _, err := data.Call(ctx, "store.set", []json.RawMessage{json.RawMessage(`"ver-legacy"`), json.RawMessage(`4`)}); err != nil {
-		t.Fatal(err)
-	}
-	var gotChapter int
-	bridge := func(ctx context.Context, method string, args []json.RawMessage) (any, error) {
-		if method == "files.ebook" {
-			_ = json.Unmarshal(args[1], &gotChapter)
-			return sdk.Result{
-				Title: "测试书籍 · " + string(rune('1'+gotChapter)) + " / 6",
-				Text:  "chapter text",
-				Choices: []sdk.Choice{
-					{Label: "上一章", Value: "3"},
-					{Label: "下一章", Value: "5"},
-				},
-			}, nil
+	for key, value := range map[string]string{
+		"ver-legacy": "4",
+		"progress":   `{"chapter.epub:1000":{"chapter":3,"updated":1}}`,
+	} {
+		name, _ := json.Marshal(key)
+		if _, err := data.Call(ctx, "store.set", []json.RawMessage{name, json.RawMessage(value)}); err != nil {
+			t.Fatal(err)
 		}
-		return data.Call(ctx, method, args)
 	}
-	res, err := prog.Call(ctx, sdk.Request{
-		Hook:  "onOpen",
-		Items: []sdk.Item{{Entry: Entry{Name: "legacy.epub", Size: 1000, Version: "ver-legacy"}, Path: []string{"books", "legacy.epub"}}},
-	}, bridge)
-	if err != nil || gotChapter != 4 {
-		t.Fatalf("legacy migration: chapter=%d err=%v", gotChapter, err)
+	open := func(item sdk.Item, input string) sdk.Result {
+		t.Helper()
+		res, err := prog.Call(ctx, sdk.Request{Hook: "onOpen", Items: []sdk.Item{item}, Input: input}, data.Call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
 	}
-	if res.View == nil || res.View.Kind != "detail" || res.View.Detail.Body != "chapter text" || len(res.View.Detail.Actions) != 2 || res.View.Detail.Actions[0].Label != "上一章" || res.View.Detail.Actions[1].Label != "下一章" || !res.View.Detail.Actions[1].Primary {
-		t.Fatalf("ebook detail view: %+v", res)
+	legacy := sdk.Item{Entry: Entry{Name: "legacy.epub", Size: 1000, Version: "ver-legacy"}, Path: []string{"books", "legacy.epub"}}
+	chapterOnly := sdk.Item{Entry: Entry{Name: "chapter.epub", Size: 1000}}
+	for _, tc := range []struct {
+		item    sdk.Item
+		chapter int
+	}{{legacy, 4}, {chapterOnly, 3}} {
+		res := open(tc.item, "")
+		if res.View == nil || res.View.Ebook == nil || res.View.Ebook.Position == nil ||
+			res.View.Ebook.Position.Chapter != tc.chapter {
+			t.Fatalf("legacy migration: %+v", res.View)
+		}
 	}
 
-	// Opening >70 distinct books must never hit the 64-key store quota.
-	for i := range 75 {
-		_, err := prog.Call(ctx, sdk.Request{
-			Hook:  "onOpen",
-			Input: "2",
-			Items: []sdk.Item{{Entry: Entry{Name: "book-" + string(rune('a'+(i%26))) + "-" + string(rune('0'+(i/26))) + ".epub", Size: int64(2000 + i)}}},
-		}, bridge)
-		if err != nil {
-			t.Fatalf("book %d failed: %v", i, err)
-		}
+	const sample = `{"position":{"chapter":2,"cfi":"epubcfi(/6/2!/4/2/1:8)","fraction":0.42}}`
+	open(legacy, sample)
+	res := open(legacy, "")
+	if res.View.Ebook.Position == nil || res.View.Ebook.Position.CFI != "epubcfi(/6/2!/4/2/1:8)" ||
+		res.View.Ebook.Position.Fraction != 0.42 {
+		t.Fatalf("exact bookmark: %+v", res.View.Ebook.Position)
+	}
+	for i := range 125 {
+		item := sdk.Item{Entry: Entry{Name: "b-" + strconv.Itoa(i) + ".epub", Size: 1}}
+		open(item, `{"position":{"chapter":2,"fraction":0.4}}`)
+	}
+	stored, err := data.Call(ctx, "store.get", []json.RawMessage{json.RawMessage(`"positions"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var positions map[string]sdk.EbookPosition
+	if err := json.Unmarshal(stored.(json.RawMessage), &positions); err != nil || len(positions) != 120 {
+		t.Fatalf("positions=%d err=%v", len(positions), err)
 	}
 }
 

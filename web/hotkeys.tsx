@@ -232,6 +232,54 @@ const APP_HOTKEY_DEFS = {
     meta: { name: '下一个 / 下一页', description: '在媒体预览或漫画阅读器中切到下一项', group: 'overlay' },
     options: { ignoreInputs: true },
   },
+  'ebook.forward': {
+    hotkey: 'Space' as Hotkey,
+    scope: 'ebook',
+    meta: { name: '电子书向后翻页', group: 'overlay' },
+    options: { ignoreInputs: true },
+  },
+  'ebook.backward': {
+    hotkey: 'Shift+Space' as Hotkey,
+    scope: 'ebook',
+    meta: { name: '电子书向前翻页', group: 'overlay' },
+    options: { ignoreInputs: true },
+  },
+  'ebook.forwardLetter': {
+    hotkey: 'J' as Hotkey,
+    scope: 'ebook',
+    meta: { name: '电子书向后翻页（J）', group: 'overlay' },
+    options: { ignoreInputs: true },
+  },
+  'ebook.backwardLetter': {
+    hotkey: 'K' as Hotkey,
+    scope: 'ebook',
+    meta: { name: '电子书向前翻页（K）', group: 'overlay' },
+    options: { ignoreInputs: true },
+  },
+  'ebook.toc': {
+    hotkey: 'T' as Hotkey,
+    scope: 'ebook',
+    meta: { name: '切换电子书目录', group: 'overlay' },
+    options: { ignoreInputs: true },
+  },
+  'ebook.search': {
+    hotkey: 'F' as Hotkey,
+    scope: 'ebook',
+    meta: { name: '打开书内搜索', group: 'overlay' },
+    options: { ignoreInputs: true },
+  },
+  'ebook.find': {
+    hotkey: 'Mod+F' as Hotkey,
+    scope: 'ebook',
+    meta: { name: '打开书内搜索（浏览器快捷键）', group: 'overlay' },
+    options: { ignoreInputs: false },
+  },
+  'ebook.close': {
+    hotkey: 'Escape' as Hotkey,
+    scope: 'ebook',
+    meta: { name: '关闭电子书面板或阅读器', group: 'overlay' },
+    options: { ignoreInputs: false },
+  },
 } as const;
 
 export type FilesHotkeyId = keyof typeof APP_HOTKEY_DEFS;

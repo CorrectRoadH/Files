@@ -73,7 +73,7 @@ func pdfThumbnail(ctx context.Context, file *os.File) ([]byte, error) {
 	return out.buf.Bytes(), nil
 }
 
-func epubThumbnail(ctx context.Context, file *os.File) ([]byte, error) {
+func bookThumbnail(ctx context.Context, file *os.File, ext string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -86,7 +86,23 @@ func epubThumbnail(ctx context.Context, file *os.File) ([]byte, error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	coverRaw, err := epub.ReadBookCover(ctx, file)
+	var coverRaw []byte
+	var err error
+	switch ext {
+	case ".epub":
+		coverRaw, err = epub.ReadBookCover(ctx, file)
+	case ".fb2":
+		coverRaw, err = readFB2Cover(ctx, file)
+	default:
+		var st os.FileInfo
+		st, err = file.Stat()
+		if err == nil && !st.Mode().IsRegular() {
+			err = errMedia
+		}
+		if err == nil {
+			coverRaw, err = readMOBICover(ctx, file, st.Size())
+		}
+	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
@@ -96,8 +112,7 @@ func epubThumbnail(ctx context.Context, file *os.File) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(coverRaw))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageDim || cfg.Height > maxImageDim || int64(cfg.Width)*int64(cfg.Height) > maxImagePixel {
+	if !validCoverConfig(coverRaw) {
 		return nil, errMedia
 	}
 	img, _, err := image.Decode(bytes.NewReader(coverRaw))
@@ -113,6 +128,12 @@ func epubThumbnail(ctx context.Context, file *os.File) ([]byte, error) {
 		return nil, errMedia
 	}
 	return out.Bytes(), nil
+}
+
+func validCoverConfig(raw []byte) bool {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	return err == nil && cfg.Width > 0 && cfg.Height > 0 && cfg.Width <= maxImageDim &&
+		cfg.Height <= maxImageDim && int64(cfg.Width)*int64(cfg.Height) <= maxImagePixel
 }
 
 func scaleImage(src image.Image, maxDim int) image.Image {

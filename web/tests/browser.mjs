@@ -123,7 +123,18 @@ async function start(t, dir, fixture) {
 set -eu
 case "$1" in
   obscure) cat >/dev/null; echo opaque ;;
-  lsjson) test "$RCLONE_CONFIG_FILES_PASS" = opaque; echo '[{"Name":"远程文件夹","IsDir":true,"Size":0}]' ;;
+  lsjson)
+    test "$RCLONE_CONFIG_FILES_PASS" = opaque
+    if [ -f data/book.epub ]; then
+      size=$(wc -c < data/book.epub)
+      case "$*" in
+        *--stat*) printf '{"Name":"book.epub","IsDir":false,"Size":%s}\n' "$size" ;;
+        *) printf '[{"Name":"book.epub","IsDir":false,"Size":%s}]\n' "$size" ;;
+      esac
+    else
+      echo '[{"Name":"远程文件夹","IsDir":true,"Size":0}]'
+    fi ;;
+  cat) test "$RCLONE_CONFIG_FILES_PASS" = opaque; cat data/book.epub ;;
   *) exit 1 ;;
 esac
 `,
@@ -637,7 +648,7 @@ test('column folder menu targets the parent path and keeps shared columns mounte
   assert.equal(await page.locator('.file-row').count(), 0);
 });
 
-test('continuous comic reader fills the viewport and resumes after scrolling', { timeout: 40000 }, async (t) => {
+test('ebook and continuous comic readers render and restore progress', { timeout: 75000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'files-comic-'));
   const cleanup = [];
   t.after(async () => {
@@ -675,31 +686,138 @@ test('continuous comic reader fills the viewport and resumes after scrolling', {
     'data = sys.stdin.buffer.read()',
     'with zipfile.ZipFile(sys.argv[1], "w") as z:',
     '    for i in range(20): z.writestr(f"{i:03}.png", data)',
-    'with zipfile.ZipFile(sys.argv[2], "w") as z:',
-    `    z.writestr("META-INF/container.xml", '<container><rootfiles><rootfile full-path="OEBPS/book.opf"/></rootfiles></container>')`,
-    `    z.writestr("OEBPS/book.opf", '<package version="3.0"><metadata><title>Book</title></metadata><manifest><item id="a" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>')`,
-    '    z.writestr("OEBPS/chapter.xhtml", "<html><body>" + "<p>Read me</p>" * 140 + "</body></html>")',
-  ].join('\n'), join(root, 'volume.cbz'), join(root, 'book.epub')], { input: Buffer.from(png, 'base64') });
+  ].join('\n'), join(root, 'volume.cbz')], { input: Buffer.from(png, 'base64') });
+  execFileSync('python3', [join(import.meta.dirname, 'ebook-fixtures.py'), root], {
+    input: Buffer.from(png, 'base64'),
+  });
   await button(page, '插件').click();
   await page.getByRole('tab', { name: '来源' }).click();
   await page.locator('input[placeholder*="owner"]').fill(origin + '/source/catalog.json');
   await button(page, '添加来源').click();
   await page.getByText('4 个插件').waitFor();
   await page.getByRole('tab', { name: '插件市场' }).click();
-  for (const name of ['漫画阅读器', 'EPUB 阅读器']) {
+  for (const name of ['漫画阅读器', '电子书阅读器', 'SMB 共享']) {
     await button(page.locator('.market-card').filter({ hasText: name }), '安装').click();
     await button(page, '下载并安装').click();
     await page.locator('dialog').waitFor({ state: 'hidden' });
   }
   await button(page.locator('aside'), '本地文件').click();
+  const pageErrors = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  const probes = [];
+  await page.route(/ebook-probe|reader-probe\.invalid/, (route) => {
+    probes.push(route.request().url());
+    return route.abort();
+  });
+  const reader = page.locator('dialog.book-reader');
+  async function chapter(locate) {
+    const end = Date.now() + 5000;
+    while (Date.now() < end) {
+      for (const frame of page.frames().filter((f) => f.url() === 'about:srcdoc')) {
+        const locator = locate(frame);
+        if (await locator.count().catch(() => 0)) return locator;
+      }
+      await delay(30);
+    }
+    throw Error('Expected ebook content was not rendered: ' + String(locate));
+  }
+  const rendererFlow = (flow) => page.waitForFunction((value) =>
+    document.querySelector('foliate-view')?.renderer?.getAttribute('flow') === value, flow);
+  const closeBook = async () => {
+    await button(reader, '关闭').click();
+    await reader.waitFor({ state: 'hidden' });
+  };
   await button(page, 'book.epub').click();
-  const body = page.locator('.book-reader .pui-body');
-  await body.waitFor();
-  assert.equal(await body.evaluate((el) => getComputedStyle(el).maxHeight), 'none');
-  assert.match(await body.textContent(), /Read me/);
-  assert.deepEqual(await page.locator('dialog').boundingBox(), { x: 0, y: 0, ...page.viewportSize() });
+  await (await chapter((frame) => frame.getByAltText('测试封面'))).evaluate((img) => img.decode());
+  const bookFrame = page.frames().find((frame) => frame.url() === 'about:srcdoc');
+  assert.equal(await (await bookFrame.frameElement()).getAttribute('sandbox'), 'allow-same-origin');
+  assert.deepEqual(await reader.boundingBox(), { x: 0, y: 0, ...page.viewportSize() });
+  await page.keyboard.press('ArrowRight');
+  await chapter((frame) => frame.getByRole('heading', { name: 'Read me' }));
+  await (await chapter((frame) => frame.getByAltText('章节插图'))).evaluate((img) => img.decode());
+  assert.equal(await (await chapter((frame) => frame.locator('h1'))).evaluate((h) => getComputedStyle(h).color), 'rgb(12, 90, 87)');
+  await chapter((frame) => frame.getByText('Table cell'));
+  await chapter((frame) => frame.getByText('fn main() { return; }'));
+  await button(reader, '目录').click();
+  const toc = reader.getByRole('complementary', { name: '书籍目录' });
+  await button(toc, '小节').click();
+  await toc.locator('[aria-current="location"]').filter({ hasText: '小节' }).waitFor();
+  await (await chapter((frame) => frame.getByRole('link', { name: 'Read footnote' }))).click();
+  await chapter((frame) => frame.getByText('This is the footnote.'));
+  await button(toc, '小节').click();
+  await chapter((frame) => frame.getByRole('heading', { name: 'Nested heading' }));
+  await (await chapter((frame) => frame.getByRole('link', { name: 'External link' }))).click();
+  assert.deepEqual(probes, []);
+  assert.equal(await page.locator('html').getAttribute('data-ebook-script'), null);
+
+  await page.keyboard.press('f');
+  const search = reader.getByRole('complementary', { name: '书内搜索' });
+  await search.getByRole('searchbox').fill('NeedleInBook');
+  await search.getByRole('searchbox').press('Enter');
+  await search.locator('mark').filter({ hasText: 'NeedleInBook' }).click();
+  await chapter((frame) => frame.getByText(/NeedleInBook appears/));
+  await button(reader, '排版设置').click();
+  await reader.getByLabel('主题').selectOption('sepia');
+  await reader.getByRole('slider', { name: '字号' }).fill('24');
+  assert.equal(await (await chapter((frame) => frame.locator('body'))).evaluate((el) => getComputedStyle(el).fontSize), '24px');
+  await reader.getByLabel('阅读模式').selectOption('scrolled');
+  await rendererFlow('scrolled');
+  await button(reader, '排版设置').click();
+  await button(reader, '下一页').click();
+  await button(reader, '下一页').click();
+  const percentage = reader.locator('.ebook-location span').last();
+  const beforeClose = await percentage.textContent();
+  assert.ok(Number.parseFloat(beforeClose) > 1, beforeClose);
+  await closeBook();
+  await button(page, 'book.epub').click();
+  await chapter((frame) => frame.getByRole('heading', { name: 'Read me' }));
+  await reader.locator('.ebook[data-theme="sepia"]').waitFor();
+  await rendererFlow('scrolled');
+  const reopened = await percentage.textContent();
+  assert.ok(Math.abs(Number.parseFloat(reopened) - Number.parseFloat(beforeClose)) <= 1, { beforeClose, reopened });
+  assert.equal(await (await chapter((frame) => frame.locator('body'))).evaluate((el) => getComputedStyle(el).fontSize), '24px');
   await page.keyboard.press('Escape');
-  await body.waitFor({ state: 'hidden' });
+  await reader.waitFor({ state: 'hidden' });
+
+  for (const [file, title] of [['legacy.mobi', 'Legacy MOBI'], ['modern.azw3', 'KF8 body'],
+    ['modern.kf8', 'KF8 body'], ['fiction.fb2', 'FB2 body']]) {
+    await button(page, file).click();
+    await button(reader, '下一页').waitFor();
+    if (file.endsWith('.fb2') && !(await Promise.all(page.frames().map((frame) => frame.getByText(title, { exact: true }).count().catch(() => 0)))).some(Boolean)) {
+      await button(reader, '下一页').click();
+    }
+    await chapter((frame) => frame.getByText(title, { exact: true }));
+    await closeBook();
+    const thumb = await page.request.get(url + '/api/media/thumbnail?' + new URLSearchParams({path: JSON.stringify([file])}));
+    assert.equal(thumb.headers()['content-type'], 'image/png', file);
+  }
+
+  await button(page, 'protected.azw3').click();
+  await reader.getByRole('alert').filter({ hasText: 'DRM 保护' }).waitFor();
+  await reader.getByRole('link', { name: '下载电子书' }).waitFor();
+  await closeBook();
+  await button(page, 'broken.epub').click();
+  await reader.getByRole('alert').filter({ hasText: '无法读取这本电子书' }).waitFor();
+  await closeBook();
+  await button(page, 'fixed.epub').click();
+  await chapter((frame) => frame.getByText('Fixed page one', { exact: true }));
+  await button(reader, '下一页').click();
+  await chapter((frame) => frame.getByText('Fixed page two', { exact: true }));
+  await closeBook();
+
+  await button(page, 'SMB 共享 设置').click();
+  await page.getByLabel('显示名称').fill('书籍共享');
+  for (const [key, value] of Object.entries({ password, host: '127.0.0.1', share: 'Books', user: 'test' })) {
+    await page.locator('[data-field=' + key + ']').fill(value);
+  }
+  await button(page, '连接并浏览').click();
+  await button(page, 'book.epub').click();
+  await (await chapter((frame) => frame.getByAltText('测试封面'))).evaluate((img) => img.decode());
+  await closeBook();
+  await button(page.locator('aside'), '本地文件').click();
+
+  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(probes, []);
   await button(page, 'volume.cbz').click();
   const strip = page.locator('.comic-strip');
   await strip.waitFor();

@@ -213,11 +213,12 @@ var (
 )
 
 func renderThumbnail(ctx context.Context, file *os.File, name string) ([]byte, error) {
+	ext := strings.ToLower(filepath.Ext(name))
 	switch {
-	case strings.EqualFold(filepath.Ext(name), ".pdf"):
+	case ext == ".pdf":
 		return pdfThumbnail(ctx, file)
-	case strings.EqualFold(filepath.Ext(name), ".epub"):
-		return epubThumbnail(ctx, file)
+	case ext == ".epub" || ext == ".mobi" || ext == ".azw3" || ext == ".kf8" || ext == ".fb2":
+		return bookThumbnail(ctx, file, ext)
 	case isRAW(name):
 		return rawThumbnail(ctx, file)
 	default:

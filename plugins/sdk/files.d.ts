@@ -255,12 +255,24 @@ declare namespace Files {
     actions?: ActionItem[];
     toast?: ToastSpec;
   };
+  type EbookPosition = { chapter: number; cfi?: string; fraction: number };
+  type EbookPreferences = {
+    flow: 'paginated' | 'scrolled';
+    theme: 'system' | 'light' | 'sepia' | 'dark';
+    font: 'serif' | 'sans-serif' | 'monospace';
+    fontSize: number;
+    lineHeight: number;
+    lineWidth: number;
+  };
+  /** Reader state for the official ebook preview. The host supplies the selected file. */
+  type EbookSpec = { position?: EbookPosition; preferences?: EbookPreferences };
   type View =
     | { kind: 'list'; list: ListSpec }
     | { kind: 'detail'; detail: DetailSpec }
     | { kind: 'form'; form: FormSpec }
     | { kind: 'grid'; grid: GridSpec }
-    | { kind: 'media'; media: MediaSpec };
+    | { kind: 'media'; media: MediaSpec }
+    | { kind: 'ebook'; ebook: EbookSpec };
   type EnqueueSpec = {
     input: string;
     label?: string;

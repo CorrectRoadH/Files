@@ -222,13 +222,24 @@ export type UIMediaView = {
   actions?: UIAction[];
   toast?: UIToast;
 };
+export type EbookPosition = { chapter: number; cfi?: string; fraction: number };
+export type EbookPreferences = {
+  flow: 'paginated' | 'scrolled';
+  theme: 'system' | 'light' | 'sepia' | 'dark';
+  font: 'serif' | 'sans-serif' | 'monospace';
+  fontSize: number;
+  lineHeight: number;
+  lineWidth: number;
+};
+export type EbookView = { position?: EbookPosition; preferences?: EbookPreferences };
 export type UIView = {
-  kind: 'list' | 'detail' | 'form' | 'grid' | 'media';
+  kind: 'list' | 'detail' | 'form' | 'grid' | 'media' | 'ebook';
   list?: UIListView;
   detail?: UIDetailView;
   form?: UIFormView;
   grid?: UIGridView;
   media?: UIMediaView;
+  ebook?: EbookView;
 };
 export type PluginResult = {
   title?: string;

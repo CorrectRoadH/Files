@@ -394,25 +394,54 @@
     {
       "api": 1,
       "id": "ebook",
-      "name": "EPUB 阅读器",
-      "description": "按顺序阅读 EPUB 章节，记住每本书的阅读进度。",
+      "name": "电子书阅读器",
+      "description": "阅读 EPUB、MOBI、AZW3、KF8、FB2，支持目录、全文搜索、排版设置和阅读进度记忆。",
       "icon": "book-open",
-      "version": "1.0.0",
+      "version": "2.0.0",
       "file": "apps/ebook/index.ts",
-      "sha256": "a1cff30c669e5ef2a446377b953561e54c5208bfafef704a4d2291179748d94e",
+      "sha256": "6c702a6e6d34fcabf53c441ad7d4036f74b05a2b202c91e9006c90774a1b4e29",
       "permissions": [
         "files.read",
         "store"
       ],
       "preview": [
-        "epub"
+        "epub",
+        "mobi",
+        "azw3",
+        "kf8",
+        "fb2"
+      ],
+      "thumbnails": [
+        "epub",
+        "mobi",
+        "azw3",
+        "kf8",
+        "fb2"
       ],
       "fileTypes": [
         {
-          "extensions": [
-            "epub"
-          ],
+          "extensions": ["epub"],
           "label": "EPUB",
+          "tone": "teal"
+        },
+        {
+          "extensions": ["mobi"],
+          "label": "MOBI",
+          "tone": "teal"
+        },
+        {
+          "extensions": ["azw3"],
+          "label": "AZW3",
+          "tone": "teal"
+        },
+        {
+          "extensions": ["kf8"],
+          "label": "KF8",
+          "tone": "teal"
+        },
+        {
+          "extensions": ["fb2"],
+          "label": "FB2",
           "tone": "teal"
         }
       ],
@@ -421,8 +450,8 @@
       ],
       "i18n": {
         "en": {
-          "name": "EPUB Reader",
-          "description": "Read EPUB chapters in order with per-book reading progress."
+          "name": "Ebook Reader",
+          "description": "Read EPUB, MOBI, AZW3, KF8 and FB2 with a table of contents, full-text search, typography and bookmarks."
         }
       }
     },

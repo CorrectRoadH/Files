@@ -1,0 +1,207 @@
+dialog.surface.book-reader[open]:has(.ebook) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ebook {
+  color: var(--ebook-fg);
+  background: var(--ebook-bg);
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.ebook [type='range'] {
+  accent-color: var(--ebook-fg);
+}
+
+.ebook-toolbar,
+.ebook-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px clamp(8px, 2vw, 24px);
+}
+
+.ebook-toolbar {
+  border-bottom: 1px solid var(--ebook-edge);
+}
+
+.ebook-toolbar svg,
+.ebook-progress svg {
+  width: 18px;
+  height: 18px;
+}
+
+.ebook button,
+.ebook-toolbar a {
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font: inherit;
+  text-decoration: none;
+}
+
+.ebook button:hover,
+.ebook-toolbar a:hover,
+.ebook button[aria-expanded='true'],
+.ebook button[aria-current='location'] {
+  border-color: var(--ebook-edge);
+  background: color-mix(in srgb, var(--ebook-fg) 9%, transparent);
+}
+
+.ebook button:disabled {
+  opacity: 0.5;
+}
+
+.ebook-toolbar a {
+  margin-inline-start: auto;
+}
+
+.ebook-content {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.ebook-stage {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ebook-stage foliate-view {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ebook-stage[aria-hidden='true'] {
+  visibility: hidden;
+}
+
+.ebook-panel {
+  width: min(32vw, 340px);
+  overflow: auto;
+  padding: 12px;
+  border-inline-end: 1px solid var(--ebook-edge);
+}
+
+.ebook-panel ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ebook-panel ul ul {
+  padding-inline-start: 12px;
+}
+
+.ebook-panel li button {
+  display: grid;
+  text-align: start;
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.ebook-panel li small {
+  opacity: 0.8;
+}
+
+.ebook-panel form {
+  display: flex;
+  gap: 4px;
+}
+
+.ebook-panel form input {
+  flex: 1;
+  min-width: 0;
+}
+
+.ebook-panel fieldset {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+
+.ebook-panel label {
+  display: block;
+  margin-bottom: 12px;
+}
+
+.ebook-panel select,
+.ebook-panel label input,
+.ebook-progress input {
+  display: block;
+  width: 100%;
+}
+
+.ebook-panel select,
+.ebook-panel input:not([type='range']) {
+  color: var(--ebook-fg);
+  background: var(--ebook-bg);
+  border: 1px solid var(--ebook-edge);
+  border-radius: 4px;
+  padding: 6px;
+}
+
+.ebook-panel output {
+  float: inline-end;
+}
+
+.ebook-status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  padding: 20px;
+  text-align: center;
+}
+
+.ebook-status button {
+  border-color: var(--ebook-edge);
+}
+
+.ebook-progress {
+  border-top: 1px solid var(--ebook-edge);
+}
+
+.ebook-progress > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.ebook-location {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.ebook-location span:first-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 680px) {
+  .ebook-panel {
+    position: absolute;
+    z-index: 1;
+    inset: 0 auto 0 0;
+    width: min(88%, 340px);
+    background: var(--ebook-bg);
+    box-shadow: 8px 0 24px #0003;
+  }
+}

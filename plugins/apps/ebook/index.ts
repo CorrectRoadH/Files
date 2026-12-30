@@ -1,105 +1,92 @@
-type ProgressMap = Record<string, { chapter: number; updated: number }>;
+type Position = Files.EbookPosition;
+type Preferences = Files.EbookPreferences;
+type Bookmark = Position & { updated: number };
+type ProgressMap = Record<string, Bookmark>;
 
 const MAX_BOOKS = 120;
-const MAX_BODY_CHARS = 64000;
+// The store limits each JSON value to 16 KiB.
+const MAX_PROGRESS_BYTES = 16000;
 
-function clip(text: string, max: number): string {
-  return text.length > max ? text.slice(0, max - 1) + '…' : text;
+function bookKey(ctx: Files.Context, item: Files.Item): string {
+  return JSON.stringify([ctx.location?.provider || 'local', ctx.location?.id || 'local',
+    item.path || [item.name], item.size]);
 }
 
-function bookKey(item: Files.Item): string {
-  return item.name + ':' + item.size;
-}
-
-function prune(map: ProgressMap): ProgressMap {
-  const keys = Object.keys(map);
-  if (keys.length <= MAX_BOOKS) return map;
-  keys.sort((a, b) => (map[b]?.updated || 0) - (map[a]?.updated || 0));
+function trimProgress(map: ProgressMap): ProgressMap {
   const next: ProgressMap = {};
-  for (let i = 0; i < MAX_BOOKS; i++) {
-    next[keys[i]] = map[keys[i]];
+  let budget = MAX_PROGRESS_BYTES;
+  const keys = Object.keys(map).sort((a, b) => map[b].updated - map[a].updated);
+  for (const key of keys.slice(0, MAX_BOOKS)) {
+    const entry = map[key];
+    const json = JSON.stringify(key) + JSON.stringify(entry);
+    budget -= json.replace(/[^\x00-\x7f]/g, 'xxx').length + 2;
+    if (budget < 0) break;
+    next[key] = entry;
   }
   return next;
 }
 
+function validPosition(p: Position): boolean {
+  return !!p && Number.isSafeInteger(p.chapter) && p.chapter >= 0 &&
+    Number.isFinite(p.fraction) && p.fraction >= 0 && p.fraction <= 1;
+}
+
+function validPreferences(p: Preferences): boolean {
+  return !!p && ['paginated', 'scrolled'].includes(p.flow) &&
+    ['system', 'light', 'sepia', 'dark'].includes(p.theme) &&
+    ['serif', 'sans-serif', 'monospace'].includes(p.font) &&
+    Number.isInteger(p.fontSize) && p.fontSize >= 12 && p.fontSize <= 36 &&
+    Number.isFinite(p.lineHeight) && p.lineHeight >= 1.2 && p.lineHeight <= 2.4 &&
+    Number.isInteger(p.lineWidth) && p.lineWidth >= 320 && p.lineWidth <= 900;
+}
+
 export function match(ctx: Files.Context) {
-  if (!ctx.target || ctx.target.directory || !/\.epub$/i.test(ctx.target.name)) return false;
-  const caps = ctx.location?.capabilities || [];
-  return caps.includes('localFD');
+  return !!ctx.target && !ctx.target.directory && /\.(epub|mobi|azw3|kf8|fb2)$/i.test(ctx.target.name);
 }
 
 export function onOpen(ctx: Files.Context): Files.Result {
   const item = ctx.items[0];
-  const key = bookKey(item);
-  const map = ctx.store.get<ProgressMap>('progress') || {};
-  let saved = map[key]?.chapter;
-  if (saved === undefined && item.version) {
-    const legacy = ctx.store.get<number>(item.version);
-    if (typeof legacy === 'number') {
-      saved = legacy;
+  const key = bookKey(ctx, item);
+  if (ctx.input) {
+    const update = JSON.parse(ctx.input) as Files.EbookSpec;
+    if (update.preferences && validPreferences(update.preferences)) {
+      const { flow, theme, font, fontSize, lineHeight, lineWidth } = update.preferences;
+      ctx.store.set('preferences', { flow, theme, font, fontSize, lineHeight, lineWidth });
+    }
+    const p = update.position;
+    if (p && validPosition(p)) {
+      const bookmark: Bookmark = { chapter: p.chapter, fraction: p.fraction, updated: Date.now() };
+      if (typeof p.cfi === 'string' && p.cfi.length <= 512 && p.cfi.startsWith('epubcfi(') && p.cfi.endsWith(')')) {
+        bookmark.cfi = p.cfi;
+      }
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const old = ctx.store.get<ProgressMap>('positions');
+        const next = trimProgress({ ...old, [key]: bookmark });
+        if (ctx.store.compareAndSet('positions', old, next)) return {};
+      }
+      throw new Error('无法保存阅读进度');
+    }
+    return {};
+  }
+
+  let position: Position | undefined = ctx.store.get<ProgressMap>('positions')?.[key];
+  if (!position && (!ctx.location?.provider || ctx.location.locality === 'local')) {
+    const old = ctx.store.get<ProgressMap>('progress')?.[item.name + ':' + item.size];
+    const chapter = old?.chapter ?? (item.version ? ctx.store.get<number>(item.version) : null);
+    if (typeof chapter === 'number' && Number.isSafeInteger(chapter) && chapter >= 0) {
+      position = { chapter, fraction: 0 };
     }
   }
-  const current = saved || 0;
-  const parsed = ctx.input === '' ? current : Number(ctx.input);
-  const chapter = Number.isInteger(parsed) && parsed >= 0 ? parsed : current;
-  const raw = ctx.files.ebook(0, chapter);
-
-  if (chapter !== saved) {
-    map[key] = { chapter, updated: Date.now() };
-    try {
-      ctx.store.set('progress', prune(map));
-    } catch {
-      // Never block reading if store quota is tight.
-    }
-  }
-
-  const title = clip(raw.title || item.name, 256);
-  const progressMatch = /·\s*(\d+)\s*\/\s*(\d+)\s*$/.exec(title);
-  const metadata: Files.MetaField[] = [{ label: '书籍', value: item.name }];
-
-  if (progressMatch) {
-    const cur = Number(progressMatch[1]);
-    const total = Number(progressMatch[2]);
-    const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((cur / total) * 1000) / 10)) : 0;
-    metadata.push({
-      label: '阅读进度',
-      progress: pct,
-      value: '第 ' + cur + ' / ' + total + ' 章（' + pct.toFixed(0) + '%）',
-    });
-  } else {
-    metadata.push({ label: '当前章节', value: '第 ' + (chapter + 1) + ' 章' });
-  }
-
-  const text = raw.text || '';
-  const body = text
-    ? text.length > MAX_BODY_CHARS
-      ? text.slice(0, MAX_BODY_CHARS) + '\n…（本章过长，已截断显示）'
-      : text
-    : '（本章节暂无正文内容）';
-
-  const actions: Files.ActionItem[] = (raw.choices || []).map(choice => ({
-    label: choice.label,
-    value: choice.value,
-    primary: choice.label === '下一章',
-  }));
-
-  return ctx.ui.detail({
-    title,
-    subtitle: item.path && item.path.length ? clip('/' + item.path.join('/'), 256) : undefined,
-    body,
-    metadata,
-    actions: actions.length ? actions : undefined,
-  });
+  const preferences = ctx.store.get<Preferences>('preferences');
+  return {
+    view: {
+      kind: 'ebook',
+      ebook: { position, preferences: preferences && validPreferences(preferences) ? preferences : undefined },
+    },
+  };
 }
 
-export function onBeforeClose() {
-  return { preventClose: false };
-}
-
-export function onClose(ctx: Files.Context) {
-  try {
-    ctx.store.set('lastClosed', Date.now());
-  } catch {
-    // Ignore close bookkeeping failures.
-  }
+// The host generates and caches ebook thumbnails before consulting plugins.
+export function onThumbnail() {
+  return null;
 }

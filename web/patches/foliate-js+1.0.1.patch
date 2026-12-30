@@ -1,0 +1,457 @@
+diff --git a/node_modules/foliate-js/files-chapter.js b/node_modules/foliate-js/files-chapter.js
+new file mode 100644
+index 0000000..c872bed
+--- /dev/null
++++ b/node_modules/foliate-js/files-chapter.js
+@@ -0,0 +1,61 @@
++// This policy is inherited in addition to the application policy. Chapter
++// documents can display resources packaged in the book as blobs or data URLs.
++const chapterCSP = [
++    "default-src 'none'",
++    "style-src 'unsafe-inline' blob: data:",
++    'img-src blob: data:',
++    'font-src blob: data:',
++    'media-src blob: data:',
++    "base-uri 'none'",
++    "form-action 'none'",
++].join('; ')
++
++export const chapterHTML = async src => {
++    if (!src.startsWith('blob:')) throw new Error('Invalid chapter resource')
++    const blob = await (await fetch(src)).blob()
++    const parser = new DOMParser()
++    const type = blob.type.split(';')[0]
++    const text = await blob.text()
++    const source = parser.parseFromString(text,
++        ['application/xhtml+xml', 'image/svg+xml'].includes(type) ? type : 'text/html')
++    if (source.querySelector('parsererror')) throw new Error('Invalid chapter markup')
++    const doc = document.implementation.createHTMLDocument()
++    const root = doc.importNode(source.documentElement, true)
++    if (root.localName === 'svg') {
++        // An SVG can occupy a spine item directly.
++        doc.body.style.margin = '0'
++        doc.body.append(root)
++    } else if (root.localName === 'html') doc.replaceChild(root, doc.documentElement)
++    else throw new Error('Invalid chapter document')
++
++    for (const node of doc.querySelectorAll(
++        'script, iframe, frame, frameset, object, embed, base, meta[http-equiv], portal, fencedframe, area, animate, set',
++    )) {
++        // Keep a position in the element tree for EPUB CFI references.
++        const placeholder = doc.createElement('span')
++        placeholder.hidden = true
++        node.replaceWith(placeholder)
++    }
++    for (const link of doc.querySelectorAll('link'))
++        if (link.getAttribute('rel')?.toLowerCase() !== 'stylesheet'
++            || !link.getAttribute('href')?.startsWith('blob:')) link.remove()
++    // Keep link targets available to Foliate without permitting browser
++    // navigation from context menus, auxiliary clicks, or the keyboard.
++    for (const anchor of doc.querySelectorAll('a')) {
++        const href = anchor.getAttribute('href')
++            ?? anchor.getAttributeNS('http://www.w3.org/1999/xlink', 'href')
++        anchor.removeAttributeNS('http://www.w3.org/1999/xlink', 'href')
++        if (href != null) {
++            anchor.setAttribute('data-files-href', href)
++            anchor.setAttribute('href', '#')
++        }
++    }
++
++    const head = doc.head ?? root.insertBefore(doc.createElement('head'), root.firstChild)
++    const meta = doc.createElement('meta')
++    meta.httpEquiv = 'Content-Security-Policy'
++    meta.content = chapterCSP
++    head.prepend(meta)
++    // Place the policy before any author-provided head contents.
++    return '<!doctype html>' + doc.documentElement.outerHTML
++}
+diff --git a/node_modules/foliate-js/fixed-layout.js b/node_modules/foliate-js/fixed-layout.js
+index b648a0d..67a8784 100644
+--- a/node_modules/foliate-js/fixed-layout.js
++++ b/node_modules/foliate-js/fixed-layout.js
+@@ -1,3 +1,4 @@
++import { chapterHTML } from './files-chapter.js'
+ import 'construct-style-sheets-polyfill'
+
+ const parseViewport = str => str
+@@ -7,10 +8,10 @@ const parseViewport = str => str
+
+ const getViewport = (doc, viewport) => {
+     // use `viewBox` for SVG
+-    if (doc.documentElement.localName === 'svg') {
+-        const [, , width, height] = doc.documentElement
+-            .getAttribute('viewBox')?.split(/\s/) ?? []
+-        return { width, height }
++    const svg = doc.body?.firstElementChild
++    if (svg?.localName === 'svg' && doc.body.children.length === 1) {
++        const [, , width, height] = svg.getAttribute('viewBox')?.trim().split(/[\s,]+/) ?? []
++        if (width > 0 && height > 0) return { width, height }
+     }
+
+     // get `viewport` `meta` element
+@@ -74,6 +75,7 @@ export class FixedLayout extends HTMLElement {
+         const srcOptionIsString = typeof srcOption === 'string'
+         const src = srcOptionIsString ? srcOption : srcOption?.src
+         const onZoom = srcOptionIsString ? null : srcOption?.onZoom
++        const html = src ? await chapterHTML(src) : null
+         const element = document.createElement('div')
+         const iframe = document.createElement('iframe')
+         element.append(iframe)
+@@ -82,9 +84,7 @@ export class FixedLayout extends HTMLElement {
+             display: 'none',
+             overflow: 'hidden',
+         })
+-        // `allow-scripts` is needed for events because of WebKit bug
+-        // https://bugs.webkit.org/show_bug.cgi?id=218086
+-        iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
++        iframe.setAttribute('sandbox', 'allow-same-origin')
+         iframe.setAttribute('scrolling', 'no')
+         iframe.setAttribute('part', 'filter')
+         this.#root.append(element)
+@@ -101,7 +101,7 @@ export class FixedLayout extends HTMLElement {
+                     onZoom,
+                 })
+             }, { once: true })
+-            iframe.src = src
++            iframe.srcdoc = html
+         })
+     }
+     #render(side = this.#side) {
+diff --git a/node_modules/foliate-js/mobi.js b/node_modules/foliate-js/mobi.js
+index 116477d..859a5dd 100644
+--- a/node_modules/foliate-js/mobi.js
++++ b/node_modules/foliate-js/mobi.js
+@@ -200,6 +200,7 @@ const getVarLen = (byteArray, i = 0) => {
+         length++
+         if (byte & 0b1000_0000) break
+     }
++    if (!length) throw new Error('Truncated MOBI index')
+     return { value, length }
+ }
+
+@@ -491,11 +492,18 @@ class PDB {
+         this.#file = file
+         const pdb = getStruct(PDB_HEADER, await file.slice(0, 78).arrayBuffer())
+         this.pdb = pdb
+-        const buffer = await file.slice(78, 78 + pdb.numRecords * 8).arrayBuffer()
++        const tableEnd = 78 + pdb.numRecords * 8
++        if (!pdb.numRecords || tableEnd >= file.size) throw new Error('Invalid MOBI record table')
++        const buffer = await file.slice(78, tableEnd).arrayBuffer()
+         // get start and end offsets for each record
+         this.#offsets = Array.from({ length: pdb.numRecords },
+             (_, i) => getUint(buffer.slice(i * 8, i * 8 + 4)))
+-            .map((x, i, a) => [x, a[i + 1]])
++            .map((start, index, offsets) => {
++                const end = offsets[index + 1] ?? file.size
++                if (start < tableEnd || end <= start || end > file.size)
++                    throw new Error('Invalid MOBI record offset')
++                return [start, end]
++            })
+     }
+     loadRecord(index) {
+         const offsets = this.#offsets[index]
+@@ -533,6 +541,7 @@ export class MOBI extends PDB {
+                 this.#start = boundary
+                 isKF8 = true
+             } catch (e) {
++                if (e.message === 'MOBI DRM') throw e
+                 console.warn(e)
+                 console.warn('Failed to open KF8; falling back to MOBI')
+             }
+@@ -544,6 +553,7 @@ export class MOBI extends PDB {
+         const palmdoc = getStruct(PALMDOC_HEADER, buf)
+         const mobi = getStruct(MOBI_HEADER, buf)
+         if (mobi.magic !== 'MOBI') throw new Error('Missing MOBI header')
++        if (palmdoc.encryption) throw new Error('MOBI DRM')
+
+         const { titleOffset, titleLength, localeLanguage, localeRegion } = mobi
+         mobi.title = buf.slice(titleOffset, titleOffset + titleLength)
+diff --git a/node_modules/foliate-js/paginator.js b/node_modules/foliate-js/paginator.js
+index 95c4d0d..d6ed032 100644
+--- a/node_modules/foliate-js/paginator.js
++++ b/node_modules/foliate-js/paginator.js
+@@ -1,3 +1,4 @@
++import { chapterHTML } from './files-chapter.js'
+ const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+ const debounce = (f, wait, immediate) => {
+@@ -176,14 +177,6 @@ const getDirection = doc => {
+     return { vertical, rtl }
+ }
+
+-const getBackground = doc => {
+-    const bodyStyle = doc.defaultView.getComputedStyle(doc.body)
+-    return bodyStyle.backgroundColor === 'rgba(0, 0, 0, 0)'
+-        && bodyStyle.backgroundImage === 'none'
+-        ? doc.defaultView.getComputedStyle(doc.documentElement).background
+-        : bodyStyle.background
+-}
+-
+ const makeMarginals = (length, part) => Array.from({ length }, () => {
+     const div = document.createElement('div')
+     const child = document.createElement('div')
+@@ -229,9 +222,7 @@ class View {
+             display: 'none',
+             width: '100%', height: '100%',
+         })
+-        // `allow-scripts` is needed for events because of WebKit bug
+-        // https://bugs.webkit.org/show_bug.cgi?id=218086
+-        this.#iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
++        this.#iframe.setAttribute('sandbox', 'allow-same-origin')
+         this.#iframe.setAttribute('scrolling', 'no')
+     }
+     get element() {
+@@ -242,6 +233,8 @@ class View {
+     }
+     async load(src, afterLoad, beforeRender) {
+         if (typeof src !== 'string') throw new Error(`${src} is not string`)
++        const html = await chapterHTML(src)
++        if (!this.#iframe.isConnected) throw new Error('Reader closed')
+         return new Promise(resolve => {
+             this.#iframe.addEventListener('load', () => {
+                 const doc = this.document
+@@ -250,16 +243,13 @@ class View {
+                 // it needs to be visible for Firefox to get computed style
+                 this.#iframe.style.display = 'block'
+                 const { vertical, rtl } = getDirection(doc)
+-                this.docBackground = getBackground(doc)
+-                doc.body.style.background = 'none'
+-                const background = this.docBackground
+                 this.#iframe.style.display = 'none'
+
+                 this.#vertical = vertical
+                 this.#rtl = rtl
+
+                 this.#contentRange.selectNodeContents(doc.body)
+-                const layout = beforeRender?.({ vertical, rtl, background })
++                const layout = beforeRender?.({ vertical, rtl })
+                 this.#iframe.style.display = 'block'
+                 this.render(layout)
+                 this.#observer.observe(doc.body)
+@@ -271,7 +261,7 @@ class View {
+
+                 resolve()
+             }, { once: true })
+-            this.#iframe.src = src
++            this.#iframe.srcdoc = html
+         })
+     }
+     render(layout) {
+@@ -421,7 +411,6 @@ export class Paginator extends HTMLElement {
+     #root = this.attachShadow({ mode: 'closed' })
+     #observer = new ResizeObserver(() => this.render())
+     #top
+-    #background
+     #container
+     #header
+     #footer
+@@ -491,10 +480,6 @@ export class Paginator extends HTMLElement {
+                 }
+             }
+         }
+-        #background {
+-            grid-column: 1 / -1;
+-            grid-row: 1 / -1;
+-        }
+         #container {
+             grid-column: 2 / 5;
+             grid-row: 2;
+@@ -534,7 +519,6 @@ export class Paginator extends HTMLElement {
+         }
+         </style>
+         <div id="top">
+-            <div id="background" part="filter"></div>
+             <div id="header"></div>
+             <div id="container" part="container"></div>
+             <div id="footer"></div>
+@@ -542,13 +526,22 @@ export class Paginator extends HTMLElement {
+         `
+
+         this.#top = this.#root.getElementById('top')
+-        this.#background = this.#root.getElementById('background')
+         this.#container = this.#root.getElementById('container')
+         this.#header = this.#root.getElementById('header')
+         this.#footer = this.#root.getElementById('footer')
+
+         this.#observer.observe(this.#container)
+         this.#container.addEventListener('scroll', () => this.dispatchEvent(new Event('scroll')))
++        const scrollAcrossSections = e => {
++            if (!this.scrolled || this.#locked || !this.#view || !e.deltaY || e.ctrlKey) return
++            if (e.deltaY > 0 && this.viewSize - this.end <= 2 && this.#adjacentIndex(1) != null)
++                this.next()
++            else if (e.deltaY < 0 && this.start <= 2 && this.#adjacentIndex(-1) != null)
++                this.prev()
++        }
++        this.#container.addEventListener('wheel', scrollAcrossSections, { passive: true })
++        this.addEventListener('load', ({ detail: { doc } }) =>
++            doc.addEventListener('wheel', scrollAcrossSections, { passive: true }))
+         this.#container.addEventListener('scroll', debounce(() => {
+             if (this.scrolled) {
+                 if (this.#justAnchored) this.#justAnchored = false
+@@ -613,7 +606,7 @@ export class Paginator extends HTMLElement {
+
+         this.#mediaQueryListener = () => {
+             if (!this.#view) return
+-            this.#replaceBackground(this.#view.docBackground, this.columnCount)
++            this.render()
+         }
+         this.#mediaQuery.addEventListener('change', this.#mediaQueryListener)
+     }
+@@ -668,31 +661,7 @@ export class Paginator extends HTMLElement {
+         this.#container.append(this.#view.element)
+         return this.#view
+     }
+-    #replaceBackground(background, columnCount) {
+-        const doc = this.#view?.document
+-        if (!doc) return
+-        const htmlStyle = doc.defaultView.getComputedStyle(doc.documentElement)
+-        const themeBgColor = htmlStyle.getPropertyValue('--theme-bg-color')
+-        if (background && themeBgColor) {
+-            const parsedBackground = background.split(/\s(?=(?:url|rgb|hsl|#[0-9a-fA-F]{3,6}))/)
+-            parsedBackground[0] = themeBgColor
+-            background = parsedBackground.join(' ')
+-        }
+-        if (/cover.*fixed|fixed.*cover/.test(background)) {
+-            background = background.replace('cover', 'auto 100%').replace('fixed', '')
+-        }
+-        this.#background.innerHTML = ''
+-        this.#background.style.display = 'grid'
+-        this.#background.style.gridTemplateColumns = `repeat(${columnCount}, 1fr)`
+-        for (let i = 0; i < columnCount; i++) {
+-            const column = document.createElement('div')
+-            column.style.background = background
+-            column.style.width = '100%'
+-            column.style.height = '100%'
+-            this.#background.appendChild(column)
+-        }
+-    }
+-    #beforeRender({ vertical, rtl, background }) {
++    #beforeRender({ vertical, rtl }) {
+         this.#vertical = vertical
+         this.#rtl = rtl
+         this.#top.classList.toggle('vertical', vertical)
+@@ -748,7 +717,6 @@ export class Paginator extends HTMLElement {
+         // set background to `doc` background
+         // this is needed because the iframe does not fill the whole element
+         this.columnCount = divisor
+-        this.#replaceBackground(background, this.columnCount)
+
+         const marginalDivisor = vertical
+             ? Math.min(2, Math.ceil(width / maxInlineSize))
+@@ -770,7 +738,7 @@ export class Paginator extends HTMLElement {
+         return { height, width, margin, gap, columnWidth }
+     }
+     render() {
+-        if (!this.#view) return
++        if (!this.#view?.document?.body) return
+         this.#view.render(this.#beforeRender({
+             vertical: this.#vertical,
+             rtl: this.#rtl,
+@@ -984,6 +952,9 @@ export class Paginator extends HTMLElement {
+         return getVisibleRange(this.#view.document,
+             this.start - size, this.end - size, this.#getRectMapper())
+     }
++    reportPosition() {
++        if (this.scrolled && this.#view?.document?.body) this.#afterScroll('scroll')
++    }
+     #afterScroll(reason) {
+         const range = this.#getVisibleRange()
+         this.#lastVisibleRange = range
+@@ -1045,19 +1016,14 @@ export class Paginator extends HTMLElement {
+                 this.setStyles(this.#styles)
+                 this.dispatchEvent(new CustomEvent('load', { detail }))
+             }
+-            await this.#display(Promise.resolve(this.sections[index].load())
+-                .then(src => ({ index, src, anchor, onLoad, select }))
+-                .catch(e => {
+-                    console.warn(e)
+-                    console.warn(new Error(`Failed to load section ${index}`))
+-                    return {}
+-                }))
++            const src = await this.sections[index].load()
++            await this.#display({ index, src, anchor, onLoad, select })
+         }
+     }
+     async goTo(target) {
+         if (this.#locked) return
+         const resolved = await target
+-        if (this.#canGoToIndex(resolved.index)) return this.#goTo(resolved)
++        if (resolved && this.#canGoToIndex(resolved.index)) return this.#goTo(resolved)
+     }
+     #scrollPrev(distance) {
+         if (!this.#view) return true
+@@ -1143,20 +1109,15 @@ export class Paginator extends HTMLElement {
+             $style.textContent = style
+         } else $style.textContent = styles
+
+-        // NOTE: needs `requestAnimationFrame` in Chromium
+-        requestAnimationFrame(() => {
+-            this.#replaceBackground(this.#view.docBackground, this.columnCount)
+-        })
+-
+         // needed because the resize observer doesn't work in Firefox
+-        this.#view?.document?.fonts?.ready?.then(() => this.#view.expand())
++        this.#view?.document?.fonts?.ready?.then(() => this.#view?.expand())
+     }
+     focusView() {
+         this.#view.document.defaultView.focus()
+     }
+     destroy() {
+         this.#observer.unobserve(this)
+-        this.#view.destroy()
++        this.#view?.destroy()
+         this.#view = null
+         this.sections[this.#index]?.unload?.()
+         this.#mediaQuery.removeEventListener('change', this.#mediaQueryListener)
+diff --git a/node_modules/foliate-js/view.js b/node_modules/foliate-js/view.js
+index 6babab6..491afe9 100644
+--- a/node_modules/foliate-js/view.js
++++ b/node_modules/foliate-js/view.js
+@@ -26,6 +26,9 @@ const makeZipLoader = async file => {
+     configure({ useWebWorkers: false })
+     const reader = new ZipReader(new BlobReader(file))
+     const entries = await reader.getEntries()
++    if (entries.length > 20000 || entries.some(entry => entry.uncompressedSize > 64 * 1024 ** 2)
++        || entries.reduce((total, entry) => total + entry.uncompressedSize, 0) > 1024 ** 3)
++        throw new Error('Book archive exceeds reading limits')
+     const map = new Map(entries.map(entry => [entry.filename, entry]))
+     const load = f => (name, ...args) =>
+         map.has(name) ? f(map.get(name), ...args) : null
+@@ -338,15 +341,13 @@ export class View extends HTMLElement {
+         const { book } = this
+         const section = book.sections[index]
+         doc.addEventListener('click', e => {
+-            const a = e.target.closest('a[href]')
++            const a = e.target.closest('a[data-files-href]')
+             if (!a) return
+             e.preventDefault()
+-            const href_ = a.getAttribute('href')
++            const href_ = a.getAttribute('data-files-href')
+             const href = section?.resolveHref?.(href_) ?? href_
+             if (book?.isExternal?.(href))
+-                Promise.resolve(this.#emit('external-link', { a, href }, true))
+-                    .then(x => x ? globalThis.open(href, '_blank') : null)
+-                    .catch(e => console.error(e))
++                this.#emit('external-link', { a, href }, true)
+             else Promise.resolve(this.#emit('link', { a, href }, true))
+                 .then(x => x ? this.goTo(href) : null)
+                 .catch(e => console.error(e))
+@@ -380,7 +381,7 @@ export class View extends HTMLElement {
+                 this.#emit('draw-annotation', { draw, annotation, doc, range })
+             }
+         }
+-        const label = this.#tocProgress.getProgress(index)?.label ?? ''
++        const label = this.#tocProgress?.getProgress(index)?.label ?? ''
+         return { index, label }
+     }
+     deleteAnnotation(annotation) {
+@@ -546,7 +547,8 @@ export class View extends HTMLElement {
+                 this.#searchResults.set(result.index, list)
+                 for (const item of list) this.addAnnotation(item)
+                 yield {
+-                    label: this.#tocProgress.getProgress(result.index)?.label ?? '',
++                    label: this.#tocProgress?.getProgress(result.index)?.label ?? '',
++                    index: result.index,
+                     subitems: result.subitems,
+                 }
+             }

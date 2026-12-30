@@ -313,6 +313,24 @@ func validateMedia(m *sdk.MediaView) error {
 	return validateToast(m.Toast)
 }
 
+func validateEbook(e *sdk.EbookView) error {
+	if e == nil {
+		return ErrInvalid
+	}
+	if p := e.Position; p != nil && (p.Chapter < 0 || p.Fraction < 0 || p.Fraction > 1 ||
+		len(p.CFI) > 2048 || (p.CFI != "" && !strings.HasPrefix(p.CFI, "epubcfi("))) {
+		return ErrInvalid
+	}
+	if p := e.Preferences; p != nil && (!slices.Contains([]string{"paginated", "scrolled"}, p.Flow) ||
+		!slices.Contains([]string{"system", "light", "sepia", "dark"}, p.Theme) ||
+		!slices.Contains([]string{"serif", "sans-serif", "monospace"}, p.Font) ||
+		p.FontSize < 12 || p.FontSize > 36 || p.LineHeight < 1.2 || p.LineHeight > 2.4 ||
+		p.LineWidth < 320 || p.LineWidth > 900) {
+		return ErrInvalid
+	}
+	return nil
+}
+
 func validateView(v *sdk.View) error {
 	if v == nil {
 		return nil
@@ -328,6 +346,8 @@ func validateView(v *sdk.View) error {
 		return validateGrid(v.Grid)
 	case "media":
 		return validateMedia(v.Media)
+	case "ebook":
+		return validateEbook(v.Ebook)
 	default:
 		return ErrInvalid
 	}

@@ -253,6 +253,23 @@ type MediaView struct {
 	Actions  []ActionItem `json:"actions,omitempty"`
 	Toast    *Toast       `json:"toast,omitempty"`
 }
+type EbookPosition struct {
+	Chapter  int     `json:"chapter"`
+	CFI      string  `json:"cfi,omitempty"`
+	Fraction float64 `json:"fraction"`
+}
+type EbookPreferences struct {
+	Flow       string  `json:"flow"`
+	Theme      string  `json:"theme"`
+	Font       string  `json:"font"`
+	FontSize   int     `json:"fontSize"`
+	LineHeight float64 `json:"lineHeight"`
+	LineWidth  int     `json:"lineWidth"`
+}
+type EbookView struct {
+	Position    *EbookPosition    `json:"position,omitempty"`
+	Preferences *EbookPreferences `json:"preferences,omitempty"`
+}
 type View struct {
 	Kind   string      `json:"kind"`
 	List   *ListView   `json:"list,omitempty"`
@@ -260,6 +277,7 @@ type View struct {
 	Form   *FormView   `json:"form,omitempty"`
 	Grid   *GridView   `json:"grid,omitempty"`
 	Media  *MediaView  `json:"media,omitempty"`
+	Ebook  *EbookView  `json:"ebook,omitempty"`
 }
 type EnqueueSpec struct {
 	Input string `json:"input"`
